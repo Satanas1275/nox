@@ -37,41 +37,18 @@ if [ -z "$ENTRY_OBJ" ]; then
     exit 1
 fi
 
-aarch64-linux-gnu-ld -T kernel/linker.ld -o "$KERNEL_ELF" "$ENTRY_OBJ" "$STATICLIB"
+# Adresse ou ABL charge reellement l image (voir nox-entry-info.img)
+KERNEL_BASE="${KERNEL_BASE:-0x80000000}"
+aarch64-linux-gnu-ld -T kernel/linker.ld --defsym=KERNEL_BASE="$KERNEL_BASE" -o "$KERNEL_ELF" "$ENTRY_OBJ" "$STATICLIB"
 
 # Convert to raw binary
 echo "[3/5] Converting to raw binary..."
 aarch64-linux-gnu-objcopy -O binary "$KERNEL_ELF" "$OUTPUT_DIR/kernel.bin"
 
-# Add ARM64 header
-echo "[4/5] Adding ARM64 header..."
-python3 << 'PYTHON_EOF'
-import struct
-import sys
-
-with open('build-output/kernel.bin', 'rb') as f:
-    kernel = f.read()
-
-# ARM64 Linux Image header (64 bytes)
-code0 = 0x14000005  # b .+0x14
-code1 = 0x00000000
-text_offset = 0x80000000 if "$TARGET" == "sm6225" else 0x40000000
-image_size = len(kernel)
-flags = 0x0000000a
-res2 = res3 = res4 = 0
-magic = 0x644d5241  # "ARM\x64"
-res5 = 0
-
-header = struct.pack('<IIQQQQQQII',
-    code0, code1, text_offset, image_size, flags,
-    res2, res3, res4, magic, res5)
-
-with open('build-output/kernel-with-header.bin', 'wb') as f:
-    f.write(header)
-    f.write(kernel)
-
-print(f"Kernel size: {len(kernel)} bytes")
-PYTHON_EOF
+# Le header ARM64 Image est EMBARQUE dans entry.S (offset 0) :
+# kernel.bin est directement une Image ARM64 valide.
+cp "$OUTPUT_DIR/kernel.bin" "$OUTPUT_DIR/kernel-with-header.bin"
+echo "Kernel size: $(stat -c %s "$OUTPUT_DIR/kernel.bin") bytes"
 
 # Create boot.img
 if [ "$TARGET" = "sm6225" ]; then
@@ -80,20 +57,11 @@ if [ "$TARGET" = "sm6225" ]; then
     # Compress kernel
     gzip -9 -c "$OUTPUT_DIR/kernel-with-header.bin" > "$OUTPUT_DIR/kernel.gz"
 
-    # Concatenate with DTB if available
-    if [ -f "$DTB_PATH" ]; then
-        cat "$OUTPUT_DIR/kernel.gz" "$DTB_PATH" > "$OUTPUT_DIR/kernel.gz-dtb"
-        KERNEL_IMG="$OUTPUT_DIR/kernel.gz-dtb"
-    else
-        echo "Warning: DTB not found at $DTB_PATH"
-        KERNEL_IMG="$OUTPUT_DIR/kernel.gz"
-    fi
+    KERNEL_IMG="$OUTPUT_DIR/kernel.gz"
 
     # Create boot.img v4 (Android 12+)
     mkbootimg \
         --kernel "$KERNEL_IMG" \
-        --base 0x80000000 \
-        --pagesize 4096 \
         --header_version 4 \
         -o "$OUTPUT_DIR/nox-boot.img"
 

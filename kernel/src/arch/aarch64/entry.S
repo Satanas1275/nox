@@ -1,340 +1,309 @@
 /*
  * Nox Kernel Entry Point - ARM64
- * Boots from EL2 (QEMU) or EL3 (real hardware) -> EL1 (kernel)
+ *
+ * Contient le header "ARM64 Image" (64 octets) puis le code de boot.
+ * Le bootloader (ABL / U-Boot / QEMU) saute sur _start (offset 0) en x0 = DTB.
+ *
+ * Assemblé avec :  aarch64-linux-gnu-as [--defsym SM6225=1]
+ *   - SM6225=1 : debug visuel via le framebuffer du bootloader (0x5C000000)
+ *   - sinon    : debug via UART PL011 de QEMU virt (0x09000000)
  */
 
+.equ FB_BASE,   0x5c000000      /* framebuffer simple-fb laissé par ABL (1080x2400) */
+.equ FB_STRIDE, 4320            /* octets par ligne (1080 * 4) */
+
+/* STAGE n, couleur(0xAARRGGBB), caractère UART
+ * SM6225 : carré 32x32 blanc à la n-ième position de la ligne y=16
+ * QEMU   : écrit le caractère sur l'UART
+ * Clobber : x11-x17 uniquement.
+ */
+.macro STAGE n, color, ch
+.ifdef SM6225
+    movz    x16, #0x5c00, lsl #16
+    movz    x17, #(((16 * 4320) + ((16 + (\n * 48)) * 4)) & 0xffff)
+    movk    x17, #((((16 * 4320) + ((16 + (\n * 48)) * 4)) >> 16) & 0xffff), lsl #16
+    add     x16, x16, x17
+    movz    w17, #((\color) & 0xffff)
+    movk    w17, #(((\color) >> 16) & 0xffff), lsl #16
+    mov     x15, #4320
+    mov     x14, #32
+9:  mov     x13, #32
+    mov     x12, x16
+8:  str     w17, [x12], #4
+    subs    x13, x13, #1
+    b.ne    8b
+    bic     x11, x16, #63
+    dc      civac, x11
+    add     x11, x11, #64
+    dc      civac, x11
+    add     x11, x11, #64
+    dc      civac, x11
+    add     x16, x16, x15
+    subs    x14, x14, #1
+    b.ne    9b
+    dsb     sy
+.else
+    mov     x16, #0x09000000
+    mov     w17, #(\ch)
+    strb    w17, [x16]
+.endif
+.endm
+
+/* ===================== Header ARM64 Image ===================== */
 .section ".text._start", "ax"
 .global _start
 _start:
-    /* x0 = DTB address (from bootloader/fastboot) */
-    /* x1 = boot CPU ID (MPIDR_EL1) */
-    /* x2 = kernel physical base */
+    b       _entry                  /* code0 : saute le header -> 0x40 */
+    .long   0                       /* code1 */
+    .quad   0                       /* text_offset : 0 (le flag bit 3 = placement libre) */
+    .quad   __image_size            /* taille image (fournie par le linker script) */
+    .quad   0xa                     /* flags : little endian, pages 4K, placement physique libre */
+    .quad   0                       /* res2 */
+    .quad   0                       /* res3 */
+    .quad   0                       /* res4 */
+    .long   0x644d5241              /* magic "ARM\x64" */
+    .long   0                       /* res5 */
 
-    /* Very early UART output for debugging */
-    /* PL011 UART at 0x09000000 - use x18 as base (platform register, not overwritten) */
-    mov x18, #0x09000000
-    mov x20, #0x53  /* 'S' */
-    strb w20, [x18]
-    mov x20, #0x74  /* 't' */
-    strb w20, [x18]
-    mov x20, #0x61  /* 'a' */
-    strb w20, [x18]
-    mov x20, #0x72  /* 'r' */
-    strb w20, [x18]
-    mov x20, #0x74  /* 't' */
-    strb w20, [x18]
-    mov x20, #0x0A  /* '\n' */
-    strb w20, [x18]
+/* ===================== Code de boot (offset 0x40) ===================== */
+_entry:
+    mov     x19, x0                 /* x19 = pointeur DTB (ou 0) */
+    mrs     x21, mpidr_el1
+    and     x21, x21, #0xff         /* x21 = CPU id */
+    msr     daifset, #0xf           /* masque D, A, I, F */
 
-    /* Save DTB pointer early */
-    mrs x19, mpidr_el1
-    and x19, x19, #0xFF  /* Affinity 0 = CPU ID */
-    mov x20, x0          /* Save DTB address */
+    STAGE   0, 0xffffffff, 0x53     /* 'S' : on est entré dans le kernel */
 
-    /* Debug: after DTB save */
-    mov x1, #0x31  /* '1' */
-    strb w1, [x18]
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
+    mrs     x0, CurrentEL
+    lsr     x0, x0, #2
+    cmp     x0, #1
+    b.eq    el1_entry
+    cmp     x0, #2
+    b.eq    el2_to_el1
 
-    /* Check CurrentEL */
-    mrs x0, CurrentEL
+    /* EL3 ou EL0 : non supporté */
+    STAGE   7, 0xff0000ff, 0x33
+1:  wfe
+    b       1b
 
-    /* Debug: CurrentEL value */
-    mov x1, #0x43  /* 'C' */
-    strb w1, [x18]
-    /* Print lower 2 bits as hex */
-    and x2, x0, #3
-    cmp x2, #0
-    b.eq print_el0
-    cmp x2, #1
-    b.eq print_el1
-    cmp x2, #2
-    b.eq print_el2
-    cmp x2, #3
-    b.eq print_el3
+/* ---- EL2 -> EL1 (certains bootloaders / QEMU virtualization=on) ---- */
+el2_to_el1:
+    mov     x0, #0x33ff             /* CPTR_EL2 : pas de trap FP/SIMD (bits RES1) */
+    msr     cptr_el2, x0
+    mrs     x0, cnthctl_el2
+    orr     x0, x0, #3              /* EL1 accède au timer/compteur physique */
+    msr     cnthctl_el2, x0
+    msr     cntvoff_el2, xzr
+    mov     x0, #(1 << 31)          /* HCR_EL2.RW = 1 : EL1 en AArch64 */
+    msr     hcr_el2, x0
+    movz    x0, #0x0800
+    movk    x0, #0x30d0, lsl #16    /* SCTLR_EL1 = valeur reset sûre, MMU/caches off */
+    msr     sctlr_el1, x0
+    mov     x0, #0x3c5              /* SPSR_EL2 : DAIF masqués, EL1h */
+    msr     spsr_el2, x0
+    adr     x0, el1_entry
+    msr     elr_el2, x0
+    isb
+    eret
 
-print_el0:
-    mov x1, #0x30  /* '0' */
-    strb w1, [x18]
-    b print_el_done
+/* ---- Suite en EL1 ---- */
+el1_entry:
+    STAGE   1, 0xffffffff, 0x31     /* '1' : EL1 atteint */
 
-print_el1:
-    mov x1, #0x31  /* '1' */
-    strb w1, [x18]
-    b print_el_done
-
-print_el2:
-    mov x1, #0x32  /* '2' */
-    strb w1, [x18]
-    b print_el_done
-
-print_el3:
-    mov x1, #0x33  /* '3' */
-    strb w1, [x18]
-    b print_el_done
-
-print_el_done:
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
-
-    /* Disable MMU and caches if enabled */
-    mrs x0, sctlr_el2
-
-    /* Debug: after MRS SCTLR_EL2 */
-    mov x1, #0x61  /* 'a' */
-    strb w1, [x18]
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
-
-    bic x0, x0, #(1 << 0)   /* M=0: disable MMU */
-
-    /* Debug: after BIC M */
-    mov x1, #0x62  /* 'b' */
-    strb w1, [x18]
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
-
-    bic x0, x0, #(1 << 2)   /* C=0: disable data cache */
-
-    /* Debug: after BIC C */
-    mov x1, #0x63  /* 'c' */
-    strb w1, [x18]
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
-
-    bic x0, x0, #(1 << 12)  /* I=0: disable instruction cache */
-
-    /* Debug: after BIC I */
-    mov x1, #0x64  /* 'd' */
-    strb w1, [x18]
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
-
-    msr sctlr_el2, x0
-
-    /* Debug: after MSR SCTLR_EL2 */
-    mov x1, #0x65  /* 'e' */
-    strb w1, [x18]
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
-
+    adr     x0, vectors_el1
+    msr     vbar_el1, x0
+    mov     x0, #0x300000           /* CPACR_EL1.FPEN = 0b11 */
+    msr     cpacr_el1, x0
     isb
 
-    /* Debug: after ISB */
-    mov x1, #0x66  /* 'f' */
-    strb w1, [x18]
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
-
-    /* Debug: after SCTLR_EL2 */
-    mov x1, #0x32  /* '2' */
-    strb w1, [x18]
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
-
-    /* Configure exception vectors */
-    adr x0, vectors_el2
-    msr vbar_el2, x0
+    /* MMU + D-cache + I-cache off (l'idéal : déjà le cas au boot) */
+    mrs     x0, sctlr_el1
+    bic     x0, x0, #(1 << 0)
+    bic     x0, x0, #(1 << 2)
+    bic     x0, x0, #(1 << 12)
+    msr     sctlr_el1, x0
     isb
 
-    /* Debug: after VBAR_EL2 */
-    mov x1, #0x33  /* '3' */
-    strb w1, [x18]
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
+    STAGE   2, 0xffffffff, 0x32     /* '2' : vecteurs + FP/SIMD + MMU off */
 
-    /* Enable FP/SIMD at EL2 */
-    mrs x0, cptr_el2
-    bic x0, x0, #(1 << 10)  /* TFP=0: don't trap FP/SIMD */
-    msr cptr_el2, x0
-    isb
+    /* Pile boot CPU (adressage PC-relatif : indépendant de l'adresse de chargement) */
+    adrp    x0, __stacks_end
+    add     x0, x0, :lo12:__stacks_end
+    mov     sp, x0
 
-    /* Debug: after CPTR_EL2 */
-    mov x1, #0x34  /* '4' */
-    strb w1, [x18]
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
+    STAGE   3, 0xffffffff, 0x33     /* '3' : pile OK */
 
-    /* Configure HCR_EL2 for EL1 hosting */
-    mrs x0, hcr_el2
-    orr x0, x0, #(1 << 31)  /* RW=1: EL1 is AArch64 */
-    /* E2H=0: not using EL2 host mode */
-    orr x0, x0, #(1 << 28)  /* ID=1: stage 2 translation disabled */
-    orr x0, x0, #(1 << 7)   /* AMO=1: override SError routing */
-    orr x0, x0, #(1 << 6)   /* IMO=1: override IRQ routing */
-    orr x0, x0, #(1 << 5)   /* FMO=1: override FIQ routing */
-    msr hcr_el2, x0
-    isb
-
-    /* Debug: after HCR_EL2 */
-    mov x1, #0x35  /* '5' */
-    strb w1, [x18]
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
-
-    /* Disable stage 2 translation */
-    msr vttbr_el2, xzr
-    msr vtcr_el2, xzr
-    isb
-
-    /* Debug: after stage 2 disable */
-    mov x1, #0x36  /* '6' */
-    strb w1, [x18]
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
-
-    /* Set up EL1 registers */
-    msr sctlr_el1, xzr      /* Disable MMU/caches at EL1 */
-    mov x0, #0x300000
-    msr cpacr_el1, x0       /* Enable FP/SIMD at EL1 */
-    isb
-
-    /* Debug: after EL1 regs */
-    mov x1, #0x37  /* '7' */
-    strb w1, [x18]
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
-
-    /* Set up exception vectors for EL1 */
-    adr x0, vectors_el1
-    msr vbar_el1, x0
-    isb
-
-    /* Debug: after VBAR_EL1 */
-    mov x1, #0x38  /* '8' */
-    strb w1, [x18]
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
-
-    /* Set up stack pointer for EL1 (will be per-CPU later) */
-    ldr x0, =__stacks_end
-    msr sp_el1, x0
-
-    /* Debug: after SP_EL1 */
-    mov x1, #0x39  /* '9' */
-    strb w1, [x18]
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
-
-    /* Zero BSS section - CRITICAL for Rust statics! */
-    ldr x0, =__bss_start
-    ldr x1, =__bss_end
-    mov x2, #0
+    /* Zero BSS */
+    adrp    x0, __bss_start
+    add     x0, x0, :lo12:__bss_start
+    adrp    x1, __bss_end
+    add     x1, x1, :lo12:__bss_end
 bss_clear_loop:
-    cmp x0, x1
-    b.hs bss_clear_done
-    str x2, [x0], #8
-    b bss_clear_loop
+    cmp     x0, x1
+    b.hs    bss_clear_done
+    str     xzr, [x0], #8
+    b       bss_clear_loop
 bss_clear_done:
 
-    /* Debug: after BSS clear */
-    mov x1, #0x42  /* 'B' */
-    strb w1, [x18]
-    mov x1, #0x0A  /* '\n' */
-    strb w1, [x18]
+    STAGE   4, 0xffffffff, 0x34     /* '4' : BSS nettoyé */
 
-    /* ===== SIMPLE TEST: Call kernel_init directly from EL2 ===== */
-    /* Print 'K' for kernel_init */
-    mov x16, #0x09000000
-    mov x17, #0x4B  /* 'K' */
-    strb w17, [x16]
+    mov     x0, x19                 /* arg0 = DTB */
+    mov     x1, x21                 /* arg1 = CPU id */
+    STAGE   5, 0xffffffff, 0x35     /* '5' : on appelle kernel_init */
+    mov     x0, x19
+    mov     x1, x21
+    bl      kernel_init
 
-    /* Set up SP for Rust stack - use mov sp instead of msr sp_el2 */
-    ldr x0, =__stacks_end
-    mov sp, x0
+    STAGE   6, 0xff0000ff, 0x52     /* 'R' : kernel_init est revenu (ne devrait pas) */
+1:  wfe
+    b       1b
 
-    /* Print 'S' for stack set */
-    mov x16, #0x09000000
-    mov x17, #0x53  /* 'S' */
-    strb w17, [x16]
+/* ===================== Dump de registres sur le framebuffer =====================
+ * dbg_draw(x0 = pointeur sur tableau de u64, x1 = nombre de valeurs)
+ * Fond magenta, une ligne par valeur, 64 carrés (MSB à gauche), blanc = 1, noir = 0,
+ * léger espace tous les 4 bits (= 1 chiffre hexa). Leaf, sans pile. Clobber x0-x17.
+ */
+.global dbg_draw
+dbg_draw:
+    mov     x9, x0
+    mov     x10, x1
+    movz    x0, #0x5c00, lsl #16
+    movz    x1, #0x3c, lsl #16      /* 0xF00000 / 4 pixels */
+    movz    w2, #0x00ff
+    movk    w2, #0xffff, lsl #16    /* 0xffff00ff : magenta (identique RGB/BGR) */
+.Lbg:
+    str     w2, [x0], #4
+    subs    x1, x1, #1
+    b.ne    .Lbg
+    mov     x11, #0                 /* ligne */
+.Lrow:
+    ldr     x12, [x9, x11, lsl #3]  /* valeur */
+    mov     x13, #120
+    mul     x13, x11, x13
+    add     x13, x13, #40           /* y */
+    mov     x14, #0                 /* index de bit (0 = MSB) */
+.Lbit:
+    mov     x15, #63
+    sub     x15, x15, x14
+    lsr     x15, x12, x15
+    and     x15, x15, #1
+    movz    w16, #0xff00, lsl #16   /* noir */
+    movn    w17, #0                 /* blanc */
+    cmp     x15, #0
+    csel    w16, w17, w16, ne
+    mov     x15, #14
+    mul     x15, x14, x15
+    lsr     x17, x14, #2
+    mov     x2, #6
+    mul     x17, x17, x2
+    add     x15, x15, x17
+    add     x15, x15, #8            /* x en pixels */
+    movz    x0, #0x5c00, lsl #16
+    mov     x1, #4320
+    mul     x2, x13, x1
+    add     x0, x0, x2
+    add     x0, x0, x15, lsl #2
+    mov     x3, #60                 /* hauteur */
+.Lsq_row:
+    mov     x4, #10                 /* largeur */
+    mov     x5, x0
+.Lsq_col:
+    str     w16, [x5], #4
+    subs    x4, x4, #1
+    b.ne    .Lsq_col
+    add     x0, x0, x1
+    subs    x3, x3, #1
+    b.ne    .Lsq_row
+    add     x14, x14, #1
+    cmp     x14, #64
+    b.ne    .Lbit
+    add     x11, x11, #1
+    cmp     x11, x10
+    b.ne    .Lrow
+    /* flush du framebuffer (au cas où les écritures seraient cacheables) */
+    movz    x0, #0x5c00, lsl #16
+    mov     x1, #0x3c000            /* 0xF00000 / 64 lignes de cache */
+.Lflush:
+    dc      civac, x0
+    add     x0, x0, #64
+    subs    x1, x1, #1
+    b.ne    .Lflush
+    dsb     sy
+    ret
 
-    /* Pass DTB address in x0, CPU ID in x1 */
-    mov x0, x20
-    mov x1, x19
+/* ===================== Exceptions EL1 ===================== */
+.section ".bss.dbg", "aw", %nobits
+.balign 16
+dbg_buf:
+    .skip   64
 
-    /* Print 'A' for args set */
-    mov x16, #0x09000000
-    mov x17, #0x41  /* 'A' */
-    strb w17, [x16]
+.section ".text.vectors", "ax"
 
-    /* Print 'B' for before BL */
-    mov x16, #0x09000000
-    mov x17, #0x42  /* 'B' */
-    strb w17, [x16]
+/* fault_common : x0 = index du vecteur (0..15). Affiche idx, ESR, ELR, FAR, SPSR puis halte. */
+fault_common:
+.ifdef SM6225
+    mov     x9, x0
+    mrs     x10, esr_el1
+    mrs     x11, elr_el1
+    mrs     x12, far_el1
+    mrs     x13, spsr_el1
+    adrp    x0, dbg_buf
+    add     x0, x0, :lo12:dbg_buf
+    stp     x9, x10, [x0]
+    stp     x11, x12, [x0, #16]
+    stp     x13, xzr, [x0, #32]
+    mov     x1, #5
+    bl      dbg_draw
+.else
+    mov     x16, #0x09000000
+    mov     w17, #0x21              /* '!' */
+    strb    w17, [x16]
+.endif
+1:  wfe
+    b       1b
 
-    /* Call kernel_init directly from EL2 */
-    bl kernel_init
+.macro VFAULT idx
+    .balign 0x80
+    mov     x0, #\idx
+    b       fault_common
+.endm
 
-    /* Print 'R' for returned (should not happen) */
-    mov x16, #0x09000000
-    mov x17, #0x52  /* 'R' */
-    strb w17, [x16]
+.macro VJUMP target
+    .balign 0x80
+    b       \target
+.endm
 
-    /* Should not return */
-    b .
-
-/* ===== Exception Vectors - EL2 ===== */
-.section ".text.vectors_el2", "ax"
-.global vectors_el2
-vectors_el2:
-    .align 11  /* 2KB alignment */
-    /* Synchronous */
-    b   el2_sync
-    .fill 0x80 - (. - vectors_el2), 1, 0
-    /* IRQ */
-    b   el2_irq
-    .fill 0x100 - (. - vectors_el2), 1, 0
-    /* FIQ */
-    b   el2_fiq
-    .fill 0x180 - (. - vectors_el2), 1, 0
-    /* SError */
-    b   el2_serror
-    .fill 0x200 - (. - vectors_el2), 1, 0
-
-el2_sync:
-el2_irq:
-el2_fiq:
-el2_serror:
-    /* Log and halt */
-    mrs x0, esr_el2
-    mrs x1, elr_el2
-    mrs x2, spsr_el2
-    b   .
-
-/* ===== Exception Vectors - EL1 ===== */
-.section ".text.vectors_el1", "ax"
+.balign 0x800
 .global vectors_el1
 vectors_el1:
-    .align 11
-    /* Synchronous */
-    b   el1_sync
-    .fill 0x80 - (. - vectors_el1), 1, 0
-    /* IRQ */
-    b   el1_irq
-    .fill 0x100 - (. - vectors_el1), 1, 0
-    /* FIQ */
-    b   el1_fiq
-    .fill 0x180 - (. - vectors_el1), 1, 0
-    /* SError */
-    b   el1_serror
-    .fill 0x200 - (. - vectors_el1), 1, 0
+    /* Current EL, SP_EL0 */
+    VFAULT  0                       /* sync   */
+    VFAULT  1                       /* irq    */
+    VFAULT  2                       /* fiq    */
+    VFAULT  3                       /* serror */
+    /* Current EL, SP_ELx  (cas normal du kernel en EL1h) */
+.ifdef SM6225
+    VFAULT  4
+    VFAULT  5
+.else
+    VJUMP   el1_sync
+    VJUMP   el1_irq
+.endif
+    VFAULT  6
+    VFAULT  7
+    /* Lower EL, AArch64 */
+    VFAULT  8
+    VFAULT  9
+    VFAULT  10
+    VFAULT  11
+    /* Lower EL, AArch32 */
+    VFAULT  12
+    VFAULT  13
+    VFAULT  14
+    VFAULT  15
+.balign 0x800
 
+/* ---- Handlers Rust (utilisés hors SM6225 tant que le debug visuel n'est pas nécessaire) ---- */
 el1_sync:
-    /* Debug: EL1 sync exception! */
-    mov x16, #0x09000000
-    mov x17, #0x53  /* 'S' */
-    strb w17, [x16]
-    mov x17, #0x79  /* 'y' */
-    strb w17, [x16]
-    mov x17, #0x6E  /* 'n' */
-    strb w17, [x16]
-    mov x17, #0x63  /* 'c' */
-    strb w17, [x16]
-    mov x17, #0x0A  /* '\n' */
-    strb w17, [x16]
-
-    /* Save context, call rust handler */
     stp x0, x1, [sp, #-16]!
     stp x2, x3, [sp, #-16]!
     stp x4, x5, [sp, #-16]!
@@ -353,13 +322,11 @@ el1_sync:
     mrs x29, sp_el0
     stp x29, x30, [sp, #-16]!
 
-    /* x0 = ESR, x1 = ELR, x2 = SPSR */
     mrs x0, esr_el1
     mrs x1, elr_el1
     mrs x2, spsr_el1
     bl  rust_exception_handler
 
-    /* Restore and eret */
     ldp x29, x30, [sp], #16
     msr sp_el0, x29
     ldp x28, x29, [sp], #16
@@ -380,7 +347,6 @@ el1_sync:
     eret
 
 el1_irq:
-    /* Save minimal context, call irq handler */
     stp x0, x1, [sp, #-16]!
     stp x2, x3, [sp, #-16]!
     stp x4, x5, [sp, #-16]!
@@ -420,12 +386,6 @@ el1_irq:
     ldp x0, x1, [sp], #16
     eret
 
-el1_fiq:
-el1_serror:
-    b .
-
-/* External Rust functions */
 .extern rust_exception_handler
 .extern rust_irq_handler
 .extern kernel_init
-.extern rust_test_function

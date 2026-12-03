@@ -1,76 +1,83 @@
 /*
  * Nox Kernel Linker Script - ARM64
- * Supports both QEMU virt and SM6225 (Topaz)
+ *
+ * KERNEL_BASE doit être l'adresse physique OÙ LE BOOTLOADER CHARGE L'IMAGE
+ * (le code asm est position-independent, mais les pointeurs absolus de Rust
+ *  - vtables, &str, fn pointers - non).
+ * Surcharge possible :  aarch64-linux-gnu-ld --defsym=KERNEL_BASE=0x80000000 ...
  */
 
 OUTPUT_ARCH(aarch64)
 ENTRY(_start)
 
-/* Force inclusion of test symbols */
-EXTERN(test_rust_call)
-EXTERN(rust_test_function)
-EXTERN(kernel_init_wrapper)
+PROVIDE(KERNEL_BASE = 0x80000000);
 
 SECTIONS
 {
-    /* Kernel base address - QEMU virt loads at 0x40000000, SM6225 at 0x80000000 */
-    . = 0x80000000;  /* SM6225 physical base */
+    . = KERNEL_BASE;
+    __image_start = .;
 
+    /* Le header ARM64 (.text._start) DOIT être au tout début de l'image */
     .text : ALIGN(4K)
     {
-        *(.text._start)
+        KEEP(*(.text._start))
         *(.text.boot)
         *(.text .text.*)
-        KEEP(*(.text.test_rust))
-        KEEP(*(.text.kernel_init_wrapper))
         *(.rodata .rodata.*)
-        *(.got)
+        *(.got .got.plt)
         *(.eh_frame)
     }
 
     .data : ALIGN(4K)
     {
         *(.data .data.*)
+        . = ALIGN(16);
         __bss_start = .;
         *(.bss .bss.*)
         *(COMMON)
+        . = ALIGN(16);
         __bss_end = .;
     }
 
-    /* Kernel heap */
-    .heap : ALIGN(4K)
+    /* Kernel heap (NOBITS : n'augmente pas le fichier) */
+    .heap (NOLOAD) : ALIGN(4K)
     {
         __heap_start = .;
         . = . + 64M;
         __heap_end = .;
     }
 
-    /* Kernel stacks (per-CPU) */
-    .stacks : ALIGN(16K)
+    /* Piles par CPU */
+    .stacks (NOLOAD) : ALIGN(16K)
     {
         __stacks_start = .;
-        . = . + 16K * 8;  /* 8 CPUs max */
+        . = . + 16K * 8;
         __stacks_end = .;
     }
 
-    /* Page tables */
-    .page_tables : ALIGN(4K)
+    /* Tables de pages */
+    .page_tables (NOLOAD) : ALIGN(4K)
     {
         __page_tables_start = .;
         . = . + 4M;
         __page_tables_end = .;
     }
 
-    /* Device tree blob (loaded by bootloader) */
-    .dtb : ALIGN(4K)
+    /* Device tree blob (copié par le kernel si besoin) */
+    .dtb (NOLOAD) : ALIGN(4K)
     {
         __dtb_start = .;
         *(.dtb)
         __dtb_end = .;
     }
 
+    __image_end = .;
+
     /DISCARD/ : { *(.comment) *(.note.*) }
 }
 
-PROVIDE(__kernel_start = 0x40000000);
-PROVIDE(__kernel_end = .);
+/* Taille d'image du header ARM64 (inclut heap/piles/tables : mémoire à réserver) */
+__image_size = __image_end - __image_start;
+
+PROVIDE(__kernel_start = __image_start);
+PROVIDE(__kernel_end = __image_end);

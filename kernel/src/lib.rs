@@ -29,42 +29,55 @@ pub mod heap;
 
 use core::panic::PanicInfo;
 
-// Simple test function called from assembly
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_test_function() {
-    // Direct UART write - use byte writes like assembly
-    const UART_DR: u64 = 0x000;
-    const UART_BASE: u64 = 0x0900_0000;
-    let ptr = (UART_BASE + UART_DR) as *mut u8;
-    core::ptr::write_volatile(ptr, b'R');
-    core::ptr::write_volatile(ptr, b'U');
-    core::ptr::write_volatile(ptr, b'S');
-    core::ptr::write_volatile(ptr, b'T');
-    core::ptr::write_volatile(ptr, b'\n');
+/// Debug visuel tant que l'UART du SM6225 n'est pas initialisé : on dessine dans le
+/// framebuffer laissé par le bootloader (simple-framebuffer, 1080x2400, 4 octets/pixel).
+#[cfg(feature = "sm6225")]
+mod early_fb {
+    const FB_BASE: usize = 0x5c00_0000;
+    const STRIDE_PX: usize = 1080;
+
+    /// Carré 32x32 numéro `n` (ligne y=64 ; l'assembleur utilise la ligne y=16).
+    pub fn block(n: usize, color: u32) {
+        let (x0, y0) = (16 + n * 48, 64);
+        let fb = FB_BASE as *mut u32;
+        for y in 0..32 {
+            for x in 0..32 {
+                unsafe { core::ptr::write_volatile(fb.add((y0 + y) * STRIDE_PX + x0 + x), color) };
+            }
+        }
+    }
 }
 
 /// Kernel entry point from assembly
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
-    // DIRECT UART WRITE - bypass all Rust code to verify we're here
-    // Use byte writes (strb equivalent) like assembly does
-    const UART_DR: u64 = 0x000;
-    const UART_BASE: u64 = 0x0900_0000;
+    let _ = (dtb_ptr, cpu_id);
 
-    // Write "KRS\n" directly without checking flags (UART not initialized yet)
-    let ptr = (UART_BASE + UART_DR) as *mut u8;
-    core::ptr::write_volatile(ptr, b'K');
-    core::ptr::write_volatile(ptr, b'R');
-    core::ptr::write_volatile(ptr, b'S');
-    core::ptr::write_volatile(ptr, b'\n');
+    // SM6225 : pas d'UART PL011 (adresse QEMU) -> debug visuel uniquement
+    #[cfg(feature = "sm6225")]
+    {
+        early_fb::block(0, 0xffff_ffff); // Rust atteint
+        // TODO: init UART GENI (0x4a90000) / DPU avant d'utiliser uart::* ici
+        early_fb::block(1, 0xffff_ffff);
+    }
 
-    // Early init: UART for logging - MUST init UART first!
-    arch::aarch64::drivers::uart::init_early();
-    arch::aarch64::drivers::uart::puts("RUST: kernel_init entered\n");
-    arch::aarch64::drivers::uart::puts("RUST: UART initialized\n");
-    arch::aarch64::drivers::uart::puts("=== Nox Kernel Starting ===\n");
-    arch::aarch64::drivers::uart::puts("Rust code is running!\n");
-    arch::aarch64::drivers::uart::puts("Kernel initialized successfully (minimal mode)\n");
+    // QEMU virt : UART PL011 à 0x0900_0000
+    #[cfg(not(feature = "sm6225"))]
+    {
+        const UART_BASE: u64 = 0x0900_0000;
+        let ptr = UART_BASE as *mut u8;
+        unsafe {
+            core::ptr::write_volatile(ptr, b'K');
+            core::ptr::write_volatile(ptr, b'R');
+            core::ptr::write_volatile(ptr, b'S');
+            core::ptr::write_volatile(ptr, b'\n');
+        }
+
+        arch::aarch64::drivers::uart::init_early();
+        arch::aarch64::drivers::uart::puts("RUST: kernel_init entered\n");
+        arch::aarch64::drivers::uart::puts("=== Nox Kernel Starting ===\n");
+        arch::aarch64::drivers::uart::puts("Kernel initialized successfully (minimal mode)\n");
+    }
 
     // Simple loop with WFI
     loop {

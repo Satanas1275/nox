@@ -11,7 +11,12 @@ fn main() {
     let asm_src = PathBuf::from("src/arch/aarch64/entry.S");
     let asm_obj = out_dir.join("entry.o");
 
-    let status = Command::new("aarch64-linux-gnu-as")
+    let mut as_cmd = Command::new("aarch64-linux-gnu-as");
+    // feature `sm6225` => debug visuel sur le framebuffer du bootloader (pas d'UART QEMU)
+    if env::var("CARGO_FEATURE_SM6225").is_ok() {
+        as_cmd.args(&["--defsym", "SM6225=1"]);
+    }
+    let status = as_cmd
         .args(&["-o", asm_obj.to_str().unwrap(), asm_src.to_str().unwrap()])
         .status()
         .expect("Failed to run assembler");
