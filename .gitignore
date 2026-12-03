@@ -1,0 +1,42 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+Cargo.lock  # Kernel projects often don't commit this
+
+# Build outputs
+/build-output/
+*.img
+*.bin
+*.gz
+*.dtb
+*.elf
+
+# Kernel binaries
+kernel-*
+nox-boot-*
+nox-kernel
+
+# Debug files
+*.log
+*.core
+*.dump
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Temporary files
+/tmp/
+*.tmp
+*.bak
+
+# Boot images (keep only final releases)
+# Exception: keep release images if needed
+!/build-output/release/*.img

@@ -1,0 +1,24 @@
+[build]
+target = "aarch64-unknown-none"
+
+[target.aarch64-unknown-none]
+linker = "aarch64-linux-gnu-ld"
+runner = "qemu-system-aarch64 -machine virt -cpu cortex-a72 -m 1G -nographic -kernel"
+
+[profile.dev]
+panic = "abort"
+codegen-units = 1
+opt-level = 1
+debug = true
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+strip = "symbols"
+debug = false
+
+[unstable]
+build-std = ["core", "alloc", "compiler_builtins"]
+build-std-features = ["compiler-builtins-mem"]

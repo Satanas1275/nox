@@ -1,0 +1,40 @@
+[package]
+name = "nox-kernel"
+version = "0.1.0"
+edition = "2024"
+description = "Nox kernel - from-scratch Rust kernel for SM6225/Topaz"
+categories = ["os", "embedded"]
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+static_assertions = { workspace = true }
+bitflags = { workspace = true }
+bitfield-struct = { workspace = true }
+spin = { workspace = true }
+volatile = { workspace = true }
+log = { workspace = true }
+postcard = { workspace = true }
+
+# Target-specific (built via build-std)
+[target.'cfg(all(target_arch = "aarch64", target_os = "none"))'.dependencies]
+tock-registers = { version = "0.12", features = ["register_types"] }
+
+[features]
+default = ["qemu_virt"]
+qemu_virt = []
+sm6225 = ["qemu_virt"]
+
+[profile.dev]
+panic = "abort"
+codegen-units = 1
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+strip = "symbols"
+
+[lib]
+name = "nox_kernel"
+crate-type = ["staticlib"]

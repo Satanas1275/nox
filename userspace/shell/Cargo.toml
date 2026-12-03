@@ -1,0 +1,9 @@
+[package]
+name = "nox-shell"
+version = "0.1.0"
+edition = "2024"
+description = "Nox Shell - Interactive command line"
+
+[dependencies]
+libc = { version = "0.2", features = ["extra_traits"] }
+rustyline = "13.0"

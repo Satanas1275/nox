@@ -1,0 +1,34 @@
+[workspace]
+resolver = "2"
+members = ["kernel", "xtask", "userspace/init", "userspace/ui", "userspace/shell"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# Core
+static_assertions = "1.1"
+bitflags = "2.9"
+bitfield-struct = "0.13"
+spin = "0.9"
+volatile = "0.4"
+
+# Serialization
+postcard = "1.0"
+
+# Logging
+log = "0.4"
+
+[profile.dev]
+panic = "abort"
+codegen-units = 1
+opt-level = 1
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+strip = "symbols"
