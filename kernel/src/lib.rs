@@ -91,6 +91,19 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
 
         #[cfg(not(feature = "gfx_test"))]
         {
+        fb_println!("[ .. ] Probing FocalTech touch on GENI SE2");
+        match arch::aarch64::drivers::touch::initialize() {
+            Ok(id) => {
+                fb_console::set_color(fb_console::GREEN);
+                fb_println!("[ OK ] Touch controller chip ID: {:#04x}", id);
+            }
+            Err(error) => {
+                fb_console::set_color(fb_console::MUTED);
+                fb_println!("[WARN] Touch unavailable: {:?}", error);
+            }
+        }
+        fb_console::set_color(fb_console::WHITE);
+
         // Initialize SDHCI driver
         fb_println!("[ .. ] Probing microSD host at 0x04784000");
         match arch::aarch64::drivers::sdhci::init() {

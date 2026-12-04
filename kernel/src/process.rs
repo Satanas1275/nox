@@ -42,10 +42,15 @@ const SYS_EXIT: u64 = 1;
 const SYS_YIELD: u64 = 2;
 const SYS_FB_INFO: u64 = 3;
 const SYS_FB_PRESENT: u64 = 4;
+const SYS_TOUCH_POLL: u64 = 5;
 
 #[cfg(feature = "sm6225")]
 static EL0_CONFIRMED: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "gfx_test")]
+static GFX_TOUCH_POLLS: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(0);
 
 unsafe extern "C" {
     static __page_tables_start: u8;
@@ -381,6 +386,37 @@ pub unsafe extern "C" fn rust_user_syscall(frame: *mut UserTrapFrame) {
                 }
                 unsafe { core::arch::asm!("dsb sy", options(nostack)) };
                 frame.registers[0] = 0;
+            }
+            #[cfg(not(feature = "sm6225"))]
+            {
+                frame.registers[0] = (-38i64) as u64;
+            }
+        }
+        SYS_TOUCH_POLL => {
+            #[cfg(feature = "gfx_test")]
+            {
+                // Exercise down/up handling without pretending QEMU has an FT5452.
+                let poll = GFX_TOUCH_POLLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                frame.registers[0] = u64::from(poll == 0);
+                frame.registers[1] = if poll == 0 { 540 } else { 0 };
+                frame.registers[2] = if poll == 0 { 1950 } else { 0 };
+            }
+            #[cfg(all(feature = "sm6225", not(feature = "gfx_test")))]
+            match crate::arch::aarch64::drivers::touch::poll() {
+                Ok(Some(contact)) => {
+                    frame.registers[0] = 1;
+                    frame.registers[1] = contact.x as u64;
+                    frame.registers[2] = contact.y as u64;
+                }
+                Ok(None) => {
+                    frame.registers[0] = 0;
+                    frame.registers[1] = 0;
+                    frame.registers[2] = 0;
+                }
+                Err(crate::arch::aarch64::drivers::touch::TouchError::NotReady) => {
+                    frame.registers[0] = (-19i64) as u64; // ENODEV
+                }
+                Err(_) => frame.registers[0] = (-5i64) as u64, // EIO
             }
             #[cfg(not(feature = "sm6225"))]
             {

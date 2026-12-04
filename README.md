@@ -18,6 +18,8 @@ This is an early kernel, **not a complete operating system yet**.
   stack and working `write`/`yield` SVC calls.
 - A 1080x2400 graphical home screen is rendered by EL0 userspace through the
   SM6225 framebuffer mapping and captured as a PNG in the QEMU graphics test.
+- A synthetic touch down/up pair in the graphics test exercises the EL0 input
+  syscall and updates the on-screen tap counter; the capture checks this redraw.
 - ABL accepts the generated Android boot image through `fastboot boot`.
 - An earlier hardware build displayed the eight early-boot framebuffer squares.
 - The framebuffer-console image was accepted by the connected Topaz.
@@ -33,13 +35,17 @@ visual/hardware validation on Topaz. Only the QEMU userspace chain is verified.
 - Read-only ext4 loader: MBR partition discovery, 32/64-bit group descriptors,
   extents, direct and indirect blocks.
 - ELF64/AArch64 parser and physical segment loading.
+- Bounded FocalTech FT5452 polling over GENI I2C SE2, including GCC clock votes,
+  TLMM reset/AVDD setup, chip-ID probing, and ten-slot report parsing. This path
+  still requires physical Topaz validation and depends on ABL-loaded GENI firmware.
 - Initial MMU setup with EL1-only kernel identity mappings, 4 KiB user mappings,
   a 32 KiB user stack, EL0 entry, and `write`/`exit`/`yield` SVC handling.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The early SD driver currently relies on bootloader-configured regulators,
-pinmux, and interface clocks. Multiple processes, preemptive scheduling,
-interactive applications, and touchscreen input are not implemented yet.
+pinmux, and interface clocks. Multiple processes, preemptive scheduling, and a
+full application environment are not implemented yet. Touchscreen hardware,
+the current SD/EL0 chain, and physical-panel output remain unverified on Topaz.
 
 ## Project structure
 
@@ -96,8 +102,10 @@ embedded init with the production SM6225 framebuffer mapping:
 python3 tools/capture_gfxtest.py
 ```
 
-The capture is written to `build-output/nox-home.png`. It validates the rendered
-pixels and EL0 graphics path, not the physical Topaz panel or microSD boot.
+The capture is written to `build-output/nox-home.png`. It injects one synthetic
+contact and release through syscall 5, then checks both the home-screen pixels
+and the resulting tap-counter redraw. It does not emulate or validate GENI I2C,
+the physical touchscreen, the Topaz panel, or microSD boot.
 
 ### Xiaomi Topaz
 

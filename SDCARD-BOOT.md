@@ -121,3 +121,21 @@ Les carrés en haut de l'écran restent visibles au-dessus de la console :
 La console affiche également le détail de l'erreur (`NoCard`, `Timeout`,
 `NoPartition`, `InvalidMagic`, `NotFound`, etc.). Un carré cyan seul ne prouve
 pas que PID 1 tourne ; le vert et les messages `NOX-INIT` confirment le SVC.
+
+## Tactile FocalTech
+
+Avant SDHCI, le kernel configure GENI I2C SE2 à `0x04a88000`, vote ses clocks,
+active AVDD (GPIO36), pulse RESET (GPIO86), puis lit le registre chip ID `0xa3`
+à l'adresse I2C `0x38`. Un échec est non fatal et apparaît comme `[WARN] Touch
+unavailable` ; le démarrage SD/EL0 continue.
+
+Le syscall 5 retourne un contact dans `x1`/`x2`, zéro sans contact, `-ENODEV`
+si le contrôleur n'a pas répondu, ou `-EIO` après une erreur de transfert. Le
+bouton inférieur de l'écran compte les cycles appui/relâchement. Les dix slots
+sont lus à chaque rapport et les slots relâchés/vides ne sont jamais traités
+comme des contacts actifs.
+
+Ce pilote suppose que l'ABL a chargé le firmware GENI I2C. Le polling physique
+et le mapping des coordonnées restent à confirmer sur le téléphone. Le mode
+`sm6225_gfxtest` n'accède pas au matériel : il injecte un unique contact fictif
+pour tester la logique EL0 et le rafraîchissement de l'interface.

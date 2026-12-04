@@ -102,6 +102,10 @@ def main():
     # The production boot console has no gradient and no purple third card.
     if len(colors) < 32 or bytes([0xFF, 0x91, 0xB2, 0xFF]) not in colors:
         raise RuntimeError("Framebuffer does not contain the expected home screen")
+    # The graphics-test syscall injects one down/up pair. The orange indicator
+    # proves EL0 handled the release and redrew the screen, not just the boot UI.
+    if bytes([0x57, 0xC8, 0xFF, 0xFF]) not in colors:
+        raise RuntimeError("Injected touch event did not update the home screen")
 
     rows = []
     for y in range(HEIGHT):

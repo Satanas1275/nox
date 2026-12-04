@@ -10,6 +10,8 @@ pub mod ufs;
 pub mod sdhci;
 #[cfg(feature = "sm6225")]
 pub mod fb_console;
+#[cfg(feature = "sm6225")]
+pub mod touch;
 
 /// Initialize all drivers
 pub fn init() {

@@ -42,8 +42,24 @@ pub extern "C" fn _start() -> ! {
     write(ready);
 
     if let Some(framebuffer) = ui::Framebuffer::acquire() {
-        ui::draw_home(&framebuffer);
-        framebuffer.present();
+        let mut taps = 0u32;
+        let mut pressed = false;
+        let mut touch_available = false;
+        ui::draw_home(&framebuffer, taps, pressed, touch_available);
+        loop {
+            let (status, x, y) = ui::poll_touch();
+            let now_pressed = status == 1 && ui::action_contains(x, y);
+            let now_available = status >= 0;
+            if now_pressed != pressed || now_available != touch_available {
+                if pressed && !now_pressed {
+                    taps = taps.saturating_add(1);
+                }
+                pressed = now_pressed;
+                touch_available = now_available;
+                ui::draw_home(&framebuffer, taps, pressed, touch_available);
+            }
+            syscall2(SYS_YIELD, 0, 0);
+        }
     }
 
     loop {

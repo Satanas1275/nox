@@ -4,6 +4,7 @@ const USER_FRAMEBUFFER_BASE: usize = 0x0200_0000;
 const USER_FRAMEBUFFER_SIZE: usize = 0x00f0_0000;
 const SYS_FB_INFO: u64 = 3;
 const SYS_FB_PRESENT: u64 = 4;
+const SYS_TOUCH_POLL: u64 = 5;
 
 const WHITE: u32 = 0xffee_f4ff;
 const MUTED: u32 = 0xff91_a4bd;
@@ -13,6 +14,7 @@ const PURPLE: u32 = 0xffb2_91ff;
 const PANEL: u32 = 0xff13_1c29;
 const BORDER: u32 = 0xff26_3548;
 const INK: u32 = 0xff0b_1018;
+const TOUCH_SUCCESS: u32 = 0xffff_c857;
 
 pub struct Framebuffer {
     base: *mut u32,
@@ -194,7 +196,29 @@ impl Framebuffer {
     }
 }
 
-pub fn draw_home(fb: &Framebuffer) {
+/// Poll one contact. Errors are negative errno values; zero means no contact.
+pub fn poll_touch() -> (i64, u16, u16) {
+    let status: i64;
+    let x: u64;
+    let y: u64;
+    unsafe {
+        core::arch::asm!(
+            "svc #0",
+            in("x8") SYS_TOUCH_POLL,
+            inlateout("x0") 0i64 => status,
+            lateout("x1") x,
+            lateout("x2") y,
+            options(nostack),
+        );
+    }
+    (status, x as u16, y as u16)
+}
+
+pub fn action_contains(x: u16, y: u16) -> bool {
+    (64..1016).contains(&x) && (1810..2100).contains(&y)
+}
+
+pub fn draw_home(fb: &Framebuffer, taps: u32, pressed: bool, touch_available: bool) {
     fb.background();
     fb.circle(1000, 250, 250, 0xff10_2635);
     fb.circle(40, 1750, 220, 0xff10_2232);
@@ -233,14 +257,41 @@ pub fn draw_home(fb: &Framebuffer) {
         b"USERSPACE LIVES OUTSIDE BOOT.IMG",
     );
 
-    fb.rounded_rect(64, 1810, fb.width - 128, 290, 28, PANEL);
-    fb.centered(1850, 3, b"EARLY GRAPHICAL SHELL", WHITE);
-    fb.centered(1928, 2, b"NO LINUX. NO ANDROID. JUST NOX.", MUTED);
-    fb.centered(1984, 2, b"TOUCH INPUT IS NOT ENABLED YET", MUTED);
+    let action_color = if pressed { CYAN } else { PANEL };
+    fb.rounded_rect(64, 1810, fb.width - 128, 290, 28, action_color);
+    if !touch_available {
+        fb.centered(1850, 3, b"TOUCH INPUT UNAVAILABLE", MUTED);
+        fb.centered(1928, 2, b"CONTROLLER DID NOT ANSWER THIS BOOT", MUTED);
+    } else if pressed {
+        fb.centered(1850, 3, b"RELEASE TO CONFIRM", INK);
+        fb.centered(1928, 2, b"EL0 TOUCH CONTACT DETECTED", INK);
+    } else if taps == 0 {
+        fb.centered(1850, 3, b"TAP HERE TO TEST TOUCH", WHITE);
+        fb.centered(1928, 2, b"GENI I2C / FOCALTECH INPUT", MUTED);
+    } else {
+        fb.centered(1850, 3, b"TOUCH EVENT RECEIVED", TOUCH_SUCCESS);
+        fb.centered(1928, 2, b"EL0 DOWN / UP CYCLE COMPLETE", MUTED);
+    }
+    if touch_available {
+        fb.text(390, 1990, 2, b"TAPS: ", CYAN);
+        let mut digits = [0u8; 10];
+        let mut value = taps;
+        let mut cursor = digits.len();
+        loop {
+            cursor -= 1;
+            digits[cursor] = b'0' + (value % 10) as u8;
+            value /= 10;
+            if value == 0 {
+                break;
+            }
+        }
+        fb.text(510, 1990, 2, &digits[cursor..], WHITE);
+    }
     fb.centered(2044, 2, b"BUILD 0.1.0 / SM6225", CYAN);
 
     fb.centered(2180, 2, b"GRAPHICAL SHELL", MUTED);
-    fb.rounded_rect(400, 2260, 280, 12, 6, MUTED);
+    let indicator = if taps != 0 { TOUCH_SUCCESS } else { MUTED };
+    fb.rounded_rect(400, 2260, 280, 12, 6, indicator);
     fb.present();
 }
 
