@@ -326,12 +326,16 @@ pub fn initialize() -> Result<u8, TouchError> {
     gpio(TLMM_WEST, 7, 1, 0, 0, false, false);
     gpio(TLMM_WEST, 80, 0, 3, 3, false, false);
     gpio(TLMM_EAST, 36, 0, 3, 3, true, true);
+    crate::fb_println!("       touch: voting GCC QUP0 SE2 clock");
     configure_clock()?;
+    crate::fb_println!("       touch: checking ABL GENI firmware");
     configure_geni()?;
+    crate::fb_println!("       touch: reset pulse (20/250 ms)");
     gpio(TLMM_WEST, 86, 0, 3, 3, true, false);
     wait_us(20_000);
     gpio(TLMM_WEST, 86, 0, 3, 3, true, true);
     wait_us(250_000);
+    crate::fb_println!("       touch: reading chip ID at I2C 0x38");
     let mut id = [0u8; 1];
     read_register(FT_CHIP_ID, &mut id)?;
     READY.store(true, Ordering::Release);
