@@ -241,6 +241,6 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub fn build_info() -> &'static str {
     concat!(
         "Nox Kernel ", env!("CARGO_PKG_VERSION"), "\n",
-        "Target: aarch64-unknown-none"
+        "Target: aarch64-unknown-none-softfloat"
     )
 }

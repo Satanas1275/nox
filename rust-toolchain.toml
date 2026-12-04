@@ -1,7 +1,7 @@
 [toolchain]
 channel = "nightly"
 components = ["rust-src", "rustc-dev", "llvm-tools-preview"]
-targets = ["aarch64-unknown-none"]
+targets = ["aarch64-unknown-none-softfloat"]
 
 [profile]
 rustc = "-Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem"

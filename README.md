@@ -40,6 +40,9 @@ visual/hardware validation on Topaz. Only the QEMU userspace chain is verified.
   still requires physical Topaz validation and depends on ABL-loaded GENI firmware.
 - Initial MMU setup with EL1-only kernel identity mappings, 4 KiB user mappings,
   a 32 KiB user stack, EL0 entry, and `write`/`exit`/`yield` SVC handling.
+- Kernel and init use Rust's `aarch64-unknown-none-softfloat` target. The build
+  rejects NEON vector instructions until exception frames preserve FP/SIMD state;
+  this also prevents release-only vectorized stores during early heap setup.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The early SD driver currently relies on bootloader-configured regulators,

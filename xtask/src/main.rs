@@ -101,11 +101,11 @@ fn build(target: String, profile: String, jobs: Option<usize>) -> Result<()> {
 
     match target.as_str() {
         "qemu_virt" => {
-            args.extend(["--target", "aarch64-unknown-none"]);
+            args.extend(["--target", "aarch64-unknown-none-softfloat"]);
             args.extend(["--features", "qemu_virt"]);
         }
         "sm6225" => {
-            args.extend(["--target", "aarch64-unknown-none"]);
+            args.extend(["--target", "aarch64-unknown-none-softfloat"]);
             args.extend(["--features", "sm6225"]);
         }
         _ => anyhow::bail!("Unknown target: {}", target),
@@ -122,7 +122,7 @@ fn build(target: String, profile: String, jobs: Option<usize>) -> Result<()> {
     run_cargo(&args)?;
 
     // Now link the final kernel binary with entry.o and linker script
-    let target_dir = format!("target/aarch64-unknown-none/{}", profile);
+    let target_dir = format!("target/aarch64-unknown-none-softfloat/{}", profile);
     let staticlib = format!("{}/libnox_kernel.a", target_dir);
     let linker_script = "kernel/linker.ld";
     let output = format!("{}/nox-kernel", target_dir);
@@ -221,7 +221,7 @@ fn clean(target: Option<String>) -> Result<()> {
     let mut args = vec!["clean"];
 
     if let Some(t) = target {
-        args.extend(["--target", &format!("aarch64-unknown-none")]);
+        args.extend(["--target", &format!("aarch64-unknown-none-softfloat")]);
         // Cargo clean doesn't support target-specific clean easily
     }
 
@@ -232,8 +232,8 @@ fn test(target: String) -> Result<()> {
     let mut args = vec!["test", "--package", "nox-kernel"];
 
     match target.as_str() {
-        "qemu_virt" => args.extend(["--target", "aarch64-unknown-none", "--features", "qemu_virt"]),
-        "sm6225" => args.extend(["--target", "aarch64-unknown-none", "--features", "sm6225"]),
+        "qemu_virt" => args.extend(["--target", "aarch64-unknown-none-softfloat", "--features", "qemu_virt"]),
+        "sm6225" => args.extend(["--target", "aarch64-unknown-none-softfloat", "--features", "sm6225"]),
         _ => anyhow::bail!("Unknown target: {}", target),
     }
 
@@ -252,7 +252,7 @@ fn size(target: String) -> Result<()> {
 }
 
 fn find_kernel(target: &str, profile: &str) -> Result<PathBuf> {
-    let target_dir = if target == "qemu_virt" { "aarch64-unknown-none" } else { "aarch64-unknown-none" };
+    let target_dir = if target == "qemu_virt" { "aarch64-unknown-none-softfloat" } else { "aarch64-unknown-none-softfloat" };
     let profile_dir = if profile == "release" { "release" } else { "debug" };
 
     let path = PathBuf::from("target")

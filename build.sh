@@ -29,8 +29,8 @@ KERNEL_FEATURE="$TARGET"
 if [[ "$TARGET" == "sm6225_gfxtest" ]]; then
     KERNEL_FEATURE="gfx_test"
 fi
-CARGO_ARGS=(build --target aarch64-unknown-none -p nox-kernel --features "$KERNEL_FEATURE")
-INIT_ARGS=(build --target aarch64-unknown-none -p nox-init)
+CARGO_ARGS=(build --target aarch64-unknown-none-softfloat -p nox-kernel --features "$KERNEL_FEATURE")
+INIT_ARGS=(build --target aarch64-unknown-none-softfloat -p nox-init)
 if [[ "$PROFILE" == "release" ]]; then
     CARGO_ARGS+=(--release)
     INIT_ARGS+=(--release)
@@ -38,12 +38,12 @@ fi
 
 echo "[0/5] Building freestanding userspace init..."
 cargo "${INIT_ARGS[@]}"
-cp "$ROOT_DIR/target/aarch64-unknown-none/$PROFILE/nox-init" "$OUTPUT_DIR/nox-init.elf"
+cp "$ROOT_DIR/target/aarch64-unknown-none-softfloat/$PROFILE/nox-init" "$OUTPUT_DIR/nox-init.elf"
 
 echo "[1/5] Building Rust kernel..."
 cargo "${CARGO_ARGS[@]}"
-STATICLIB="$ROOT_DIR/target/aarch64-unknown-none/$PROFILE/libnox_kernel.a"
-KERNEL_ELF="$ROOT_DIR/target/aarch64-unknown-none/$PROFILE/nox-kernel"
+STATICLIB="$ROOT_DIR/target/aarch64-unknown-none-softfloat/$PROFILE/libnox_kernel.a"
+KERNEL_ELF="$ROOT_DIR/target/aarch64-unknown-none-softfloat/$PROFILE/nox-kernel"
 
 echo "[2/5] Assembling entry and linking kernel..."
 ENTRY_OBJ="$OUTPUT_DIR/entry-$TARGET.o"
@@ -61,6 +61,13 @@ aarch64-linux-gnu-as "${ASM_ARGS[@]}" \
 aarch64-linux-gnu-ld --build-id=none -T kernel/linker.ld \
     --defsym=KERNEL_BASE="$KERNEL_BASE" \
     -o "$KERNEL_ELF" "$ENTRY_OBJ" "$STATICLIB"
+
+# There is no FP/SIMD state in the current exception frames. Fail the build if
+# a toolchain change ever reintroduces auto-vectorized kernel instructions.
+if aarch64-linux-gnu-objdump -d "$KERNEL_ELF" | grep -Eq '\b(q[0-9]+|v[0-9]+)\b'; then
+    echo "error: FP/SIMD instructions found in a kernel without vector context switching" >&2
+    exit 1
+fi
 
 echo "[3/5] Converting to raw ARM64 Image..."
 aarch64-linux-gnu-objcopy -O binary "$KERNEL_ELF" "$OUTPUT_DIR/kernel.bin"
