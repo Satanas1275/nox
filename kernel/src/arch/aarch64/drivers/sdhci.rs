@@ -43,6 +43,8 @@ const SDHCI_TIMEOUT_CONTROL: u64 = 0x2e;
 const SDHCI_SOFTWARE_RESET: u64 = 0x2f;
 const SDHCI_INT_STATUS: u64 = 0x30;
 const SDHCI_CAPABILITIES: u64 = 0x40;
+const CORE_VENDOR_SPEC: u64 = 0x20c;
+const CORE_VENDOR_SPEC_POR: u32 = 0x0a9c;
 
 const PRESENT_CMD_INHIBIT: u32 = 1 << 0;
 const PRESENT_DATA_INHIBIT: u32 = 1 << 1;
@@ -135,13 +137,16 @@ fn configure_pins() {
 }
 
 fn configure_gcc() -> Result<(), SdError> {
-    // Select XO / 1 (19.2 MHz); SDHCI subsequently divides this below 400 kHz
-    // for card identification. Preserve unrelated RCG configuration bits.
+    // SDCC5 ignores the SDHCI internal divider. Use the documented 400 kHz
+    // XO M/N/D configuration directly: M=1, N=4, pre-divider=12, dual edge.
+    write32(GCC_SDCC2_APPS_CMD_RCGR + 8, 1);
+    write32(GCC_SDCC2_APPS_CMD_RCGR + 12, !3u32 & 0xff);
+    write32(GCC_SDCC2_APPS_CMD_RCGR + 16, !3u32 & 0xff);
     let config = read32(GCC_SDCC2_APPS_CMD_RCGR + 4);
-    write32(
-        GCC_SDCC2_APPS_CMD_RCGR + 4,
-        config & !((0x1f << 0) | (0x7 << 8) | (0x3 << 12) | (1 << 20)),
-    );
+    let config = (config & !((0x1f << 0) | (0x7 << 8) | (0x3 << 12) | (1 << 20)))
+        | 23
+        | (2 << 12);
+    write32(GCC_SDCC2_APPS_CMD_RCGR + 4, config);
     write32(GCC_SDCC2_APPS_CMD_RCGR, read32(GCC_SDCC2_APPS_CMD_RCGR) | 1);
     for _ in 0..TIMEOUT {
         if read32(GCC_SDCC2_APPS_CMD_RCGR) & 1 == 0 {
@@ -182,6 +187,7 @@ impl SdhciController {
         configure_pins();
         configure_gcc()?;
         self.reset()?;
+        write32(self.base + CORE_VENDOR_SPEC, CORE_VENDOR_SPEC_POR);
 
         let cd_control = read32(SD_CD_CONTROL);
         let cd_io = read32(SD_CD_IO);
@@ -205,6 +211,7 @@ impl SdhciController {
         // Bus power on, 3.0 V signaling. L22A/L5A/L7A remain RPMh-controlled;
         // ABL must have left these supplies enabled in this early implementation.
         write8(self.base + SDHCI_POWER_CONTROL, 0x0d);
+        wait_us(10_000);
         write8(self.base + SDHCI_TIMEOUT_CONTROL, 0x0e);
         self.enable_clock(400_000)?;
         sd_log!("       SD: host clock stable; starting card protocol");
@@ -224,20 +231,13 @@ impl SdhciController {
         Err(SdError::Timeout)
     }
 
-    fn enable_clock(&self, frequency: u32) -> Result<(), SdError> {
+    fn enable_clock(&self, _frequency: u32) -> Result<(), SdError> {
         write16(self.base + SDHCI_CLOCK_CONTROL, 0);
 
-        // configure_gcc selects XO / 1, so the host input is exactly 19.2 MHz.
-        // The capability base-clock field describes a different possible source
-        // on Qualcomm hosts and must not be used to calculate this divider.
-        let base_clock = 19_200_000;
-        let mut divisor = 1;
-        while divisor < 1024 && base_clock / divisor > frequency {
-            divisor *= 2;
-        }
-        let encoded = divisor >> 1;
-        let divider = (((encoded & 0xff) << 8) | ((encoded >> 8) & 0x03) << 6) as u16;
-
+        // Qualcomm explicitly does not use the SDHCI internal divider. The RCG
+        // is already at the requested 400 kHz; only the standard enable bits
+        // belong in this register.
+        let divider = 0;
         write16(self.base + SDHCI_CLOCK_CONTROL, divider | CLOCK_INTERNAL_EN);
         for _ in 0..TIMEOUT {
             if read16(self.base + SDHCI_CLOCK_CONTROL) & CLOCK_INTERNAL_STABLE != 0 {

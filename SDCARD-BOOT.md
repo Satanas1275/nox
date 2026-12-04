@@ -92,8 +92,10 @@ PIO, un secteur de 512 octets à la fois. Il gère l'adressage SDHC/SDXC par
 secteur. Les écritures, le DMA et les interruptions ne sont pas implémentés.
 
 Le driver configure les broches SDC2 dédiées dans TLMM SOUTH, la détection
-active-haut GPIO88 dans TLMM EAST (mesuré à 1 carte insérée), puis SDCC2 APPS/AHB et son RCG sur XO à
-19,2 MHz. La console affiche les registres CD/present/capabilities, l'état des
+active-haut GPIO88 dans TLMM EAST (mesuré à 1 carte insérée), puis SDCC2 APPS/AHB
+et son RCG à 400 kHz pendant l'identification. SDCC5 ignore le diviseur SDHCI
+interne : la fréquence doit être programmée dans le RCG. La console affiche les
+registres CD/present/capabilities, l'état des
 branches GCC et la commande SDHCI fautive en cas d'échec.
 
 Les régulateurs L22A/L5A/L7A restent sous contrôle RPM/RPMh et doivent encore
