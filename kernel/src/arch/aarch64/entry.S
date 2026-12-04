@@ -111,6 +111,25 @@ el1_entry:
 
     adr     x0, vectors_el1
     msr     vbar_el1, x0
+
+    /* ABL decompresses the image before branching here. Make every loaded byte
+     * visible to instruction fetches, then discard any stale I-cache lines.
+     * Without this, physical boots can fault on instructions that are valid in
+     * the ELF even though QEMU (which has no stale bootloader I-cache) works. */
+    adrp    x0, __image_start
+    add     x0, x0, :lo12:__image_start
+    bic     x0, x0, #63
+    adrp    x1, __bss_end
+    add     x1, x1, :lo12:__bss_end
+1:  dc      cvac, x0
+    add     x0, x0, #64
+    cmp     x0, x1
+    b.lo    1b
+    dsb     sy
+    ic      iallu
+    dsb     sy
+    isb
+
     mov     x0, #0x300000           /* CPACR_EL1.FPEN = 0b11 */
     msr     cpacr_el1, x0
     isb
@@ -234,24 +253,46 @@ dbg_draw:
 .section ".bss.dbg", "aw", %nobits
 .balign 16
 dbg_buf:
-    .skip   64
+    .skip   128
 
 .section ".text.vectors", "ax"
 
-/* fault_common : x0 = index du vecteur (0..15). Affiche idx, ESR, ELR, FAR, SPSR puis halte. */
+/* fault_common : x18 = index du vecteur (0..15). Les cinq premières lignes
+ * restent idx, ESR, ELR, FAR, SPSR. Viennent ensuite x0, SP, SCTLR, CPACR,
+ * MIDR, CurrentEL et l'opcode 32 bits réellement présent à ELR (ou zéro). */
 fault_common:
 .ifdef SM6225
-    mov     x9, x0
+    mov     x9, x18
+    mov     x18, x0
+    mov     x17, sp
     mrs     x10, esr_el1
     mrs     x11, elr_el1
     mrs     x12, far_el1
     mrs     x13, spsr_el1
+    mrs     x14, sctlr_el1
+    mrs     x15, cpacr_el1
+    mrs     x16, midr_el1
+    mrs     x19, CurrentEL
+    mov     x20, #0
+    adrp    x0, __image_start
+    add     x0, x0, :lo12:__image_start
+    cmp     x11, x0
+    b.lo    2f
+    adrp    x0, __bss_end
+    add     x0, x0, :lo12:__bss_end
+    cmp     x11, x0
+    b.hs    2f
+    ldr     w20, [x11]
+2:
     adrp    x0, dbg_buf
     add     x0, x0, :lo12:dbg_buf
     stp     x9, x10, [x0]
     stp     x11, x12, [x0, #16]
-    stp     x13, xzr, [x0, #32]
-    mov     x1, #5
+    stp     x13, x18, [x0, #32]
+    stp     x17, x14, [x0, #48]
+    stp     x15, x16, [x0, #64]
+    stp     x19, x20, [x0, #80]
+    mov     x1, #12
     bl      dbg_draw
 .else
     mov     x16, #0x09000000
@@ -263,7 +304,7 @@ fault_common:
 
 .macro VFAULT idx
     .balign 0x80
-    mov     x0, #\idx
+    mov     x18, #\idx
     b       fault_common
 .endm
 
