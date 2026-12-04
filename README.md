@@ -22,10 +22,14 @@ This is an early kernel, **not a complete operating system yet**.
   syscall and updates the on-screen tap counter; the capture checks this redraw.
 - ABL accepts the generated Android boot image through `fastboot boot`.
 - An earlier hardware build displayed the eight early-boot framebuffer squares.
-- The framebuffer-console image was accepted by the connected Topaz.
+- The relocated framebuffer-console image boots on the connected Topaz.
+- The physical FocalTech chip-ID probe succeeds; actual coordinates and taps are
+  not yet validated.
 
-The current on-screen console, microSD path, and EL0 startup still need
-visual/hardware validation on Topaz. Only the QEMU userspace chain is verified.
+The physical microSD/ext4/EL0 chain still needs hardware validation on Topaz.
+The SDHCI driver now configures external GPIO88 card detect, dedicated SD pins,
+and SDCC2 clocks, and prints bounded hardware diagnostics. Only the embedded
+QEMU userspace chain and synthetic touchscreen input are verified end to end.
 
 ### Implemented, at varying stages
 
@@ -36,8 +40,8 @@ visual/hardware validation on Topaz. Only the QEMU userspace chain is verified.
   extents, direct and indirect blocks.
 - ELF64/AArch64 parser and physical segment loading.
 - Bounded FocalTech FT5452 polling over GENI I2C SE2, including GCC clock votes,
-  TLMM reset/AVDD setup, chip-ID probing, and ten-slot report parsing. This path
-  still requires physical Topaz validation and depends on ABL-loaded GENI firmware.
+  TLMM reset/AVDD setup, chip-ID probing, and ten-slot report parsing. The chip-ID
+  probe works on Topaz; coordinate polling still depends on ABL-loaded GENI firmware.
 - Initial MMU setup with EL1-only kernel identity mappings, 4 KiB user mappings,
   a 32 KiB user stack, EL0 entry, and `write`/`exit`/`yield` SVC handling.
 - Kernel and init use Rust's `aarch64-unknown-none-softfloat` target. The build
@@ -45,10 +49,10 @@ visual/hardware validation on Topaz. Only the QEMU userspace chain is verified.
   this also prevents release-only vectorized stores during early heap setup.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
-The early SD driver currently relies on bootloader-configured regulators,
-pinmux, and interface clocks. Multiple processes, preemptive scheduling, and a
-full application environment are not implemented yet. Touchscreen hardware,
-the current SD/EL0 chain, and physical-panel output remain unverified on Topaz.
+The early SD driver configures pinmux and GCC clocks but currently relies on
+bootloader-configured regulators. Multiple processes, preemptive scheduling, and
+a full application environment are not implemented yet. Touch coordinates, the
+current SD/EL0 chain, and the EL0 graphical UI remain unverified on Topaz.
 
 ## Project structure
 

@@ -3,11 +3,31 @@
 //! DTB node: `soc/mmc@4784000`, compatible `qcom,sm6225-sdhci` /
 //! `qcom,sdhci-msm-v5`. Only single-block PIO reads are implemented. The
 //! bootloader is currently expected to leave regulators, pinmux and interface
-//! clocks usable; dedicated GCC/RPMh setup is still required for cold start.
+//! clocks usable. RPMh regulator setup is still required for a full cold start.
 
 use super::super::registers::mmio::{read32, write32};
 use core::fmt;
 use spin::Mutex;
+
+#[cfg(feature = "sm6225")]
+macro_rules! sd_log {
+    ($($arg:tt)*) => { crate::fb_println!($($arg)*) };
+}
+#[cfg(not(feature = "sm6225"))]
+macro_rules! sd_log {
+    ($($arg:tt)*) => {{}};
+}
+
+const GCC_BASE: u64 = 0x0140_0000;
+const GCC_SDCC2_APPS_CBCR: u64 = GCC_BASE + 0x1e004;
+const GCC_SDCC2_AHB_CBCR: u64 = GCC_BASE + 0x1e008;
+const GCC_SDCC2_APPS_CMD_RCGR: u64 = GCC_BASE + 0x1e00c;
+const TLMM_SOUTH: u64 = 0x0090_0000;
+const TLMM_EAST: u64 = 0x00d0_0000;
+const SDC2_PIN_CONTROL: u64 = TLMM_SOUTH + 0x73000;
+const SD_CD_PIN: u32 = 88;
+const SD_CD_CONTROL: u64 = TLMM_EAST + SD_CD_PIN as u64 * 0x1000;
+const SD_CD_IO: u64 = SD_CD_CONTROL + 4;
 
 const SDHCI_BLOCK_SIZE: u64 = 0x04;
 const SDHCI_BLOCK_COUNT: u64 = 0x06;
@@ -78,6 +98,68 @@ fn write16(address: u64, value: u16) {
     unsafe { core::ptr::write_volatile(address as *mut u16, value) }
 }
 
+fn wait_us(us: u64) {
+    let frequency: u64;
+    let start: u64;
+    unsafe {
+        core::arch::asm!("mrs {0}, cntfrq_el0", out(reg) frequency, options(nostack));
+        core::arch::asm!("mrs {0}, cntpct_el0", out(reg) start, options(nostack));
+    }
+    let ticks = us.saturating_mul(frequency.max(1)) / 1_000_000;
+    loop {
+        let now: u64;
+        unsafe { core::arch::asm!("mrs {0}, cntpct_el0", out(reg) now, options(nostack)) };
+        if now.wrapping_sub(start) >= ticks {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+}
+
+fn configure_pins() {
+    // Dedicated SDC2 pins share one control register in TLMM SOUTH. Drive
+    // strengths are encoded as (mA / 2) - 1; pull-ups use the value 3.
+    let mut pins = read32(SDC2_PIN_CONTROL);
+    pins &= !((0x7 << 6) | (0x3 << 14)); // clock: 16 mA, no bias
+    pins |= 0x7 << 6;
+    pins &= !((0x7 << 3) | (0x3 << 11)); // command: 10 mA, pull-up
+    pins |= (0x4 << 3) | (0x3 << 11);
+    pins &= !(0x7 | (0x3 << 9)); // data: 10 mA, pull-up
+    pins |= 0x4 | (0x3 << 9);
+    write32(SDC2_PIN_CONTROL, pins);
+
+    // GPIO88: GPIO function, input, 2 mA, pull-up (active-low card detect).
+    let cd = (read32(SD_CD_CONTROL) & !0x3ff) | (0x3 << 0);
+    write32(SD_CD_CONTROL, cd);
+    wait_us(10_000);
+}
+
+fn configure_gcc() -> Result<(), SdError> {
+    // Select XO / 1 (19.2 MHz); SDHCI subsequently divides this below 400 kHz
+    // for card identification. Preserve unrelated RCG configuration bits.
+    let config = read32(GCC_SDCC2_APPS_CMD_RCGR + 4);
+    write32(
+        GCC_SDCC2_APPS_CMD_RCGR + 4,
+        config & !((0x1f << 0) | (0x7 << 8) | (0x3 << 12) | (1 << 20)),
+    );
+    write32(GCC_SDCC2_APPS_CMD_RCGR, read32(GCC_SDCC2_APPS_CMD_RCGR) | 1);
+    for _ in 0..TIMEOUT {
+        if read32(GCC_SDCC2_APPS_CMD_RCGR) & 1 == 0 {
+            write32(GCC_SDCC2_APPS_CBCR, read32(GCC_SDCC2_APPS_CBCR) | 1);
+            write32(GCC_SDCC2_AHB_CBCR, read32(GCC_SDCC2_AHB_CBCR) | 1);
+            sd_log!(
+                "       SD: RCG={:#x} APPS={:#x} AHB={:#x}",
+                read32(GCC_SDCC2_APPS_CMD_RCGR + 4),
+                read32(GCC_SDCC2_APPS_CBCR),
+                read32(GCC_SDCC2_AHB_CBCR)
+            );
+            return Ok(());
+        }
+        core::hint::spin_loop();
+    }
+    Err(SdError::ClockTimeout)
+}
+
 pub struct SdhciController {
     base: u64,
     initialized: bool,
@@ -97,16 +179,34 @@ impl SdhciController {
 
     pub fn init(&mut self) -> Result<(), SdError> {
         self.initialized = false;
+        configure_pins();
+        configure_gcc()?;
         self.reset()?;
-        if read32(self.base + SDHCI_PRESENT_STATE) & PRESENT_CARD_INSERTED == 0 {
+
+        let cd_control = read32(SD_CD_CONTROL);
+        let cd_io = read32(SD_CD_IO);
+        let present = read32(self.base + SDHCI_PRESENT_STATE);
+        let capabilities = read32(self.base + SDHCI_CAPABILITIES);
+        sd_log!(
+            "       SD: CD ctl={:#x} io={:#x} present={:#x}",
+            cd_control,
+            cd_io,
+            present
+        );
+        sd_log!("       SD: capabilities={:#x}", capabilities);
+
+        // The Topaz vendor DT declares GPIO88 active-low. Unlike the SDHCI
+        // internal card-present bit, this is the actual slot detection signal.
+        if cd_io & 1 != 0 {
             return Err(SdError::NoCard);
         }
 
-        // Bus power on, 3.3 V signaling. Qualcomm regulators remain under
-        // RPMh control and are not programmed by this early driver yet.
-        write8(self.base + SDHCI_POWER_CONTROL, 0x0f);
+        // Bus power on, 3.0 V signaling. L22A/L5A/L7A remain RPMh-controlled;
+        // ABL must have left these supplies enabled in this early implementation.
+        write8(self.base + SDHCI_POWER_CONTROL, 0x0d);
         write8(self.base + SDHCI_TIMEOUT_CONTROL, 0x0e);
         self.enable_clock(400_000)?;
+        sd_log!("       SD: host clock stable; starting card protocol");
         self.card_init()?;
         self.initialized = true;
         Ok(())
@@ -126,11 +226,10 @@ impl SdhciController {
     fn enable_clock(&self, frequency: u32) -> Result<(), SdError> {
         write16(self.base + SDHCI_CLOCK_CONTROL, 0);
 
-        let capabilities = read32(self.base + SDHCI_CAPABILITIES);
-        let base_mhz = ((capabilities >> 8) & 0xff) as u32;
-        // Some Qualcomm firmware leaves this field at zero. Keep the early
-        // divider deterministic rather than dividing by zero.
-        let base_clock = if base_mhz == 0 { 200_000_000 } else { base_mhz * 1_000_000 };
+        // configure_gcc selects XO / 1, so the host input is exactly 19.2 MHz.
+        // The capability base-clock field describes a different possible source
+        // on Qualcomm hosts and must not be used to calculate this divider.
+        let base_clock = 19_200_000;
         let mut divisor = 1;
         while divisor < 1024 && base_clock / divisor > frequency {
             divisor *= 2;
@@ -164,6 +263,9 @@ impl SdhciController {
                 RESPONSE_48 | CMD_CRC_ENABLE | CMD_INDEX_CHECK,
             )?;
             let response = self.send_command(ACMD41, 0x40ff_8000, RESPONSE_48)?;
+            if response[0] & (1 << 31) == 0 {
+                wait_us(1_000);
+            }
             if response[0] & (1 << 31) != 0 {
                 self.high_capacity = response[0] & (1 << 30) != 0;
                 ready = true;
@@ -213,6 +315,7 @@ impl SdhciController {
             let status = read32(self.base + SDHCI_INT_STATUS);
             if status & INT_ERROR != 0 {
                 write32(self.base + SDHCI_INT_STATUS, status);
+                sd_log!("       SD: CMD{} error status={:#x}", command, status);
                 return Err(SdError::CommandFailed);
             }
             if status & INT_CMD_COMPLETE != 0 {
@@ -226,6 +329,12 @@ impl SdhciController {
             }
             core::hint::spin_loop();
         }
+        sd_log!(
+            "       SD: CMD{} timeout int={:#x} present={:#x}",
+            command,
+            read32(self.base + SDHCI_INT_STATUS),
+            read32(self.base + SDHCI_PRESENT_STATE)
+        );
         Err(SdError::Timeout)
     }
 

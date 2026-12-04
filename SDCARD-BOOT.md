@@ -91,9 +91,15 @@ Le driver actuel effectue CMD0/CMD8/ACMD41/CMD2/CMD3/CMD7/CMD16 puis CMD17 en
 PIO, un secteur de 512 octets à la fois. Il gère l'adressage SDHC/SDXC par
 secteur. Les écritures, le DMA et les interruptions ne sont pas implémentés.
 
-Les régulateurs RPMh, le pinmux et les clocks GCC doivent encore être pris en
-charge par Nox pour un démarrage à froid fiable ; le premier prototype suppose
-que le bootloader les a laissés dans un état utilisable.
+Le driver configure les broches SDC2 dédiées dans TLMM SOUTH, la détection
+active-bas GPIO88 dans TLMM EAST, puis SDCC2 APPS/AHB et son RCG sur XO à
+19,2 MHz. La console affiche les registres CD/present/capabilities, l'état des
+branches GCC et la commande SDHCI fautive en cas d'échec.
+
+Les régulateurs L22A/L5A/L7A restent sous contrôle RPM/RPMh et doivent encore
+être programmés par Nox pour un démarrage à froid autonome ; cette étape suppose
+que le bootloader les a laissés actifs. Leur prise en charge explicite ne doit
+pas être confondue avec l'activation du signal `POWER_CONTROL` du contrôleur.
 
 ## ext4 supporté
 
