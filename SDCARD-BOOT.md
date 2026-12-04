@@ -117,6 +117,9 @@ Les carrés en haut de l'écran restent visibles au-dessus de la console :
 | 4 cyan | tentative de passage en EL0 |
 | 4 vert | premier SVC reçu depuis EL0 : init s'exécute |
 | 4 rouge | échec de création du processus |
+| 5 cyan | initialisation GENI/TLMM et identification tactile en cours |
+| 5 vert | chip ID FocalTech lu avec succès |
+| 5 rouge | tactile indisponible ; le démarrage continue sans lui |
 
 La console affiche également le détail de l'erreur (`NoCard`, `Timeout`,
 `NoPartition`, `InvalidMagic`, `NotFound`, etc.). Un carré cyan seul ne prouve

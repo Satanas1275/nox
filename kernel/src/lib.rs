@@ -92,12 +92,15 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
         #[cfg(not(feature = "gfx_test"))]
         {
         fb_println!("[ .. ] Probing FocalTech touch on GENI SE2");
+        early_fb::block(5, 0x00ff_ffff);
         match arch::aarch64::drivers::touch::initialize() {
             Ok(id) => {
+                early_fb::block(5, 0x0000_ff00);
                 fb_console::set_color(fb_console::GREEN);
                 fb_println!("[ OK ] Touch controller chip ID: {:#04x}", id);
             }
             Err(error) => {
+                early_fb::block(5, 0x00ff_0000);
                 fb_console::set_color(fb_console::MUTED);
                 fb_println!("[WARN] Touch unavailable: {:?}", error);
             }
