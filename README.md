@@ -107,6 +107,19 @@ contact and release through syscall 5, then checks both the home-screen pixels
 and the resulting tap-counter redraw. It does not emulate or validate GENI I2C,
 the physical touchscreen, the Topaz panel, or microSD boot.
 
+### FocalTech protocol tests
+
+The report decoder is architecture-independent and can be tested on the host:
+
+```bash
+rustc --edition=2024 --test kernel/src/input/focaltech.rs \
+  -o build-output/nox-focaltech-tests
+build-output/nox-focaltech-tests
+```
+
+The tests cover idle/release frames, stale and unused slots, a second active
+contact, the coordinate origin, fractional coordinate bits, and panel clamping.
+
 ### Xiaomi Topaz
 
 The generic `mkbootimg` output was rejected by this device's ABL. `build.sh`

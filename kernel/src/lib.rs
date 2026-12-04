@@ -28,6 +28,7 @@ pub mod init;
 pub mod heap;
 pub mod elf;
 pub mod process;
+pub mod input;
 
 use core::panic::PanicInfo;
 

@@ -5,6 +5,7 @@
 //! Hardware register information comes from the Topaz DTB and TopazTouch.
 
 use core::sync::atomic::{AtomicBool, Ordering};
+use crate::input::focaltech::{self, Contact, FRAME_LEN};
 
 const SE: usize = 0x04a8_8000;
 const GCC: usize = 0x0140_0000;
@@ -71,7 +72,6 @@ const M_I2C_ERR: u32 = M_CMD_OVERRUN
 
 const FT_ADDRESS: u8 = 0x38;
 const FT_CHIP_ID: u8 = 0xa3;
-const FRAME_LEN: usize = 3 + 6 * 10;
 const TIMEOUT_US: u64 = 25_000;
 
 static READY: AtomicBool = AtomicBool::new(false);
@@ -85,12 +85,6 @@ pub enum TouchError {
     TransferTimeout,
     Nack,
     BusError,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Contact {
-    pub x: u16,
-    pub y: u16,
 }
 
 fn read(address: usize) -> u32 {
@@ -351,58 +345,5 @@ pub fn poll() -> Result<Option<Contact>, TouchError> {
     }
     let mut frame = [0u8; FRAME_LEN];
     read_register(0, &mut frame)?;
-    let contacts = frame[2] & 0x0f;
-    if contacts == 0 || contacts > 10 {
-        return Ok(None);
-    }
-    parse_contact(&frame)
-}
-
-fn parse_contact(frame: &[u8; FRAME_LEN]) -> Result<Option<Contact>, TouchError> {
-    for slot in 0..10 {
-        let point = &frame[3 + slot * 6..9 + slot * 6];
-        let event = point[0] >> 6;
-        if event == 1 || event == 3 {
-            continue; // Lifted contact or unused slot; never resurrect stale data.
-        }
-        let raw_x = (((point[0] & 0x0f) as u32) << 8) | point[1] as u32;
-        let raw_y = (((point[2] & 0x0f) as u32) << 8) | point[3] as u32;
-        if raw_x > 1349 || raw_y > 2999 {
-            continue;
-        }
-        let x = (raw_x * 4 + (point[4] >> 6) as u32) / 5;
-        let y = (raw_y * 4 + ((point[4] >> 4) as u32 & 3)) / 5;
-        return Ok(Some(Contact {
-            x: x.min(1079) as u16,
-            y: y.min(2399) as u16,
-        }));
-    }
-    Ok(None)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scales_and_clamps_focaltech_coordinates() {
-        let mut frame = [0u8; FRAME_LEN];
-        frame[2] = 1;
-        frame[3] = 0x05;
-        frame[4] = 0x45;
-        frame[5] = 0x0b;
-        frame[6] = 0xb7;
-        frame[7] = 0xc0;
-        assert_eq!(parse_contact(&frame), Ok(Some(Contact { x: 1079, y: 2399 })));
-    }
-
-    #[test]
-    fn rejects_out_of_range_coordinates() {
-        let mut frame = [0u8; FRAME_LEN];
-        frame[3] = 0x0f;
-        frame[4] = 0xff;
-        frame[5] = 0x0f;
-        frame[6] = 0xff;
-        assert_eq!(parse_contact(&frame), Ok(None));
-    }
+    Ok(focaltech::first_contact(&frame))
 }
