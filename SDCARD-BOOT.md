@@ -91,15 +91,19 @@ Le driver actuel effectue CMD0/CMD8/ACMD41/CMD2/CMD3/CMD7/CMD16 puis CMD17 en
 PIO, un secteur de 512 octets à la fois. Il gère l'adressage SDHC/SDXC par
 secteur. Les écritures, le DMA et les interruptions ne sont pas implémentés.
 
-Le driver configure les broches SDC2 dédiées dans TLMM SOUTH, la détection
-active-haut GPIO88 dans TLMM EAST (mesuré à 1 carte insérée), puis reproduit la
+Le driver conserve les broches SDC2 dédiées telles que l'ABL les a configurées,
+comme le pilote pinctrl SM6115 d'U-Boot qui ignore explicitement ces broches
+spéciales. Il configure la détection active-haut GPIO88 dans TLMM EAST (mesurée
+à 1 carte insérée), puis reproduit la
 séquence U-Boot connue pour fonctionner sur ce téléphone : reset BCR de SDCC2,
 vote GPLL0, cœur RCG à 200 MHz, diviseur SDHCI 3.0 pour obtenir environ 392,6 kHz,
 reset/mise hors tension du DLL et délai de 1 ms après chaque commande. Les
 registres vendor `0x20c`/`0x21c` sont programmés selon la version du cœur lue à
-`0x318`. La console affiche ces états et la commande SDHCI fautive en cas
-d'échec. Ce port suit U-Boot, et non le chemin d'horloge directe de Linux ; il
-reste à valider physiquement sur Topaz.
+`0x318`. La console affiche ces états, la valeur SDC2 avant/après le reset et la
+commande SDHCI fautive en cas d'échec. Le timing legacy et les statuts de
+commande/donnée sont initialisés avant CMD0 ; les erreurs ne sont plus effacées
+avant leur lecture. Ce port suit U-Boot, et non le chemin d'horloge directe de
+Linux ; il reste à valider physiquement sur Topaz.
 
 Les régulateurs L22A/L5A/L7A restent sous contrôle RPM et doivent encore être
 programmés par Nox pour un démarrage à froid autonome ; cette étape suppose que

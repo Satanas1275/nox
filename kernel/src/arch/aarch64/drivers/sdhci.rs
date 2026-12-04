@@ -131,16 +131,10 @@ fn wait_us(us: u64) {
 }
 
 fn configure_pins() {
-    // Dedicated SDC2 pins share one control register in TLMM SOUTH. Drive
-    // strengths are encoded as (mA / 2) - 1; pull-ups use the value 3.
-    let mut pins = read32(SDC2_PIN_CONTROL);
-    pins &= !((0x7 << 6) | (0x3 << 14)); // clock: 16 mA, no bias
-    pins |= 0x7 << 6;
-    pins &= !((0x7 << 3) | (0x3 << 11)); // command: 10 mA, pull-up
-    pins |= (0x4 << 3) | (0x3 << 11);
-    pins &= !(0x7 | (0x3 << 9)); // data: 10 mA, pull-up
-    pins |= 0x4 | (0x3 << 9);
-    write32(SDC2_PIN_CONTROL, pins);
+    // U-Boot's SM6115 pinctrl driver deliberately leaves special pins 113..120
+    // untouched: SDC2 is already configured by ABL. Do not overwrite its drive
+    // strength and bias settings here; only configure the ordinary CD GPIO.
+    sd_log!("       SD: SDC2 pins before={:#x}", read32(SDC2_PIN_CONTROL));
 
     // GPIO88: GPIO function, input, 2 mA, pull-up (active-high card detect).
     let cd = (read32(SD_CD_CONTROL) & !0x3ff) | (0x3 << 0);
@@ -217,6 +211,7 @@ impl SdhciController {
         self.initialized = false;
         configure_pins();
         configure_gcc()?;
+        sd_log!("       SD: SDC2 pins after={:#x}", read32(SDC2_PIN_CONTROL));
         self.reset()?;
         write32(self.base + CORE_VENDOR_SPEC, CORE_VENDOR_SPEC_POR);
         let version = read32(self.base + CORE_VERSION);
@@ -245,6 +240,12 @@ impl SdhciController {
             present
         );
         sd_log!("       SD: capabilities={:#x}", capabilities);
+        write32(self.base + 0x34, 0); // SDHCI host control 2: legacy timing.
+        // Poll normal/error command and data status, with signals masked as in
+        // U-Boot. Do not erase command errors before the polling loop reads them.
+        write32(self.base + SDHCI_INT_STATUS, 0xffff_ffff);
+        write32(self.base + SDHCI_INT_STATUS + 4, 0x0000_0137);
+        write32(self.base + SDHCI_INT_STATUS + 8, 0);
 
         // Physical Topaz probing and the mainline DT both show GPIO88 high with
         // a card inserted, despite the old vendor overlay declaring active-low.
@@ -380,7 +381,6 @@ impl SdhciController {
             return Err(SdError::Timeout);
         }
 
-        write32(self.base + SDHCI_INT_STATUS, 0xffff_ffff);
         write32(self.base + SDHCI_ARGUMENT, argument);
         write16(self.base + SDHCI_COMMAND, (command << 8) | flags);
 
@@ -392,6 +392,7 @@ impl SdhciController {
                 && read32(self.base + SDHCI_PRESENT_STATE) & (0xf << 20) == 0
             {
                 write32(self.base + SDHCI_INT_STATUS, status);
+                wait_us(1_000);
                 return Ok([0; 4]);
             }
             if status & INT_ERROR != 0 {
@@ -448,7 +449,6 @@ impl SdhciController {
         write16(self.base + SDHCI_TRANSFER_MODE, TRANSFER_READ);
         // With no other cards on SDCC2, a single block does not need the block
         // count enable bit. This matches U-Boot's single-block transfer mode.
-        write32(self.base + 0x34, 0); // SDHCI host control 2: legacy timing.
         let argument = if self.high_capacity {
             block
         } else {

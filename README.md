@@ -27,8 +27,8 @@ This is an early kernel, **not a complete operating system yet**.
   not yet validated.
 
 The physical microSD/ext4/EL0 chain still needs hardware validation on Topaz.
-The SDHCI driver now configures external GPIO88 card detect, dedicated SD pins,
-and SDCC2 clocks, and prints bounded hardware diagnostics. Only the embedded
+The SDHCI driver now configures external GPIO88 card detect and SDCC2 clocks,
+preserves ABL's dedicated SD pins, and prints bounded hardware diagnostics. Only the embedded
 QEMU userspace chain and synthetic touchscreen input are verified end to end.
 
 ### Implemented, at varying stages
