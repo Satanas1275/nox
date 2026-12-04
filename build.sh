@@ -50,7 +50,14 @@ ENTRY_OBJ="$OUTPUT_DIR/entry-$TARGET.o"
 ASM_ARGS=()
 if [[ "$TARGET" != "qemu_virt" ]]; then
     ASM_ARGS+=(--defsym SM6225=1)
-    KERNEL_BASE="${KERNEL_BASE:-0x80000000}"
+    if [[ "$TARGET" == "sm6225" ]]; then
+        # Topaz ABL places this v4 image at 0x70080000. Absolute Rust vtable
+        # pointers must match that address; PC-relative boot code alone is not
+        # sufficient. Measured from both the boot stack and CONSOLE pointer.
+        KERNEL_BASE="${KERNEL_BASE:-0x70080000}"
+    else
+        KERNEL_BASE="${KERNEL_BASE:-0x80000000}"
+    fi
 else
     KERNEL_BASE="${KERNEL_BASE:-0x40000000}"
 fi

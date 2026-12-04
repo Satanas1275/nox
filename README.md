@@ -153,7 +153,9 @@ fastboot boot build-output/nox-boot.img
 ```
 
 `fastboot boot` does not flash the phone. Prefer it while the kernel is highly
-experimental. Add `release` instead of `debug` for an optimized build.
+experimental. Add `release` instead of `debug` for an optimized build. Physical
+Topaz images are linked at `0x70080000`, the address where this ABL places the
+payload; Rust vtables and other absolute pointers require that exact base.
 
 ## microSD root filesystem
 
