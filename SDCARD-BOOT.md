@@ -92,16 +92,22 @@ PIO, un secteur de 512 octets à la fois. Il gère l'adressage SDHC/SDXC par
 secteur. Les écritures, le DMA et les interruptions ne sont pas implémentés.
 
 Le driver configure les broches SDC2 dédiées dans TLMM SOUTH, la détection
-active-haut GPIO88 dans TLMM EAST (mesuré à 1 carte insérée), puis SDCC2 APPS/AHB
-et son RCG à 400 kHz pendant l'identification. SDCC5 ignore le diviseur SDHCI
-interne : la fréquence doit être programmée dans le RCG. La console affiche les
-registres CD/present/capabilities, l'état des
-branches GCC et la commande SDHCI fautive en cas d'échec.
+active-haut GPIO88 dans TLMM EAST (mesuré à 1 carte insérée), puis reproduit la
+séquence U-Boot connue pour fonctionner sur ce téléphone : reset BCR de SDCC2,
+vote GPLL0, cœur RCG à 200 MHz, diviseur SDHCI 3.0 pour obtenir environ 392,6 kHz,
+reset/mise hors tension du DLL et délai de 1 ms après chaque commande. Les
+registres vendor `0x20c`/`0x21c` sont programmés selon la version du cœur lue à
+`0x318`. La console affiche ces états et la commande SDHCI fautive en cas
+d'échec. Ce port suit U-Boot, et non le chemin d'horloge directe de Linux ; il
+reste à valider physiquement sur Topaz.
 
-Les régulateurs L22A/L5A/L7A restent sous contrôle RPM/RPMh et doivent encore
-être programmés par Nox pour un démarrage à froid autonome ; cette étape suppose
-que le bootloader les a laissés actifs. Leur prise en charge explicite ne doit
-pas être confondue avec l'activation du signal `POWER_CONTROL` du contrôleur.
+Les régulateurs L22A/L5A/L7A restent sous contrôle RPM et doivent encore être
+programmés par Nox pour un démarrage à froid autonome ; cette étape suppose que
+le bootloader les a laissés actifs. Bien que le pilote U-Boot demande VMMC/VQMMC,
+cette version de son arbre n'a pas de driver RPM PM6125 lié : la présence de ces
+lignes dans son code ne prouve pas qu'il change réellement ces alimentations.
+Leur prise en charge explicite ne doit pas être confondue avec l'activation du
+signal `POWER_CONTROL` du contrôleur.
 
 ## ext4 supporté
 

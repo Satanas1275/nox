@@ -3,7 +3,9 @@
 //! DTB node: `soc/mmc@4784000`, compatible `qcom,sm6225-sdhci` /
 //! `qcom,sdhci-msm-v5`. Only single-block PIO reads are implemented. The
 //! bootloader is currently expected to leave regulators, pinmux and interface
-//! clocks usable. RPMh regulator setup is still required for a full cold start.
+//! clocks usable. RPM regulator setup is still required for a full cold start.
+//! The SDCC2 reset and low-speed clock/DLL sequence follows the working U-Boot
+//! `msm_sdhci` driver rather than the higher-level Linux clocking path.
 
 use super::super::registers::mmio::{read32, write32};
 use core::fmt;
@@ -19,6 +21,9 @@ macro_rules! sd_log {
 }
 
 const GCC_BASE: u64 = 0x0140_0000;
+const GCC_GPLL0_STATUS: u64 = GCC_BASE;
+const GCC_GPLL0_ENABLE_VOTE: u64 = GCC_BASE + 0x7_9000;
+const GCC_SDCC2_BCR: u64 = GCC_BASE + 0x1e000;
 const GCC_SDCC2_APPS_CBCR: u64 = GCC_BASE + 0x1e004;
 const GCC_SDCC2_AHB_CBCR: u64 = GCC_BASE + 0x1e008;
 const GCC_SDCC2_APPS_CMD_RCGR: u64 = GCC_BASE + 0x1e00c;
@@ -43,8 +48,14 @@ const SDHCI_TIMEOUT_CONTROL: u64 = 0x2e;
 const SDHCI_SOFTWARE_RESET: u64 = 0x2f;
 const SDHCI_INT_STATUS: u64 = 0x30;
 const SDHCI_CAPABILITIES: u64 = 0x40;
+const CORE_DLL_CONFIG: u64 = 0x200;
+const CORE_DLL_PDN: u32 = 1 << 29;
+const CORE_DLL_RST: u32 = 1 << 30;
 const CORE_VENDOR_SPEC: u64 = 0x20c;
 const CORE_VENDOR_SPEC_POR: u32 = 0x0a9c;
+const CORE_VENDOR_CAPABILITIES: u64 = 0x21c;
+const CORE_VERSION: u64 = 0x318;
+const SDHCI_HOST_VERSION: u64 = 0xfe;
 
 const PRESENT_CMD_INHIBIT: u32 = 1 << 0;
 const PRESENT_DATA_INHIBIT: u32 = 1 << 1;
@@ -65,6 +76,7 @@ const RESPONSE_NONE: u16 = 0;
 const RESPONSE_136: u16 = 1;
 const RESPONSE_48: u16 = 2;
 const RESPONSE_48_BUSY: u16 = 3;
+const RESPONSE_BUSY_BIT: u16 = 1;
 const CMD_CRC_ENABLE: u16 = 1 << 3;
 const CMD_INDEX_CHECK: u16 = 1 << 4;
 const CMD_DATA_PRESENT: u16 = 1 << 5;
@@ -137,23 +149,42 @@ fn configure_pins() {
 }
 
 fn configure_gcc() -> Result<(), SdError> {
-    // SDCC5 ignores the SDHCI internal divider. Use the documented 400 kHz
-    // XO M/N/D configuration directly: M=1, N=4, pre-divider=12, dual edge.
-    write32(GCC_SDCC2_APPS_CMD_RCGR + 8, 1);
-    write32(GCC_SDCC2_APPS_CMD_RCGR + 12, !3u32 & 0xff);
-    write32(GCC_SDCC2_APPS_CMD_RCGR + 16, !3u32 & 0xff);
+    // U-Boot resets the entire SDCC2 block before enabling its interface.
+    write32(GCC_SDCC2_BCR, read32(GCC_SDCC2_BCR) | 1);
+    wait_us(200);
+    write32(GCC_SDCC2_BCR, read32(GCC_SDCC2_BCR) & !1);
+    wait_us(200);
+
+    // Vote for GPLL0 (600 MHz), then select it with pre-divider 3 for a
+    // 200 MHz core. Generic SDHCI subsequently derives the 400 kHz bus clock.
+    if read32(GCC_GPLL0_STATUS) & (1 << 31) == 0 {
+        write32(GCC_GPLL0_ENABLE_VOTE, read32(GCC_GPLL0_ENABLE_VOTE) | 1);
+        for _ in 0..TIMEOUT {
+            if read32(GCC_GPLL0_STATUS) & (1 << 31) != 0 {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        if read32(GCC_GPLL0_STATUS) & (1 << 31) == 0 {
+            return Err(SdError::ClockTimeout);
+        }
+    }
+    write32(GCC_SDCC2_APPS_CMD_RCGR + 8, 0);
+    write32(GCC_SDCC2_APPS_CMD_RCGR + 12, 0);
+    write32(GCC_SDCC2_APPS_CMD_RCGR + 16, 0xff);
     let config = read32(GCC_SDCC2_APPS_CMD_RCGR + 4);
     let config = (config & !((0x1f << 0) | (0x7 << 8) | (0x3 << 12) | (1 << 20)))
-        | 23
-        | (2 << 12);
+        | 5
+        | (1 << 8);
     write32(GCC_SDCC2_APPS_CMD_RCGR + 4, config);
     write32(GCC_SDCC2_APPS_CMD_RCGR, read32(GCC_SDCC2_APPS_CMD_RCGR) | 1);
     for _ in 0..TIMEOUT {
         if read32(GCC_SDCC2_APPS_CMD_RCGR) & 1 == 0 {
-            write32(GCC_SDCC2_APPS_CBCR, read32(GCC_SDCC2_APPS_CBCR) | 1);
             write32(GCC_SDCC2_AHB_CBCR, read32(GCC_SDCC2_AHB_CBCR) | 1);
+            write32(GCC_SDCC2_APPS_CBCR, read32(GCC_SDCC2_APPS_CBCR) | 1);
             sd_log!(
-                "       SD: RCG={:#x} APPS={:#x} AHB={:#x}",
+                "       SD: GPLL0={:#x} RCG={:#x} APPS={:#x} AHB={:#x}",
+                read32(GCC_GPLL0_STATUS),
                 read32(GCC_SDCC2_APPS_CMD_RCGR + 4),
                 read32(GCC_SDCC2_APPS_CBCR),
                 read32(GCC_SDCC2_AHB_CBCR)
@@ -188,6 +219,20 @@ impl SdhciController {
         configure_gcc()?;
         self.reset()?;
         write32(self.base + CORE_VENDOR_SPEC, CORE_VENDOR_SPEC_POR);
+        let version = read32(self.base + CORE_VERSION);
+        let major = version >> 28;
+        let minor = version & 0xff;
+        if major >= 1 && minor != 0x11 && minor != 0x12 {
+            let capabilities = read32(self.base + SDHCI_CAPABILITIES)
+                | (1 << 25) // 3.0 V bus power
+                | (1 << 18); // 8-bit host capability (the card bus remains 4-bit)
+            write32(self.base + CORE_VENDOR_CAPABILITIES, capabilities);
+        }
+        sd_log!(
+            "       SD: core={:#x} SDHCI version={:#x}",
+            version,
+            read16(self.base + SDHCI_HOST_VERSION)
+        );
 
         let cd_control = read32(SD_CD_CONTROL);
         let cd_io = read32(SD_CD_IO);
@@ -208,7 +253,7 @@ impl SdhciController {
             return Err(SdError::NoCard);
         }
 
-        // Bus power on, 3.0 V signaling. L22A/L5A/L7A remain RPMh-controlled;
+        // Bus power on, 3.0 V signaling. L22A/L5A/L7A remain RPM-controlled;
         // ABL must have left these supplies enabled in this early implementation.
         write8(self.base + SDHCI_POWER_CONTROL, 0x0d);
         wait_us(10_000);
@@ -231,19 +276,46 @@ impl SdhciController {
         Err(SdError::Timeout)
     }
 
-    fn enable_clock(&self, _frequency: u32) -> Result<(), SdError> {
+    fn enable_clock(&self, frequency: u32) -> Result<(), SdError> {
         write16(self.base + SDHCI_CLOCK_CONTROL, 0);
 
-        // Qualcomm explicitly does not use the SDHCI internal divider. The RCG
-        // is already at the requested 400 kHz; only the standard enable bits
-        // belong in this register.
-        let divider = 0;
-        write16(self.base + SDHCI_CLOCK_CONTROL, divider | CLOCK_INTERNAL_EN);
+        // Match U-Boot's low-speed setup: keep the DLL reset and powered down
+        // below 100 MHz. Its generic SDHCI code, not its GCC callback, divides
+        // the 200 MHz core into the requested identification clock.
+        let mut dll = read32(self.base + CORE_DLL_CONFIG);
+        dll |= CORE_DLL_RST;
+        write32(self.base + CORE_DLL_CONFIG, dll);
+        dll = read32(self.base + CORE_DLL_CONFIG) | CORE_DLL_PDN;
+        write32(self.base + CORE_DLL_CONFIG, dll);
+
+        let version = read16(self.base + SDHCI_HOST_VERSION) & 0xff;
+        let divider = if version >= 2 {
+            // SDHCI 3.0 stores half the actual even divisor.
+            let mut actual = 2u16;
+            while actual < 2046 && 200_000_000u32 / actual as u32 > frequency {
+                actual += 2;
+            }
+            (actual / 2) & 0x3ff
+        } else {
+            let mut actual = 1u16;
+            while actual < 256 && 200_000_000u32 / actual as u32 > frequency {
+                actual *= 2;
+            }
+            (actual / 2) & 0xff
+        };
+        let clock_control = ((divider & 0xff) << 8) | ((divider >> 8) << 6);
+        write16(
+            self.base + SDHCI_CLOCK_CONTROL,
+            clock_control | CLOCK_INTERNAL_EN,
+        );
         for _ in 0..TIMEOUT {
             if read16(self.base + SDHCI_CLOCK_CONTROL) & CLOCK_INTERNAL_STABLE != 0 {
-                write16(
-                    self.base + SDHCI_CLOCK_CONTROL,
-                    divider | CLOCK_INTERNAL_EN | CLOCK_SD_EN,
+                let clock = clock_control | CLOCK_INTERNAL_EN | CLOCK_SD_EN;
+                write16(self.base + SDHCI_CLOCK_CONTROL, clock);
+                sd_log!(
+                    "       SD: host clock={:#x} DLL={:#x}",
+                    clock,
+                    read32(self.base + CORE_DLL_CONFIG)
                 );
                 return Ok(());
             }
@@ -314,19 +386,30 @@ impl SdhciController {
 
         for _ in 0..TIMEOUT {
             let status = read32(self.base + SDHCI_INT_STATUS);
+            // This controller can omit the command-complete interrupt for an
+            // R1b response; U-Boot accepts DAT lines becoming idle instead.
+            if flags & RESPONSE_BUSY_BIT != 0
+                && read32(self.base + SDHCI_PRESENT_STATE) & (0xf << 20) == 0
+            {
+                write32(self.base + SDHCI_INT_STATUS, status);
+                return Ok([0; 4]);
+            }
             if status & INT_ERROR != 0 {
                 write32(self.base + SDHCI_INT_STATUS, status);
                 sd_log!("       SD: CMD{} error status={:#x}", command, status);
                 return Err(SdError::CommandFailed);
             }
             if status & INT_CMD_COMPLETE != 0 {
-                write32(self.base + SDHCI_INT_STATUS, INT_CMD_COMPLETE);
-                return Ok([
+                write32(self.base + SDHCI_INT_STATUS, status);
+                let response = [
                     read32(self.base + SDHCI_RESPONSE),
                     read32(self.base + SDHCI_RESPONSE + 4),
                     read32(self.base + SDHCI_RESPONSE + 8),
                     read32(self.base + SDHCI_RESPONSE + 12),
-                ]);
+                ];
+                // U-Boot waits 1 ms after each command on this MSM controller.
+                wait_us(1_000);
+                return Ok(response);
             }
             core::hint::spin_loop();
         }
@@ -363,6 +446,9 @@ impl SdhciController {
         write16(self.base + SDHCI_BLOCK_SIZE, 512);
         write16(self.base + SDHCI_BLOCK_COUNT, 1);
         write16(self.base + SDHCI_TRANSFER_MODE, TRANSFER_READ);
+        // With no other cards on SDCC2, a single block does not need the block
+        // count enable bit. This matches U-Boot's single-block transfer mode.
+        write32(self.base + 0x34, 0); // SDHCI host control 2: legacy timing.
         let argument = if self.high_capacity {
             block
         } else {
