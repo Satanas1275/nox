@@ -16,6 +16,8 @@ This is an early kernel, **not a complete operating system yet**.
 - Physical heap allocation test in QEMU.
 - Embedded freestanding Rust `nox-init` runs at EL0 in QEMU, with a separate user
   stack and working `write`/`yield` SVC calls.
+- A 1080x2400 graphical home screen is rendered by EL0 userspace through the
+  SM6225 framebuffer mapping and captured as a PNG in the QEMU graphics test.
 - ABL accepts the generated Android boot image through `fastboot boot`.
 - An earlier hardware build displayed the eight early-boot framebuffer squares.
 - The framebuffer-console image was accepted by the connected Topaz.
@@ -37,7 +39,7 @@ visual/hardware validation on Topaz. Only the QEMU userspace chain is verified.
 
 The early SD driver currently relies on bootloader-configured regulators,
 pinmux, and interface clocks. Multiple processes, preemptive scheduling,
-graphical applications, and touchscreen input are not implemented yet.
+interactive applications, and touchscreen input are not implemented yet.
 
 ## Project structure
 
@@ -50,6 +52,7 @@ nox/
 │   ├── shell/           # Planned shell
 │   └── ui/              # Planned graphical UI
 ├── xtask/               # Build-tool experiments
+├── tools/               # Reproducible development and capture tools
 ├── build.sh             # Reproducible QEMU/Topaz build
 ├── mkboot_ref.py        # Reference-header Android v4 image packer
 └── build-output/        # Generated artifacts (gitignored)
@@ -82,6 +85,19 @@ RUST: entering embedded init at EL0
 NOX-INIT: Rust userspace running in EL0
 NOX-INIT: SVC write and yield are operational
 ```
+
+### SM6225 graphics test in QEMU
+
+This developer-only target skips the unavailable SDHCI controller and starts the
+embedded init with the production SM6225 framebuffer mapping:
+
+```bash
+./build.sh sm6225_gfxtest debug
+python3 tools/capture_gfxtest.py
+```
+
+The capture is written to `build-output/nox-home.png`. It validates the rendered
+pixels and EL0 graphics path, not the physical Topaz panel or microSD boot.
 
 ### Xiaomi Topaz
 

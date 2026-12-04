@@ -75,6 +75,22 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
         fb_println!("[ OK ] Heap: {} / {} MiB free", heap_free >> 20, heap_total >> 20);
         fb_console::set_color(fb_console::WHITE);
 
+        #[cfg(feature = "gfx_test")]
+        {
+            const INIT_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nox-init.elf"));
+            match elf::load_bytes(INIT_ELF) {
+                Ok(loaded) => {
+                    fb_println!("[TEST] Starting embedded graphical init");
+                    if let Err(error) = process::start(&loaded) {
+                        fb_println!("[FAIL] graphics test init: {:?}", error);
+                    }
+                }
+                Err(error) => fb_println!("[FAIL] embedded init: {:?}", error),
+            }
+        }
+
+        #[cfg(not(feature = "gfx_test"))]
+        {
         // Initialize SDHCI driver
         fb_println!("[ .. ] Probing microSD host at 0x04784000");
         match arch::aarch64::drivers::sdhci::init() {
@@ -134,6 +150,7 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                 fb_println!("[FAIL] SDHCI: {:?}", error);
                 fb_console::set_color(fb_console::WHITE);
             }
+        }
         }
 
         fb_println!("[ .. ] Kernel idle; waiting for interrupts");

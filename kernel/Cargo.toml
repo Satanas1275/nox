@@ -23,6 +23,8 @@ tock-registers = { version = "0.12", features = ["register_types"] }
 default = ["qemu_virt"]
 qemu_virt = []
 sm6225 = ["qemu_virt"]
+# Developer-only QEMU framebuffer test: skip absent SDHCI hardware.
+gfx_test = ["sm6225"]
 
 [profile.dev]
 panic = "abort"

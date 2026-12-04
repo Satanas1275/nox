@@ -12,6 +12,9 @@ une image de démarrage pour chaque changement de programme.
   la MMU et entrer dans `/sbin/init` avec `eret`.
 - Cette chaîne est validée sous QEMU avec le même binaire `nox-init` embarqué ;
   le chemin SD/ext4/ELF/EL0 n'a pas encore été validé visuellement sur Topaz.
+- Après ses deux messages SVC, `init` dessine un écran d'accueil 1080x2400 dans
+  le framebuffer partagé. Le test `sm6225_gfxtest` permet de capturer ces pixels
+  sous QEMU ; il ne valide ni la microSD ni la dalle physique.
 
 ## Partitionnement utilisé
 

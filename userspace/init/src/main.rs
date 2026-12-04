@@ -5,6 +5,8 @@
 
 use core::panic::PanicInfo;
 
+mod ui;
+
 const SYS_WRITE: u64 = 0;
 const SYS_EXIT: u64 = 1;
 const SYS_YIELD: u64 = 2;
@@ -38,6 +40,12 @@ pub extern "C" fn _start() -> ! {
 
     let ready = b"NOX-INIT: SVC write and yield are operational\n";
     write(ready);
+
+    if let Some(framebuffer) = ui::Framebuffer::acquire() {
+        ui::draw_home(&framebuffer);
+        framebuffer.present();
+    }
+
     loop {
         syscall2(SYS_YIELD, 0, 0);
     }

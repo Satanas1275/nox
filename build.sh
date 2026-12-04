@@ -6,17 +6,17 @@ set -euo pipefail
 ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$ROOT_DIR"
 
-TARGET="${1:-qemu_virt}"  # qemu_virt or sm6225
+TARGET="${1:-qemu_virt}"  # qemu_virt, sm6225, or sm6225_gfxtest
 PROFILE="${2:-debug}"     # debug or release
 OUTPUT_DIR="$ROOT_DIR/build-output"
 BOOT_REF="${BOOT_REF:-$ROOT_DIR/../u-boot/topaz-u-boot.img}"
 
-if [[ "$TARGET" != "qemu_virt" && "$TARGET" != "sm6225" ]]; then
-    echo "Usage: $0 [qemu_virt|sm6225] [debug|release]" >&2
+if [[ "$TARGET" != "qemu_virt" && "$TARGET" != "sm6225" && "$TARGET" != "sm6225_gfxtest" ]]; then
+    echo "Usage: $0 [qemu_virt|sm6225|sm6225_gfxtest] [debug|release]" >&2
     exit 2
 fi
 if [[ "$PROFILE" != "debug" && "$PROFILE" != "release" ]]; then
-    echo "Usage: $0 [qemu_virt|sm6225] [debug|release]" >&2
+    echo "Usage: $0 [qemu_virt|sm6225|sm6225_gfxtest] [debug|release]" >&2
     exit 2
 fi
 
@@ -25,7 +25,11 @@ echo "=== Nox Kernel Build ==="
 echo "Target: $TARGET"
 echo "Profile: $PROFILE"
 
-CARGO_ARGS=(build --target aarch64-unknown-none -p nox-kernel --features "$TARGET")
+KERNEL_FEATURE="$TARGET"
+if [[ "$TARGET" == "sm6225_gfxtest" ]]; then
+    KERNEL_FEATURE="gfx_test"
+fi
+CARGO_ARGS=(build --target aarch64-unknown-none -p nox-kernel --features "$KERNEL_FEATURE")
 INIT_ARGS=(build --target aarch64-unknown-none -p nox-init)
 if [[ "$PROFILE" == "release" ]]; then
     CARGO_ARGS+=(--release)
@@ -44,7 +48,7 @@ KERNEL_ELF="$ROOT_DIR/target/aarch64-unknown-none/$PROFILE/nox-kernel"
 echo "[2/5] Assembling entry and linking kernel..."
 ENTRY_OBJ="$OUTPUT_DIR/entry-$TARGET.o"
 ASM_ARGS=()
-if [[ "$TARGET" == "sm6225" ]]; then
+if [[ "$TARGET" != "qemu_virt" ]]; then
     ASM_ARGS+=(--defsym SM6225=1)
     KERNEL_BASE="${KERNEL_BASE:-0x80000000}"
 else
@@ -82,6 +86,13 @@ if [[ "$TARGET" == "sm6225" ]]; then
     echo
     echo "Boot without flashing:"
     echo "  fastboot boot $OUTPUT_DIR/nox-boot.img"
+elif [[ "$TARGET" == "sm6225_gfxtest" ]]; then
+    echo "[4/5] Skipping Android boot image and SDHCI for graphics test"
+    echo "[5/5] SM6225 framebuffer test build complete"
+    cp "$KERNEL_ELF" "$OUTPUT_DIR/nox-kernel-sm6225-gfxtest.elf"
+    echo
+    echo "Run with 2 GiB RAM (kernel is linked at 0x80000000):"
+    echo "  qemu-system-aarch64 -machine virt,virtualization=on -cpu cortex-a72 -m 2G -display none -kernel $OUTPUT_DIR/nox-kernel-sm6225-gfxtest.elf"
 else
     echo "[4/5] Skipping Android boot image"
     echo "[5/5] QEMU virt build complete"

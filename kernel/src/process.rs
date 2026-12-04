@@ -16,6 +16,11 @@ const USER_STACK_TOP: u64 = USER_LIMIT;
 const USER_STACK_ORDER: usize = 3; // Eight pages = 32 KiB.
 const USER_STACK_BOTTOM: u64 = USER_STACK_TOP - (PAGE_SIZE << USER_STACK_ORDER);
 const MAX_DEBUG_WRITE: usize = 4096;
+const USER_FRAMEBUFFER_BASE: u64 = 0x0200_0000;
+const USER_FRAMEBUFFER_SIZE: u64 = 0x00f0_0000;
+const USER_FRAMEBUFFER_END: u64 = USER_FRAMEBUFFER_BASE + USER_FRAMEBUFFER_SIZE;
+#[cfg(feature = "sm6225")]
+const TOPAZ_FRAMEBUFFER_BASE: u64 = 0x5c00_0000;
 
 const DESC_VALID: u64 = 1 << 0;
 const DESC_TABLE_OR_PAGE: u64 = 1 << 1;
@@ -23,6 +28,7 @@ const ATTR_DEVICE_NGNRE: u64 = 2 << 2;
 const ATTR_NORMAL_WB: u64 = 1 << 2;
 // AP[2:1]: 00 = EL1 RW/EL0 none, 01 = EL1/EL0 RW,
 //          10 = EL1 RO/EL0 none, 11 = EL1/EL0 RO.
+const AP_USER_RW: u64 = 1 << 6;
 const AP_USER_RO: u64 = 3 << 6;
 const AP_EL1_ONLY: u64 = 0;
 const SH_INNER: u64 = 3 << 8;
@@ -34,6 +40,8 @@ const ADDRESS_MASK: u64 = 0x0000_ffff_ffff_f000;
 const SYS_WRITE: u64 = 0;
 const SYS_EXIT: u64 = 1;
 const SYS_YIELD: u64 = 2;
+const SYS_FB_INFO: u64 = 3;
+const SYS_FB_PRESENT: u64 = 4;
 
 #[cfg(feature = "sm6225")]
 static EL0_CONFIRMED: core::sync::atomic::AtomicBool =
@@ -120,10 +128,12 @@ impl AddressSpace {
         writable: bool,
         executable: bool,
     ) -> Result<(), ProcessError> {
+        let ordinary_user_page = virtual_address >= USER_BASE && virtual_address < USER_LIMIT;
+        let framebuffer_page =
+            virtual_address >= USER_FRAMEBUFFER_BASE && virtual_address < USER_FRAMEBUFFER_END;
         if virtual_address % PAGE_SIZE != 0
             || physical_address % PAGE_SIZE != 0
-            || virtual_address < USER_BASE
-            || virtual_address >= USER_LIMIT
+            || (!ordinary_user_page && !framebuffer_page)
         {
             return Err(ProcessError::InvalidAddress);
         }
@@ -161,15 +171,14 @@ impl AddressSpace {
         if unsafe { read_entry(l3, l3_index) } & DESC_VALID != 0 {
             return Err(ProcessError::AddressInUse);
         }
+        let access = if writable { AP_USER_RW } else { AP_USER_RO };
         let mut flags = DESC_VALID
             | DESC_TABLE_OR_PAGE
             | ATTR_NORMAL_WB
+            | access
             | SH_INNER
             | AF
             | PXN;
-        if !writable {
-            flags |= AP_USER_RO;
-        }
         if !executable {
             flags |= UXN;
         }
@@ -272,6 +281,16 @@ pub fn start(loaded: &LoadedElf) -> Result<(), ProcessError> {
         )?;
     }
 
+    #[cfg(feature = "sm6225")]
+    for offset in (0..USER_FRAMEBUFFER_SIZE).step_by(PAGE_SIZE as usize) {
+        space.map_user_page(
+            USER_FRAMEBUFFER_BASE + offset,
+            TOPAZ_FRAMEBUFFER_BASE + offset,
+            true,
+            false,
+        )?;
+    }
+
     space.enable();
     unsafe { enter_el0(loaded.entry_point, USER_STACK_TOP) }
 }
@@ -332,6 +351,41 @@ pub unsafe extern "C" fn rust_user_syscall(frame: *mut UserTrapFrame) {
                 core::hint::spin_loop();
             }
             frame.registers[0] = 0;
+        }
+        SYS_FB_INFO => {
+            #[cfg(feature = "sm6225")]
+            {
+                frame.registers[0] = 1080;
+                frame.registers[1] = 2400;
+                frame.registers[2] = 1080 * 4;
+                frame.registers[3] = 1080 * 2400 * 4;
+            }
+            #[cfg(not(feature = "sm6225"))]
+            {
+                frame.registers[0] = (-38i64) as u64;
+            }
+        }
+        SYS_FB_PRESENT => {
+            #[cfg(feature = "sm6225")]
+            {
+                // Userspace draws through Normal-WB mappings at a fixed alias.
+                // Clean that range to the point of coherency for the display.
+                for address in (USER_FRAMEBUFFER_BASE..USER_FRAMEBUFFER_END).step_by(64) {
+                    unsafe {
+                        core::arch::asm!(
+                            "dc civac, {address}",
+                            address = in(reg) address,
+                            options(nostack),
+                        )
+                    };
+                }
+                unsafe { core::arch::asm!("dsb sy", options(nostack)) };
+                frame.registers[0] = 0;
+            }
+            #[cfg(not(feature = "sm6225"))]
+            {
+                frame.registers[0] = (-38i64) as u64;
+            }
         }
         _ => frame.registers[0] = (-38i64) as u64, // ENOSYS
     }
