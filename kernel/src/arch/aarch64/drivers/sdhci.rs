@@ -128,7 +128,7 @@ fn configure_pins() {
     pins |= 0x4 | (0x3 << 9);
     write32(SDC2_PIN_CONTROL, pins);
 
-    // GPIO88: GPIO function, input, 2 mA, pull-up (active-low card detect).
+    // GPIO88: GPIO function, input, 2 mA, pull-up (active-high card detect).
     let cd = (read32(SD_CD_CONTROL) & !0x3ff) | (0x3 << 0);
     write32(SD_CD_CONTROL, cd);
     wait_us(10_000);
@@ -195,9 +195,10 @@ impl SdhciController {
         );
         sd_log!("       SD: capabilities={:#x}", capabilities);
 
-        // The Topaz vendor DT declares GPIO88 active-low. Unlike the SDHCI
-        // internal card-present bit, this is the actual slot detection signal.
-        if cd_io & 1 != 0 {
+        // Physical Topaz probing and the mainline DT both show GPIO88 high with
+        // a card inserted, despite the old vendor overlay declaring active-low.
+        // The SDHCI internal card-present bit is not wired to this slot.
+        if cd_io & 1 == 0 {
             return Err(SdError::NoCard);
         }
 
