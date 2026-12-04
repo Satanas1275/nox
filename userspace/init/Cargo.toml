@@ -3,6 +3,12 @@ name = "nox-init"
 version = "0.1.0"
 edition = "2024"
 description = "Nox userspace init - PID 1"
+license = "MIT"
 
 [dependencies]
-libc = { version = "0.2", features = ["extra_traits"] }
+
+[[bin]]
+name = "nox-init"
+path = "src/main.rs"
+test = false
+bench = false

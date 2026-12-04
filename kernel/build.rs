@@ -3,7 +3,6 @@ use std::env;
 use std::path::PathBuf;
 
 fn main() {
-    let target = env::var("TARGET").unwrap();
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
 
@@ -34,4 +33,16 @@ fn main() {
 
     println!("cargo:rerun-if-changed=src/arch/aarch64/entry.S");
     println!("cargo:rerun-if-changed=linker.ld");
+
+    // build.sh builds init first for the QEMU EL0 integration test. Direct
+    // kernel-only Cargo builds still work with an empty embedded image.
+    let workspace = manifest_dir.parent().unwrap();
+    let init_image = workspace.join("build-output/nox-init.elf");
+    let embedded = out_dir.join("nox-init.elf");
+    if init_image.exists() {
+        std::fs::copy(&init_image, &embedded).expect("Failed to copy embedded init");
+    } else {
+        std::fs::write(&embedded, []).expect("Failed to create empty embedded init");
+    }
+    println!("cargo:rerun-if-changed={}", init_image.display());
 }

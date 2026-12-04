@@ -261,6 +261,11 @@ pub enum ElfError {
     OutOfMemory,
 }
 
+/// Parse and physically load an ELF already present in kernel memory.
+pub fn load_bytes(data: &[u8]) -> Result<LoadedElf, ElfError> {
+    ElfBinary::parse(data)?.load()
+}
+
 /// Load ELF binary from filesystem
 pub fn load_elf(path: &str) -> Result<LoadedElf, ElfError> {
     // Read file from filesystem

@@ -26,9 +26,15 @@ echo "Target: $TARGET"
 echo "Profile: $PROFILE"
 
 CARGO_ARGS=(build --target aarch64-unknown-none -p nox-kernel --features "$TARGET")
+INIT_ARGS=(build --target aarch64-unknown-none -p nox-init)
 if [[ "$PROFILE" == "release" ]]; then
     CARGO_ARGS+=(--release)
+    INIT_ARGS+=(--release)
 fi
+
+echo "[0/5] Building freestanding userspace init..."
+cargo "${INIT_ARGS[@]}"
+cp "$ROOT_DIR/target/aarch64-unknown-none/$PROFILE/nox-init" "$OUTPUT_DIR/nox-init.elf"
 
 echo "[1/5] Building Rust kernel..."
 cargo "${CARGO_ARGS[@]}"

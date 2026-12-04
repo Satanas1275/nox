@@ -291,7 +291,7 @@ vectors_el1:
     VFAULT  6
     VFAULT  7
     /* Lower EL, AArch64 */
-    VFAULT  8
+    VJUMP   el0_sync
     VFAULT  9
     VFAULT  10
     VFAULT  11
@@ -301,6 +301,73 @@ vectors_el1:
     VFAULT  14
     VFAULT  15
 .balign 0x800
+
+/* ---- Passage initial EL1h -> EL0t ---- */
+.global enter_el0
+.type enter_el0, %function
+enter_el0:
+    msr     elr_el1, x0
+    msr     sp_el0, x1
+    mov     x2, #0x3c0              /* EL0t, DAIF masqués */
+    msr     spsr_el1, x2
+    isb
+    eret
+.size enter_el0, . - enter_el0
+
+/* ---- Exceptions synchrones depuis EL0 AArch64 ---- */
+el0_sync:
+    sub     sp, sp, #288
+    stp     x0, x1, [sp, #0]
+    stp     x2, x3, [sp, #16]
+    stp     x4, x5, [sp, #32]
+    stp     x6, x7, [sp, #48]
+    stp     x8, x9, [sp, #64]
+    stp     x10, x11, [sp, #80]
+    stp     x12, x13, [sp, #96]
+    stp     x14, x15, [sp, #112]
+    stp     x16, x17, [sp, #128]
+    stp     x18, x19, [sp, #144]
+    stp     x20, x21, [sp, #160]
+    stp     x22, x23, [sp, #176]
+    stp     x24, x25, [sp, #192]
+    stp     x26, x27, [sp, #208]
+    stp     x28, x29, [sp, #224]
+    str     x30, [sp, #240]
+
+    mrs     x0, sp_el0
+    mrs     x1, esr_el1
+    mrs     x2, elr_el1
+    mrs     x3, spsr_el1
+    stp     x0, x1, [sp, #256]
+    stp     x2, x3, [sp, #272]
+
+    mov     x0, sp
+    bl      rust_user_syscall
+
+    ldp     x0, x1, [sp, #256]
+    msr     sp_el0, x0
+    ldp     x0, x1, [sp, #272]
+    msr     elr_el1, x0
+    msr     spsr_el1, x1
+
+    ldp     x0, x1, [sp, #0]
+    ldp     x2, x3, [sp, #16]
+    ldp     x4, x5, [sp, #32]
+    ldp     x6, x7, [sp, #48]
+    ldp     x8, x9, [sp, #64]
+    ldp     x10, x11, [sp, #80]
+    ldp     x12, x13, [sp, #96]
+    ldp     x14, x15, [sp, #112]
+    ldp     x16, x17, [sp, #128]
+    ldp     x18, x19, [sp, #144]
+    ldp     x20, x21, [sp, #160]
+    ldp     x22, x23, [sp, #176]
+    ldp     x24, x25, [sp, #192]
+    ldp     x26, x27, [sp, #208]
+    ldp     x28, x29, [sp, #224]
+    ldr     x30, [sp, #240]
+    add     sp, sp, #288
+    eret
 
 /* ---- Handlers Rust (utilisés hors SM6225 tant que le debug visuel n'est pas nécessaire) ---- */
 el1_sync:

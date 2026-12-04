@@ -27,6 +27,7 @@ pub mod dtb;
 pub mod init;
 pub mod heap;
 pub mod elf;
+pub mod process;
 
 use core::panic::PanicInfo;
 
@@ -99,9 +100,17 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                                 early_fb::block(3, 0x0000_ff00); // Green = init loaded
                                 fb_console::set_color(fb_console::CYAN);
                                 fb_println!("[LOAD] init ELF entry: {:#x}", loaded.entry_point);
-                                fb_println!("       EL0 process startup is not implemented yet");
-                                fb_console::set_color(fb_console::WHITE);
-                                early_fb::block(4, 0x00ff_ffff); // Cyan = ready
+                                fb_println!("[ .. ] Enabling MMU and entering EL0");
+                                early_fb::block(4, 0x00ff_ffff); // Cyan = entering EL0
+                                match process::start(&loaded) {
+                                    Ok(()) => unreachable!(),
+                                    Err(error) => {
+                                        fb_console::set_color(fb_console::RED);
+                                        fb_println!("[FAIL] EL0 init: {:?}", error);
+                                        fb_console::set_color(fb_console::WHITE);
+                                        early_fb::block(4, 0x00ff_0000);
+                                    }
+                                }
                             }
                             Err(error) => {
                                 early_fb::block(3, 0x00ff_0000); // Red = init load failed
@@ -154,6 +163,20 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             arch::aarch64::drivers::uart::puts("RUST: physical heap allocation FAILED\n");
         }
         arch::aarch64::drivers::uart::puts("Kernel initialized successfully (minimal mode)\n");
+        const INIT_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nox-init.elf"));
+        if INIT_ELF.is_empty() {
+            arch::aarch64::drivers::uart::puts("RUST: embedded init is missing\n");
+        } else {
+            match elf::load_bytes(INIT_ELF) {
+                Ok(loaded) => {
+                    arch::aarch64::drivers::uart::puts("RUST: entering embedded init at EL0\n");
+                    if process::start(&loaded).is_err() {
+                        arch::aarch64::drivers::uart::puts("RUST: EL0 process startup failed\n");
+                    }
+                }
+                Err(_) => arch::aarch64::drivers::uart::puts("RUST: embedded init ELF invalid\n"),
+            }
+        }
     }
 
     // Simple loop with WFI

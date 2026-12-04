@@ -1,0 +1,381 @@
+//! Initial single-process EL0 support.
+//!
+//! The first address space contains EL1-only identity mappings for the kernel
+//! and devices, plus a small user range for init and its stack. Keeping kernel
+//! mappings in TTBR0 lets SVC handlers run without switching translation roots.
+
+use core::ptr;
+
+use crate::elf::LoadedElf;
+use crate::heap;
+
+const PAGE_SIZE: u64 = 4096;
+const USER_BASE: u64 = 0x0040_0000;
+const USER_LIMIT: u64 = 0x0100_0000;
+const USER_STACK_TOP: u64 = USER_LIMIT;
+const USER_STACK_ORDER: usize = 3; // Eight pages = 32 KiB.
+const USER_STACK_BOTTOM: u64 = USER_STACK_TOP - (PAGE_SIZE << USER_STACK_ORDER);
+const MAX_DEBUG_WRITE: usize = 4096;
+
+const DESC_VALID: u64 = 1 << 0;
+const DESC_TABLE_OR_PAGE: u64 = 1 << 1;
+const ATTR_DEVICE_NGNRE: u64 = 2 << 2;
+const ATTR_NORMAL_WB: u64 = 1 << 2;
+// AP[2:1]: 00 = EL1 RW/EL0 none, 01 = EL1/EL0 RW,
+//          10 = EL1 RO/EL0 none, 11 = EL1/EL0 RO.
+const AP_USER_RO: u64 = 3 << 6;
+const AP_EL1_ONLY: u64 = 0;
+const SH_INNER: u64 = 3 << 8;
+const AF: u64 = 1 << 10;
+const PXN: u64 = 1 << 53;
+const UXN: u64 = 1 << 54;
+const ADDRESS_MASK: u64 = 0x0000_ffff_ffff_f000;
+
+const SYS_WRITE: u64 = 0;
+const SYS_EXIT: u64 = 1;
+const SYS_YIELD: u64 = 2;
+
+#[cfg(feature = "sm6225")]
+static EL0_CONFIRMED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+unsafe extern "C" {
+    static __page_tables_start: u8;
+    static __page_tables_end: u8;
+    fn enter_el0(entry: u64, stack: u64) -> !;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessError {
+    NoEntryPoint,
+    InvalidAddress,
+    AddressInUse,
+    OutOfMemory,
+    PageTablesExhausted,
+}
+
+struct AddressSpace {
+    root: *mut u8,
+    next_table: usize,
+    tables_end: usize,
+}
+
+impl AddressSpace {
+    fn new() -> Result<Self, ProcessError> {
+        let start = unsafe { ptr::addr_of!(__page_tables_start) as usize };
+        let end = unsafe { ptr::addr_of!(__page_tables_end) as usize };
+        let mut space = Self {
+            root: ptr::null_mut(),
+            next_table: start,
+            tables_end: end,
+        };
+        space.root = space.allocate_table()?;
+        space.map_kernel_identity()?;
+        Ok(space)
+    }
+
+    fn allocate_table(&mut self) -> Result<*mut u8, ProcessError> {
+        if self.next_table + PAGE_SIZE as usize > self.tables_end {
+            return Err(ProcessError::PageTablesExhausted);
+        }
+        let table = self.next_table as *mut u8;
+        self.next_table += PAGE_SIZE as usize;
+        unsafe { ptr::write_bytes(table, 0, PAGE_SIZE as usize) };
+        Ok(table)
+    }
+
+    fn map_kernel_identity(&mut self) -> Result<(), ProcessError> {
+        let l1 = self.allocate_table()?;
+        unsafe { write_entry(self.root, 0, l1 as u64 | DESC_VALID | DESC_TABLE_OR_PAGE) };
+
+        // The first four GiB are enough for early MMIO, QEMU/Topaz kernels and
+        // their physical heap. Only the two kernel RAM regions are cacheable.
+        for region in 0..4usize {
+            let l2 = self.allocate_table()?;
+            unsafe {
+                write_entry(
+                    l1,
+                    region,
+                    l2 as u64 | DESC_VALID | DESC_TABLE_OR_PAGE,
+                )
+            };
+            for block in 0..512usize {
+                let physical = ((region << 30) | (block << 21)) as u64;
+                let normal_ram = region == 1 || region == 2;
+                let flags = if normal_ram {
+                    DESC_VALID | ATTR_NORMAL_WB | AP_EL1_ONLY | SH_INNER | AF | UXN
+                } else {
+                    DESC_VALID | ATTR_DEVICE_NGNRE | AP_EL1_ONLY | AF | PXN | UXN
+                };
+                unsafe { write_entry(l2, block, physical | flags) };
+            }
+        }
+        Ok(())
+    }
+
+    fn map_user_page(
+        &mut self,
+        virtual_address: u64,
+        physical_address: u64,
+        writable: bool,
+        executable: bool,
+    ) -> Result<(), ProcessError> {
+        if virtual_address % PAGE_SIZE != 0
+            || physical_address % PAGE_SIZE != 0
+            || virtual_address < USER_BASE
+            || virtual_address >= USER_LIMIT
+        {
+            return Err(ProcessError::InvalidAddress);
+        }
+
+        let l0_descriptor = unsafe { read_entry(self.root, 0) };
+        let l1 = (l0_descriptor & ADDRESS_MASK) as *mut u8;
+        let l1_index = ((virtual_address >> 30) & 0x1ff) as usize;
+        let l1_descriptor = unsafe { read_entry(l1, l1_index) };
+        if l1_descriptor & DESC_VALID == 0 {
+            return Err(ProcessError::InvalidAddress);
+        }
+        let l2 = (l1_descriptor & ADDRESS_MASK) as *mut u8;
+        let l2_index = ((virtual_address >> 21) & 0x1ff) as usize;
+        let l2_descriptor = unsafe { read_entry(l2, l2_index) };
+
+        let l3 = if l2_descriptor & (DESC_VALID | DESC_TABLE_OR_PAGE)
+            == (DESC_VALID | DESC_TABLE_OR_PAGE)
+        {
+            (l2_descriptor & ADDRESS_MASK) as *mut u8
+        } else {
+            // User memory lives below 16 MiB, away from early UART/SDHCI MMIO.
+            // Replacing a 2 MiB device block here cannot disconnect the kernel.
+            let table = self.allocate_table()?;
+            unsafe {
+                write_entry(
+                    l2,
+                    l2_index,
+                    table as u64 | DESC_VALID | DESC_TABLE_OR_PAGE,
+                )
+            };
+            table
+        };
+
+        let l3_index = ((virtual_address >> 12) & 0x1ff) as usize;
+        if unsafe { read_entry(l3, l3_index) } & DESC_VALID != 0 {
+            return Err(ProcessError::AddressInUse);
+        }
+        let mut flags = DESC_VALID
+            | DESC_TABLE_OR_PAGE
+            | ATTR_NORMAL_WB
+            | SH_INNER
+            | AF
+            | PXN;
+        if !writable {
+            flags |= AP_USER_RO;
+        }
+        if !executable {
+            flags |= UXN;
+        }
+        unsafe { write_entry(l3, l3_index, physical_address | flags) };
+        Ok(())
+    }
+
+    fn enable(&self) {
+        let root = self.root as u64;
+        // MAIR: attr0 Device-nGnRnE, attr1 Normal WB, attr2 Device-nGnRE.
+        let mair = (0xffu64 << 8) | (0x04u64 << 16);
+        // 48-bit user VA, 4 KiB granule, 40-bit PA, TTBR1 disabled.
+        let tcr = 16u64 | (1 << 6) | (1 << 8) | (3 << 12) | (1 << 23) | (2 << 32);
+        unsafe {
+            core::arch::asm!(
+                "msr mair_el1, {mair}",
+                "msr tcr_el1, {tcr}",
+                "msr ttbr0_el1, {root}",
+                "msr ttbr1_el1, xzr",
+                "dsb ishst",
+                "tlbi vmalle1",
+                "dsb ish",
+                "ic iallu",
+                "dsb ish",
+                "isb",
+                mair = in(reg) mair,
+                tcr = in(reg) tcr,
+                root = in(reg) root,
+                options(nostack),
+            );
+            let mut sctlr: u64;
+            core::arch::asm!("mrs {value}, sctlr_el1", value = out(reg) sctlr, options(nostack));
+            sctlr |= (1 << 0) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 12);
+            core::arch::asm!(
+                "msr sctlr_el1, {value}",
+                "isb",
+                value = in(reg) sctlr,
+                options(nostack),
+            );
+        }
+    }
+}
+
+unsafe fn read_entry(table: *mut u8, index: usize) -> u64 {
+    unsafe { ptr::read((table as *const u64).add(index)) }
+}
+
+unsafe fn write_entry(table: *mut u8, index: usize, value: u64) {
+    unsafe { ptr::write((table as *mut u64).add(index), value) };
+}
+
+/// Map a loaded ELF and its stack, enable the MMU, and enter init at EL0.
+/// On success this function never returns.
+pub fn start(loaded: &LoadedElf) -> Result<(), ProcessError> {
+    if loaded.segments.is_empty() {
+        return Err(ProcessError::NoEntryPoint);
+    }
+    let has_entry = loaded.segments.iter().any(|segment| {
+        segment.flags & 1 != 0
+            && loaded.entry_point >= segment.vaddr
+            && loaded.entry_point < segment.vaddr.saturating_add(segment.memsz)
+    });
+    if !has_entry {
+        return Err(ProcessError::NoEntryPoint);
+    }
+
+    let mut space = AddressSpace::new()?;
+    for segment in &loaded.segments {
+        let page_offset = segment.vaddr & (PAGE_SIZE - 1);
+        let first_page = segment.vaddr - page_offset;
+        let mapped_size = page_offset
+            .checked_add(segment.memsz)
+            .ok_or(ProcessError::InvalidAddress)?;
+        let end = first_page
+            .checked_add(mapped_size)
+            .ok_or(ProcessError::InvalidAddress)?;
+        if first_page < USER_BASE || end > USER_STACK_BOTTOM {
+            return Err(ProcessError::InvalidAddress);
+        }
+
+        let mut offset = 0u64;
+        while offset < mapped_size {
+            space.map_user_page(
+                first_page + offset,
+                segment.base + offset,
+                segment.flags & 2 != 0,
+                segment.flags & 1 != 0,
+            )?;
+            offset += PAGE_SIZE;
+        }
+    }
+
+    let stack = heap::alloc_pages(USER_STACK_ORDER).ok_or(ProcessError::OutOfMemory)?;
+    for page in 0..(PAGE_SIZE << USER_STACK_ORDER) / PAGE_SIZE {
+        space.map_user_page(
+            USER_STACK_BOTTOM + page * PAGE_SIZE,
+            stack + page * PAGE_SIZE,
+            true,
+            false,
+        )?;
+    }
+
+    space.enable();
+    unsafe { enter_el0(loaded.entry_point, USER_STACK_TOP) }
+}
+
+#[repr(C)]
+pub struct UserTrapFrame {
+    pub registers: [u64; 31],
+    // Keep the complete 288-byte frame 16-byte aligned for the Rust call.
+    pub _padding: u64,
+    pub stack_el0: u64,
+    pub esr: u64,
+    pub elr: u64,
+    pub spsr: u64,
+}
+
+/// Entry called by the lower-EL AArch64 synchronous vector.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_user_syscall(frame: *mut UserTrapFrame) {
+    let frame = unsafe { &mut *frame };
+    let exception_class = (frame.esr >> 26) & 0x3f;
+    if exception_class != 0x15 {
+        console_bytes(b"NOX-KERNEL: unexpected EL0 exception, ESR=");
+        console_hex(frame.esr);
+        console_bytes(b"\n");
+        idle();
+    }
+
+    #[cfg(feature = "sm6225")]
+    if !EL0_CONFIRMED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        // Unlike the cyan handoff marker, green is set only after a real EL0 trap.
+        crate::early_fb::block(4, 0x0000_ff00);
+    }
+
+    let number = frame.registers[8];
+    match number {
+        SYS_WRITE => {
+            let address = frame.registers[0] as usize;
+            let length = frame.registers[1] as usize;
+            frame.registers[0] = match user_bytes(address, length) {
+                Ok(bytes) => match core::str::from_utf8(bytes) {
+                    Ok(text) => {
+                        console_bytes(text.as_bytes());
+                        length as u64
+                    }
+                    Err(_) => (-3i64) as u64,
+                },
+                Err(error) => error as u64,
+            };
+        }
+        SYS_EXIT => {
+            console_bytes(b"NOX-KERNEL: init exited; kernel idle\n");
+            idle();
+        }
+        SYS_YIELD => {
+            // Timer-driven scheduling is not active yet. Return to EL0 after a
+            // short bounded pause rather than executing WFI at EL0.
+            for _ in 0..1000 {
+                core::hint::spin_loop();
+            }
+            frame.registers[0] = 0;
+        }
+        _ => frame.registers[0] = (-38i64) as u64, // ENOSYS
+    }
+}
+
+fn user_bytes(address: usize, length: usize) -> Result<&'static [u8], i64> {
+    if length > MAX_DEBUG_WRITE {
+        return Err(-1);
+    }
+    let end = address.checked_add(length).ok_or(-2)?;
+    if address < USER_BASE as usize || end > USER_LIMIT as usize {
+        return Err(-2);
+    }
+    Ok(unsafe { core::slice::from_raw_parts(address as *const u8, length) })
+}
+
+fn console_bytes(bytes: &[u8]) {
+    #[cfg(feature = "sm6225")]
+    if let Ok(text) = core::str::from_utf8(bytes) {
+        crate::arch::aarch64::drivers::fb_console::print(core::format_args!("{}", text));
+    }
+
+    #[cfg(not(feature = "sm6225"))]
+    for byte in bytes {
+        crate::arch::aarch64::drivers::uart::putc(*byte);
+    }
+}
+
+fn console_hex(value: u64) {
+    let mut output = [0u8; 18];
+    output[0] = b'0';
+    output[1] = b'x';
+    for (index, byte) in output[2..].iter_mut().enumerate() {
+        let nibble = ((value >> ((15 - index) * 4)) & 0xf) as u8;
+        *byte = match nibble {
+            0..=9 => b'0' + nibble,
+            _ => b'a' + nibble - 10,
+        };
+    }
+    console_bytes(&output);
+}
+
+fn idle() -> ! {
+    loop {
+        unsafe { core::arch::asm!("wfe", options(nostack)) };
+    }
+}

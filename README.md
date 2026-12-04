@@ -14,12 +14,14 @@ This is an early kernel, **not a complete operating system yet**.
 - Boot to Rust in QEMU `virt`, including the EL2-to-EL1 transition and BSS setup.
 - PL011 UART output in QEMU.
 - Physical heap allocation test in QEMU.
+- Embedded freestanding Rust `nox-init` runs at EL0 in QEMU, with a separate user
+  stack and working `write`/`yield` SVC calls.
 - ABL accepts the generated Android boot image through `fastboot boot`.
 - An earlier hardware build displayed the eight early-boot framebuffer squares.
-- The latest framebuffer-console image was accepted by the connected Topaz.
+- The framebuffer-console image was accepted by the connected Topaz.
 
-The current on-screen console and microSD path still need visual/hardware
-validation. No userspace process has been launched yet.
+The current on-screen console, microSD path, and EL0 startup still need
+visual/hardware validation on Topaz. Only the QEMU userspace chain is verified.
 
 ### Implemented, at varying stages
 
@@ -28,12 +30,14 @@ validation. No userspace process has been launched yet.
 - Polling SDHCI single-sector PIO reads for `mmc@4784000`.
 - Read-only ext4 loader: MBR partition discovery, 32/64-bit group descriptors,
   extents, direct and indirect blocks.
-- ELF64/AArch64 parser and identity-mapped segment loading.
-- Skeletons for MMU, scheduler, syscalls, VFS, GICv3, timers, and other drivers.
+- ELF64/AArch64 parser and physical segment loading.
+- Initial MMU setup with EL1-only kernel identity mappings, 4 KiB user mappings,
+  a 32 KiB user stack, EL0 entry, and `write`/`exit`/`yield` SVC handling.
+- Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The early SD driver currently relies on bootloader-configured regulators,
-pinmux, and interface clocks. EL0 process creation, userspace stacks, graphical
-applications, and touchscreen input are not implemented yet.
+pinmux, and interface clocks. Multiple processes, preemptive scheduling,
+graphical applications, and touchscreen input are not implemented yet.
 
 ## Project structure
 
@@ -42,7 +46,7 @@ nox/
 ├── kernel/              # no_std Rust kernel
 │   └── src/arch/aarch64 # Entry, exceptions, MMU and device drivers
 ├── userspace/
-│   ├── init/            # Planned PID 1
+│   ├── init/            # Freestanding Rust PID 1 with SVC wrappers
 │   ├── shell/           # Planned shell
 │   └── ui/              # Planned graphical UI
 ├── xtask/               # Build-tool experiments
@@ -74,6 +78,9 @@ A successful minimal boot ends with:
 ```text
 RUST: physical heap allocation OK
 Kernel initialized successfully (minimal mode)
+RUST: entering embedded init at EL0
+NOX-INIT: Rust userspace running in EL0
+NOX-INIT: SVC write and yield are operational
 ```
 
 ### Xiaomi Topaz
@@ -103,7 +110,8 @@ partition. The kernel discovers the first MBR partition of type `0x83`, mounts
 it read-only, and attempts to load `/sbin/init`.
 
 See [SDCARD-BOOT.md](SDCARD-BOOT.md) for the current layout, driver limits, and
-installation plan. ELF loading does not yet include EL0 entry or execution.
+installation instructions. The QEMU build embeds the same `nox-init` binary so
+that EL0 execution can be tested without an SD card.
 
 ## License
 

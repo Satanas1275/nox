@@ -8,8 +8,10 @@ une image de démarrage pour chaque changement de programme.
 
 - Le kernel sait détecter la première partition MBR de type Linux (`0x83`).
 - Le montage ext4 en lecture seule et le chargement ELF compilent.
-- Le lancement effectif de `/sbin/init` en EL0 n'est **pas encore implémenté**.
-- Le chemin SD/ext4/ELF n'a pas encore été validé visuellement sur le Topaz.
+- Le kernel sait créer les mappings EL0, une pile utilisateur de 32 Kio, activer
+  la MMU et entrer dans `/sbin/init` avec `eret`.
+- Cette chaîne est validée sous QEMU avec le même binaire `nox-init` embarqué ;
+  le chemin SD/ext4/ELF/EL0 n'a pas encore été validé visuellement sur Topaz.
 
 ## Partitionnement utilisé
 
@@ -31,10 +33,17 @@ sudo mount /dev/mmcblk0p2 /mnt/nox-root
 sudo mkdir -p /mnt/nox-root/{bin,sbin,etc,dev,proc,sys,tmp,var,root,usr/{bin,lib}}
 ```
 
-## Installation du userspace (prochaine étape)
+## Installation du userspace
 
-Les binaires `nox-init`, `nox-shell` et `nox-ui` ne sont pas encore prêts à être
-installés. La destination prévue est :
+`nox-init` est un exécutable Rust `no_std`, sans libc, lié à `0x400000`. Après
+`./build.sh qemu_virt debug` ou `./build.sh sm6225 debug`, l'installer avec :
+
+```bash
+sudo install -m 755 build-output/nox-init.elf /mnt/nox-root/sbin/init
+sync
+```
+
+`nox-shell` et `nox-ui` restent à écrire. La destination prévue est :
 
 ```text
 /sbin/init
@@ -60,7 +69,9 @@ fastboot boot nox-boot.img
   -> lecture du MBR et découverte de la partition Linux
   -> montage ext4 en lecture seule
   -> lecture et parsing de /sbin/init
-  -> [à faire] création du processus, pile EL0 et eret
+  -> création des mappings utilisateur et de la pile EL0
+  -> activation de la MMU et eret vers 0x400000
+  -> SVC write/yield vers la console framebuffer
 ```
 
 ## SDHCI sur Topaz
@@ -100,8 +111,10 @@ Les carrés en haut de l'écran restent visibles au-dessus de la console :
 | 1 vert / rouge | succès / échec SDHCI |
 | 2 vert / rouge | succès / échec du montage ext4 |
 | 3 vert / rouge | succès / échec du chargement de `/sbin/init` |
-| 4 cyan | ELF chargé, mais pas encore exécuté |
+| 4 cyan | tentative de passage en EL0 |
+| 4 vert | premier SVC reçu depuis EL0 : init s'exécute |
+| 4 rouge | échec de création du processus |
 
 La console affiche également le détail de l'erreur (`NoCard`, `Timeout`,
-`NoPartition`, `InvalidMagic`, `NotFound`, etc.). Un carré cyan ne signifie donc
-pas que PID 1 tourne.
+`NoPartition`, `InvalidMagic`, `NotFound`, etc.). Un carré cyan seul ne prouve
+pas que PID 1 tourne ; le vert et les messages `NOX-INIT` confirment le SVC.
