@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Nox kernel - from-scratch Rust kernel for SM6225/Topaz"
 categories = ["os", "embedded"]
-license = "MIT OR Apache-2.0"
+license = "MIT"
 
 [dependencies]
 static_assertions = { workspace = true }

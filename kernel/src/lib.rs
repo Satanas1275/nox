@@ -26,6 +26,7 @@ pub mod syscall;
 pub mod dtb;
 pub mod init;
 pub mod heap;
+pub mod elf;
 
 use core::panic::PanicInfo;
 
@@ -56,9 +57,77 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
     // SM6225 : pas d'UART PL011 (adresse QEMU) -> debug visuel uniquement
     #[cfg(feature = "sm6225")]
     {
+        use arch::aarch64::drivers::fb_console;
+
         early_fb::block(0, 0xffff_ffff); // Rust atteint
-        // TODO: init UART GENI (0x4a90000) / DPU avant d'utiliser uart::* ici
-        early_fb::block(1, 0xffff_ffff);
+        fb_console::boot_screen(VERSION);
+
+        fb_console::set_color(fb_console::GREEN);
+        fb_println!("[ OK ] Rust kernel entry");
+        fb_console::set_color(fb_console::WHITE);
+        fb_println!("       CPU: {}  DTB: {:#010x}", cpu_id, dtb_ptr);
+        fb_println!("       FB: 1080x2400, 32 bpp, bootloader pipeline");
+        fb_println!("[ .. ] Initializing kernel heap");
+        heap::init();
+        let (heap_free, heap_total) = heap::heap_stats();
+        fb_console::set_color(fb_console::GREEN);
+        fb_println!("[ OK ] Heap: {} / {} MiB free", heap_free >> 20, heap_total >> 20);
+        fb_console::set_color(fb_console::WHITE);
+
+        // Initialize SDHCI driver
+        fb_println!("[ .. ] Probing microSD host at 0x04784000");
+        match arch::aarch64::drivers::sdhci::init() {
+            Ok(_) => {
+                early_fb::block(1, 0x0000_ff00); // Green = SD OK
+                fb_console::set_color(fb_console::GREEN);
+                fb_println!("[ OK ] microSD card initialized");
+                fb_console::set_color(fb_console::WHITE);
+
+                // Mount root filesystem from microSD
+                fb_println!("[ .. ] Mounting ext4 root filesystem");
+                match fs::ext4::mount_root() {
+                    Ok(_) => {
+                        early_fb::block(2, 0x0000_ff00); // Green = ext4 OK
+                        fb_console::set_color(fb_console::GREEN);
+                        fb_println!("[ OK ] ext4 root mounted");
+                        fb_console::set_color(fb_console::WHITE);
+
+                        // Load init from microSD
+                        fb_println!("[ .. ] Loading /sbin/init");
+                        match elf::load_elf("/sbin/init") {
+                            Ok(loaded) => {
+                                early_fb::block(3, 0x0000_ff00); // Green = init loaded
+                                fb_console::set_color(fb_console::CYAN);
+                                fb_println!("[LOAD] init ELF entry: {:#x}", loaded.entry_point);
+                                fb_println!("       EL0 process startup is not implemented yet");
+                                fb_console::set_color(fb_console::WHITE);
+                                early_fb::block(4, 0x00ff_ffff); // Cyan = ready
+                            }
+                            Err(error) => {
+                                early_fb::block(3, 0x00ff_0000); // Red = init load failed
+                                fb_console::set_color(fb_console::RED);
+                                fb_println!("[FAIL] /sbin/init: {:?}", error);
+                                fb_console::set_color(fb_console::WHITE);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        early_fb::block(2, 0x00ff_0000); // Red = ext4 mount failed
+                        fb_console::set_color(fb_console::RED);
+                        fb_println!("[FAIL] ext4 mount: {:?}", error);
+                        fb_console::set_color(fb_console::WHITE);
+                    }
+                }
+            }
+            Err(error) => {
+                early_fb::block(1, 0x00ff_0000); // Red = SD init failed
+                fb_console::set_color(fb_console::RED);
+                fb_println!("[FAIL] SDHCI: {:?}", error);
+                fb_console::set_color(fb_console::WHITE);
+            }
+        }
+
+        fb_println!("[ .. ] Kernel idle; waiting for interrupts");
     }
 
     // QEMU virt : UART PL011 à 0x0900_0000
@@ -76,6 +145,14 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
         arch::aarch64::drivers::uart::init_early();
         arch::aarch64::drivers::uart::puts("RUST: kernel_init entered\n");
         arch::aarch64::drivers::uart::puts("=== Nox Kernel Starting ===\n");
+        heap::init();
+        let mut heap_test = alloc::vec::Vec::new();
+        heap_test.push(0x4e4f_585f_4845_4150u64);
+        if heap_test.as_slice() == [0x4e4f_585f_4845_4150] {
+            arch::aarch64::drivers::uart::puts("RUST: physical heap allocation OK\n");
+        } else {
+            arch::aarch64::drivers::uart::puts("RUST: physical heap allocation FAILED\n");
+        }
         arch::aarch64::drivers::uart::puts("Kernel initialized successfully (minimal mode)\n");
     }
 

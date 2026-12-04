@@ -7,6 +7,9 @@ pub mod timer;
 pub mod interrupt;
 pub mod dpu;
 pub mod ufs;
+pub mod sdhci;
+#[cfg(feature = "sm6225")]
+pub mod fb_console;
 
 /// Initialize all drivers
 pub fn init() {
@@ -20,6 +23,12 @@ pub fn init() {
     {
         dpu::init();
         ufs::init();
+
+        // Initialize SD card driver
+        match sdhci::init() {
+            Ok(_) => log::info!("SD card initialized"),
+            Err(e) => log::warn!("SD card init failed: {}", e),
+        }
     }
 
     log::info!("All drivers initialized");

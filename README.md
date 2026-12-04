@@ -1,124 +1,110 @@
-# Nox Kernel
+# Nox
 
-Custom ARM64 kernel written from scratch in Rust for Xiaomi Topaz (SM6225/Snapdragon 6225).
+Nox is an experimental, from-scratch ARM64 kernel written in Rust for the
+Xiaomi Topaz (SM6225 / Snapdragon 6225). It is not Linux, an Android kernel, or
+a compatibility shim. Existing Linux device trees and drivers are used only as
+hardware documentation.
 
-## Features
+## Current status
 
-- Pure Rust `no_std` kernel
-- ARM64/AArch64 architecture
-- EL2→EL1 boot transition
-- UART driver (PL011)
-- Memory management (MMU, page tables)
-- Scheduler (priority-based preemptive)
-- VFS layer (ramfs, devfs, procfs, sysfs)
-- Syscall interface (SVC)
-- DTB parser
-- GICv3 interrupt controller
-- Generic timer
+This is an early kernel, **not a complete operating system yet**.
 
-## Project Structure
+### Verified
 
-```
+- Boot to Rust in QEMU `virt`, including the EL2-to-EL1 transition and BSS setup.
+- PL011 UART output in QEMU.
+- Physical heap allocation test in QEMU.
+- ABL accepts the generated Android boot image through `fastboot boot`.
+- An earlier hardware build displayed the eight early-boot framebuffer squares.
+- The latest framebuffer-console image was accepted by the connected Topaz.
+
+The current on-screen console and microSD path still need visual/hardware
+validation. No userspace process has been launched yet.
+
+### Implemented, at varying stages
+
+- Allocation-free framebuffer text console using ABL's simple-framebuffer.
+- Page-granular physical buddy heap reserved by the linker.
+- Polling SDHCI single-sector PIO reads for `mmc@4784000`.
+- Read-only ext4 loader: MBR partition discovery, 32/64-bit group descriptors,
+  extents, direct and indirect blocks.
+- ELF64/AArch64 parser and identity-mapped segment loading.
+- Skeletons for MMU, scheduler, syscalls, VFS, GICv3, timers, and other drivers.
+
+The early SD driver currently relies on bootloader-configured regulators,
+pinmux, and interface clocks. EL0 process creation, userspace stacks, graphical
+applications, and touchscreen input are not implemented yet.
+
+## Project structure
+
+```text
 nox/
-├── kernel/          # Kernel source code
-│   ├── src/
-│   │   ├── arch/aarch64/  # ARM64 specific code
-│   │   ├── drivers/       # Device drivers
-│   │   ├── fs/            # Filesystem
-│   │   ├── mm/            # Memory management
-│   │   └── ...
-│   └── linker.ld    # Linker script
-├── userspace/       # Userspace programs
-│   ├── init/        # PID 1
-│   ├── shell/       # Shell
-│   └── ui/          # UI
-├── xtask/           # Build tool
-├── build-output/    # Build artifacts (gitignored)
-├── build.sh         # Build script
-└── .cargo/          # Cargo config
-
+├── kernel/              # no_std Rust kernel
+│   └── src/arch/aarch64 # Entry, exceptions, MMU and device drivers
+├── userspace/
+│   ├── init/            # Planned PID 1
+│   ├── shell/           # Planned shell
+│   └── ui/              # Planned graphical UI
+├── xtask/               # Build-tool experiments
+├── build.sh             # Reproducible QEMU/Topaz build
+├── mkboot_ref.py        # Reference-header Android v4 image packer
+└── build-output/        # Generated artifacts (gitignored)
 ```
 
-## Building
+## Prerequisites
 
-### Prerequisites
+- Rust nightly with the `rust-src` component
+- `aarch64-linux-gnu-as`, `aarch64-linux-gnu-ld`, and `aarch64-linux-gnu-objcopy`
+- QEMU for development testing
+- Python 3, gzip, and fastboot for Topaz images
 
-```bash
-# Rust toolchain (nightly)
-rustup install nightly
-rustup target add aarch64-unknown-none
-
-# ARM64 cross-compiler
-sudo apt install gcc-aarch64-linux-gnu
-
-# Android tools
-sudo apt install android-tools-mkbootimg fastboot
-```
-
-### Build for QEMU (development)
-
-```bash
-./build.sh qemu_virt debug
-```
-
-### Build for SM6225 (Xiaomi Topaz)
-
-```bash
-./build.sh sm6225 debug
-```
-
-Output: `build-output/nox-boot.img`
-
-## Running
+## Build
 
 ### QEMU
 
 ```bash
+./build.sh qemu_virt debug
 qemu-system-aarch64 \
-  -machine virt,virtualization=on \
-  -cpu cortex-a72 \
-  -m 1G \
-  -nographic \
-  -kernel target/aarch64-unknown-none/debug/nox-kernel
+  -machine virt,virtualization=on -cpu cortex-a72 -m 1G \
+  -nographic -kernel build-output/nox-kernel-qemu.elf
 ```
 
-### Real Hardware (Xiaomi Topaz)
+A successful minimal boot ends with:
 
-**⚠️ WARNING: Experimental! May brick your device!**
+```text
+RUST: physical heap allocation OK
+Kernel initialized successfully (minimal mode)
+```
+
+### Xiaomi Topaz
+
+The generic `mkbootimg` output was rejected by this device's ABL. `build.sh`
+therefore uses `mkboot_ref.py` to retain a known-good v4 reference header while
+replacing the kernel payload and size. By default it expects:
+
+```text
+../u-boot/topaz-u-boot.img
+```
+
+Set `BOOT_REF` to use another working Topaz v4 image:
 
 ```bash
-# Boot without flashing (safe test)
+BOOT_REF=/path/to/reference.img ./build.sh sm6225 debug
 fastboot boot build-output/nox-boot.img
-
-# Or flash to boot partition (dangerous!)
-fastboot flash boot build-output/nox-boot.img
 ```
 
-## Current Status
+`fastboot boot` does not flash the phone. Prefer it while the kernel is highly
+experimental. Add `release` instead of `debug` for an optimized build.
 
-- ✅ Kernel boots in QEMU virt
-- ✅ UART output works
-- ✅ Rust code executes
-- ✅ BSS zeroing
-- ✅ Stack setup
-- ✅ ARM64 header for fastboot
-- ⏳ EL2→EL1 transition (in progress)
-- ⏳ MMU initialization
-- ⏳ Display driver
-- ⏳ Touchscreen driver
+## microSD root filesystem
 
-## Development
+The intended layout is a small FAT32 boot partition and a Linux-type ext4 root
+partition. The kernel discovers the first MBR partition of type `0x83`, mounts
+it read-only, and attempts to load `/sbin/init`.
 
-The kernel is in early development. Currently it boots and prints to UART, but doesn't have display or input drivers yet.
-
-Next steps:
-1. Complete EL2→EL1 transition
-2. Initialize MMU and GIC
-3. Parse DTB for hardware info
-4. Initialize display framebuffer
-5. Add touchscreen support
-6. Launch userspace UI
+See [SDCARD-BOOT.md](SDCARD-BOOT.md) for the current layout, driver limits, and
+installation plan. ELF loading does not yet include EL0 entry or execution.
 
 ## License
 
-MIT OR Apache-2.0
+MIT. See [LICENSE](LICENSE).

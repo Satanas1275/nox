@@ -1,82 +1,86 @@
 #!/bin/bash
-# Nox Kernel Build Script
-# Builds kernel and creates bootable image for Xiaomi Topaz (SM6225)
+# Build the Nox kernel and, for SM6225, a fastboot-bootable Android image.
 
-set -e
+set -euo pipefail
+
+ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+cd "$ROOT_DIR"
 
 TARGET="${1:-qemu_virt}"  # qemu_virt or sm6225
 PROFILE="${2:-debug}"     # debug or release
-OUTPUT_DIR="build-output"
-DTB_PATH="../tapas-mainline-project/staging/kernel/sm6225-xiaomi-topaz.dtb"
+OUTPUT_DIR="$ROOT_DIR/build-output"
+BOOT_REF="${BOOT_REF:-$ROOT_DIR/../u-boot/topaz-u-boot.img}"
 
+if [[ "$TARGET" != "qemu_virt" && "$TARGET" != "sm6225" ]]; then
+    echo "Usage: $0 [qemu_virt|sm6225] [debug|release]" >&2
+    exit 2
+fi
+if [[ "$PROFILE" != "debug" && "$PROFILE" != "release" ]]; then
+    echo "Usage: $0 [qemu_virt|sm6225] [debug|release]" >&2
+    exit 2
+fi
+
+mkdir -p "$OUTPUT_DIR"
 echo "=== Nox Kernel Build ==="
 echo "Target: $TARGET"
 echo "Profile: $PROFILE"
-echo ""
 
-# Create output directory
-mkdir -p "$OUTPUT_DIR"
+CARGO_ARGS=(build --target aarch64-unknown-none -p nox-kernel --features "$TARGET")
+if [[ "$PROFILE" == "release" ]]; then
+    CARGO_ARGS+=(--release)
+fi
 
-# Build kernel
-echo "[1/5] Building kernel..."
-if [ "$PROFILE" = "release" ]; then
-    cargo build --target aarch64-unknown-none -p nox-kernel --features "$TARGET" --release
-    KERNEL_ELF="target/aarch64-unknown-none/release/nox-kernel"
-    STATICLIB="target/aarch64-unknown-none/release/libnox_kernel.a"
+echo "[1/5] Building Rust kernel..."
+cargo "${CARGO_ARGS[@]}"
+STATICLIB="$ROOT_DIR/target/aarch64-unknown-none/$PROFILE/libnox_kernel.a"
+KERNEL_ELF="$ROOT_DIR/target/aarch64-unknown-none/$PROFILE/nox-kernel"
+
+echo "[2/5] Assembling entry and linking kernel..."
+ENTRY_OBJ="$OUTPUT_DIR/entry-$TARGET.o"
+ASM_ARGS=()
+if [[ "$TARGET" == "sm6225" ]]; then
+    ASM_ARGS+=(--defsym SM6225=1)
+    KERNEL_BASE="${KERNEL_BASE:-0x80000000}"
 else
-    cargo build --target aarch64-unknown-none -p nox-kernel --features "$TARGET"
-    KERNEL_ELF="target/aarch64-unknown-none/debug/nox-kernel"
-    STATICLIB="target/aarch64-unknown-none/debug/libnox_kernel.a"
+    KERNEL_BASE="${KERNEL_BASE:-0x40000000}"
 fi
+# Assemble here rather than searching target/: this cannot accidentally pick a
+# stale entry.o built for the other target during a feature switch.
+aarch64-linux-gnu-as "${ASM_ARGS[@]}" \
+    kernel/src/arch/aarch64/entry.S -o "$ENTRY_OBJ"
+aarch64-linux-gnu-ld --build-id=none -T kernel/linker.ld \
+    --defsym=KERNEL_BASE="$KERNEL_BASE" \
+    -o "$KERNEL_ELF" "$ENTRY_OBJ" "$STATICLIB"
 
-# Link kernel with entry.o and linker script
-echo "[2/5] Linking kernel..."
-ENTRY_OBJ=$(find target/aarch64-unknown-none/*/build -name "entry.o" 2>/dev/null | head -1)
-if [ -z "$ENTRY_OBJ" ]; then
-    echo "Error: entry.o not found"
-    exit 1
-fi
-
-# Adresse ou ABL charge reellement l image (voir nox-entry-info.img)
-KERNEL_BASE="${KERNEL_BASE:-0x80000000}"
-aarch64-linux-gnu-ld -T kernel/linker.ld --defsym=KERNEL_BASE="$KERNEL_BASE" -o "$KERNEL_ELF" "$ENTRY_OBJ" "$STATICLIB"
-
-# Convert to raw binary
-echo "[3/5] Converting to raw binary..."
+echo "[3/5] Converting to raw ARM64 Image..."
 aarch64-linux-gnu-objcopy -O binary "$KERNEL_ELF" "$OUTPUT_DIR/kernel.bin"
-
-# Le header ARM64 Image est EMBARQUE dans entry.S (offset 0) :
-# kernel.bin est directement une Image ARM64 valide.
+# entry.S embeds the 64-byte ARM64 Image header at offset zero.
 cp "$OUTPUT_DIR/kernel.bin" "$OUTPUT_DIR/kernel-with-header.bin"
 echo "Kernel size: $(stat -c %s "$OUTPUT_DIR/kernel.bin") bytes"
 
-# Create boot.img
-if [ "$TARGET" = "sm6225" ]; then
-    echo "[5/5] Creating boot.img for fastboot..."
-
-    # Compress kernel
+if [[ "$TARGET" == "sm6225" ]]; then
+    echo "[4/5] Compressing kernel..."
     gzip -9 -c "$OUTPUT_DIR/kernel-with-header.bin" > "$OUTPUT_DIR/kernel.gz"
 
-    KERNEL_IMG="$OUTPUT_DIR/kernel.gz"
-
-    # Create boot.img v4 (Android 12+)
-    mkbootimg \
-        --kernel "$KERNEL_IMG" \
-        --header_version 4 \
-        -o "$OUTPUT_DIR/nox-boot.img"
-
-    echo ""
-    echo "=== Build complete ==="
-    echo "Boot image: $OUTPUT_DIR/nox-boot.img"
-    echo ""
-    echo "Flash with:"
+    echo "[5/5] Creating boot.img using the known-good Topaz reference..."
+    if [[ ! -f "$BOOT_REF" ]]; then
+        echo "Reference boot image not found: $BOOT_REF" >&2
+        echo "Set BOOT_REF to a working v4 Topaz boot image." >&2
+        exit 1
+    fi
+    # Plain mkbootimg images were rejected by this ABL. Reusing the reference
+    # v4 header while replacing kernel_size is the tested fastboot path.
+    python3 -I mkboot_ref.py \
+        "$OUTPUT_DIR/kernel-with-header.bin" "$BOOT_REF" "$OUTPUT_DIR/nox-boot.img"
+    cp "$KERNEL_ELF" "$OUTPUT_DIR/nox-kernel-sm6225.elf"
+    echo
+    echo "Boot without flashing:"
     echo "  fastboot boot $OUTPUT_DIR/nox-boot.img"
 else
+    echo "[4/5] Skipping Android boot image"
     echo "[5/5] QEMU virt build complete"
-    echo ""
-    echo "=== Build complete ==="
-    echo "Kernel: $KERNEL_ELF"
-    echo ""
+    cp "$KERNEL_ELF" "$OUTPUT_DIR/nox-kernel-qemu.elf"
+    echo
     echo "Run with:"
-    echo "  qemu-system-aarch64 -machine virt,virtualization=on -cpu cortex-a72 -m 1G -nographic -kernel $KERNEL_ELF"
+    echo "  qemu-system-aarch64 -machine virt,virtualization=on -cpu cortex-a72 -m 1G -nographic -kernel $OUTPUT_DIR/nox-kernel-qemu.elf"
 fi

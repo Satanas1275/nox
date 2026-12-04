@@ -1,0 +1,107 @@
+# Rootfs Nox sur microSD
+
+L'objectif est de garder un petit kernel dans `boot.img` et de placer le
+userspace sur une microSD. Cela évite de flasher le téléphone et de reconstruire
+une image de démarrage pour chaque changement de programme.
+
+## État actuel
+
+- Le kernel sait détecter la première partition MBR de type Linux (`0x83`).
+- Le montage ext4 en lecture seule et le chargement ELF compilent.
+- Le lancement effectif de `/sbin/init` en EL0 n'est **pas encore implémenté**.
+- Le chemin SD/ext4/ELF n'a pas encore été validé visuellement sur le Topaz.
+
+## Partitionnement utilisé
+
+```text
+mmcblk0
+├── mmcblk0p1 : 512 Mio FAT32 (bootfs)
+└── mmcblk0p2 : 29 Gio ext4 (NOX_ROOT)
+```
+
+Sur la carte actuellement préparée, `mmcblk0p2` commence au secteur `1064960`.
+Le kernel lit le MBR et découvre cette valeur ; elle n'est pas codée en dur.
+
+> Les commandes de formatage effacent la partition visée. Vérifier attentivement
+> le périphérique avant de les utiliser sur une autre carte.
+
+```bash
+sudo mkfs.ext4 -L NOX_ROOT /dev/mmcblk0p2
+sudo mount /dev/mmcblk0p2 /mnt/nox-root
+sudo mkdir -p /mnt/nox-root/{bin,sbin,etc,dev,proc,sys,tmp,var,root,usr/{bin,lib}}
+```
+
+## Installation du userspace (prochaine étape)
+
+Les binaires `nox-init`, `nox-shell` et `nox-ui` ne sont pas encore prêts à être
+installés. La destination prévue est :
+
+```text
+/sbin/init
+/bin/sh
+/bin/ui
+/etc/inittab
+```
+
+Démonter la carte avant de la retirer :
+
+```bash
+sync
+sudo umount /mnt/nox-root
+```
+
+## Chemin de démarrage
+
+```text
+fastboot boot nox-boot.img
+  -> transition EL2 -> EL1
+  -> initialisation du heap physique
+  -> SDHCI à 0x04784000
+  -> lecture du MBR et découverte de la partition Linux
+  -> montage ext4 en lecture seule
+  -> lecture et parsing de /sbin/init
+  -> [à faire] création du processus, pile EL0 et eret
+```
+
+## SDHCI sur Topaz
+
+Le DTB `sm6225-xiaomi-topaz.dtb` confirme :
+
+```text
+mmc@4784000
+compatible = "qcom,sm6225-sdhci", "qcom,sdhci-msm-v5"
+reg = <0x0 0x04784000 0x0 0x1000>
+```
+
+Le driver actuel effectue CMD0/CMD8/ACMD41/CMD2/CMD3/CMD7/CMD16 puis CMD17 en
+PIO, un secteur de 512 octets à la fois. Il gère l'adressage SDHC/SDXC par
+secteur. Les écritures, le DMA et les interruptions ne sont pas implémentés.
+
+Les régulateurs RPMh, le pinmux et les clocks GCC doivent encore être pris en
+charge par Nox pour un démarrage à froid fiable ; le premier prototype suppose
+que le bootloader les a laissés dans un état utilisable.
+
+## ext4 supporté
+
+- blocs de 1, 2 ou 4 Kio ;
+- descripteurs de groupe de 32 ou 64 octets ;
+- extents, y compris les index vers des feuilles ;
+- blocs directs, simple/double/triple indirection pour les anciens fichiers ;
+- répertoires et fichiers jusqu'à 16 Mio dans ce loader initial ;
+- lecture seule, sans replay du journal ni vérification des checksums.
+
+## Diagnostic visuel
+
+Les carrés en haut de l'écran restent visibles au-dessus de la console :
+
+| Carré Rust | Signification |
+| --- | --- |
+| 0 blanc | entrée Rust atteinte |
+| 1 vert / rouge | succès / échec SDHCI |
+| 2 vert / rouge | succès / échec du montage ext4 |
+| 3 vert / rouge | succès / échec du chargement de `/sbin/init` |
+| 4 cyan | ELF chargé, mais pas encore exécuté |
+
+La console affiche également le détail de l'erreur (`NoCard`, `Timeout`,
+`NoPartition`, `InvalidMagic`, `NotFound`, etc.). Un carré cyan ne signifie donc
+pas que PID 1 tourne.

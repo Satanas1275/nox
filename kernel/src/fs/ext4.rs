@@ -1,0 +1,389 @@
+//! Read-only ext4 driver for the microSD root filesystem.
+//!
+//! Supports MBR Linux partitions, 1/2/4 KiB blocks, 32/64-byte group
+//! descriptors, extent trees and legacy direct/indirect block maps. Journal
+//! replay, checksums and writes are intentionally outside this early loader.
+
+use alloc::vec;
+use alloc::vec::Vec;
+use spin::Mutex;
+
+use crate::arch::aarch64::drivers::sdhci;
+
+const SECTOR_SIZE: u64 = 512;
+const EXT4_MAGIC: u16 = 0xef53;
+const EXTENTS_MAGIC: u16 = 0xf30a;
+const INODE_EXTENTS: u32 = 0x0008_0000;
+const INCOMPAT_64BIT: u32 = 0x0000_0080;
+const ROOT_INODE: u32 = 2;
+const MAX_FILE_SIZE: usize = 16 * 1024 * 1024;
+
+fn le16(data: &[u8], offset: usize) -> Result<u16, Ext4Error> {
+    let bytes = data.get(offset..offset + 2).ok_or(Ext4Error::Corrupt)?;
+    Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+}
+
+fn le32(data: &[u8], offset: usize) -> Result<u32, Ext4Error> {
+    let bytes = data.get(offset..offset + 4).ok_or(Ext4Error::Corrupt)?;
+    Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+#[derive(Clone, Copy)]
+struct Superblock {
+    log_block_size: u32,
+    blocks_per_group: u32,
+    inodes_per_group: u32,
+    inode_size: u16,
+    descriptor_size: u16,
+}
+
+struct Inode {
+    mode: u16,
+    size: u64,
+    flags: u32,
+    block: [u8; 60],
+}
+
+impl Inode {
+    fn is_directory(&self) -> bool {
+        self.mode & 0xf000 == 0x4000
+    }
+
+    fn is_regular(&self) -> bool {
+        self.mode & 0xf000 == 0x8000
+    }
+}
+
+pub struct Ext4Fs {
+    superblock: Superblock,
+    partition_lba: u64,
+    block_size: u32,
+}
+
+impl Ext4Fs {
+    pub fn mount() -> Result<Self, Ext4Error> {
+        let partition_lba = find_linux_partition()?;
+        let mut sector = [0u8; 512];
+        read_sector(partition_lba + 2, &mut sector)?; // Superblock at byte 1024.
+        if le16(&sector, 56)? != EXT4_MAGIC {
+            return Err(Ext4Error::InvalidMagic);
+        }
+
+        let log_block_size = le32(&sector, 24)?;
+        if log_block_size > 2 {
+            return Err(Ext4Error::Unsupported);
+        }
+        let blocks_per_group = le32(&sector, 32)?;
+        let inodes_per_group = le32(&sector, 40)?;
+        let inode_size = le16(&sector, 88)?;
+        if blocks_per_group == 0 || inodes_per_group == 0 || inode_size < 128 {
+            return Err(Ext4Error::Corrupt);
+        }
+
+        let incompat = le32(&sector, 96)?;
+        let descriptor_size = if incompat & INCOMPAT_64BIT != 0 {
+            le16(&sector, 254)?.max(64)
+        } else {
+            32
+        };
+        if descriptor_size != 32 && descriptor_size != 64 {
+            return Err(Ext4Error::Unsupported);
+        }
+
+        Ok(Self {
+            superblock: Superblock {
+                log_block_size,
+                blocks_per_group,
+                inodes_per_group,
+                inode_size,
+                descriptor_size,
+            },
+            partition_lba,
+            block_size: 1024 << log_block_size,
+        })
+    }
+
+    pub fn block_size(&self) -> u32 {
+        self.block_size
+    }
+
+    pub fn read_file(&self, path: &str) -> Result<Vec<u8>, Ext4Error> {
+        let mut inode = self.read_inode(ROOT_INODE)?;
+        for component in path.split('/').filter(|part| !part.is_empty()) {
+            if !inode.is_directory() {
+                return Err(Ext4Error::NotDirectory);
+            }
+            let next = self.find_dir_entry(&inode, component)?;
+            inode = self.read_inode(next)?;
+        }
+        if !inode.is_regular() {
+            return Err(Ext4Error::NotFile);
+        }
+        self.read_inode_data(&inode)
+    }
+
+    fn read_inode(&self, number: u32) -> Result<Inode, Ext4Error> {
+        if number == 0 {
+            return Err(Ext4Error::InvalidInode);
+        }
+        let group = (number - 1) / self.superblock.inodes_per_group;
+        let index = (number - 1) % self.superblock.inodes_per_group;
+        let inode_table = self.inode_table_block(group)?;
+        let inode_offset = index as u64 * self.superblock.inode_size as u64;
+        let block_number = inode_table + inode_offset / self.block_size as u64;
+        let offset = (inode_offset % self.block_size as u64) as usize;
+        let block = self.read_block_vec(block_number)?;
+        let raw = block
+            .get(offset..offset + self.superblock.inode_size as usize)
+            .ok_or(Ext4Error::Corrupt)?;
+
+        let mut map = [0u8; 60];
+        map.copy_from_slice(raw.get(40..100).ok_or(Ext4Error::Corrupt)?);
+        let size = le32(raw, 4)? as u64 | ((le32(raw, 108)? as u64) << 32);
+        Ok(Inode {
+            mode: le16(raw, 0)?,
+            size,
+            flags: le32(raw, 32)?,
+            block: map,
+        })
+    }
+
+    fn inode_table_block(&self, group: u32) -> Result<u64, Ext4Error> {
+        let descriptor_size = self.superblock.descriptor_size as u64;
+        let offset = group as u64 * descriptor_size;
+        let descriptor_block = if self.block_size == 1024 { 2 } else { 1 };
+        let block_number = descriptor_block + offset / self.block_size as u64;
+        let block = self.read_block_vec(block_number)?;
+        let offset = (offset % self.block_size as u64) as usize;
+        let low = le32(&block, offset + 8)? as u64;
+        let high = if self.superblock.descriptor_size == 64 {
+            le32(&block, offset + 40)? as u64
+        } else {
+            0
+        };
+        let table = low | (high << 32);
+        if table == 0 {
+            Err(Ext4Error::Corrupt)
+        } else {
+            Ok(table)
+        }
+    }
+
+    fn find_dir_entry(&self, inode: &Inode, name: &str) -> Result<u32, Ext4Error> {
+        let data = self.read_inode_data(inode)?;
+        for directory_block in data.chunks(self.block_size as usize) {
+            let mut offset = 0usize;
+            while offset + 8 <= directory_block.len() {
+                let entry_inode = le32(directory_block, offset)?;
+                let record_length = le16(directory_block, offset + 4)? as usize;
+                let name_length = directory_block[offset + 6] as usize;
+                if record_length < 8
+                    || record_length % 4 != 0
+                    || offset + record_length > directory_block.len()
+                    || name_length > record_length - 8
+                {
+                    return Err(Ext4Error::Corrupt);
+                }
+                if entry_inode != 0 {
+                    let entry_name = &directory_block[offset + 8..offset + 8 + name_length];
+                    if entry_name == name.as_bytes() {
+                        return Ok(entry_inode);
+                    }
+                }
+                offset += record_length;
+            }
+        }
+        Err(Ext4Error::NotFound)
+    }
+
+    fn read_inode_data(&self, inode: &Inode) -> Result<Vec<u8>, Ext4Error> {
+        let size = usize::try_from(inode.size).map_err(|_| Ext4Error::FileTooLarge)?;
+        if size > MAX_FILE_SIZE {
+            return Err(Ext4Error::FileTooLarge);
+        }
+        if size == 0 {
+            return Ok(Vec::new());
+        }
+
+        let block_size = self.block_size as usize;
+        let block_count = size.div_ceil(block_size);
+        let mut data = Vec::with_capacity(block_count * block_size);
+        for logical in 0..block_count {
+            let physical = self.map_block(inode, logical as u32)?;
+            if physical == 0 {
+                data.resize(data.len() + block_size, 0);
+            } else {
+                let block = self.read_block_vec(physical)?;
+                data.extend_from_slice(&block);
+            }
+        }
+        data.truncate(size);
+        Ok(data)
+    }
+
+    fn map_block(&self, inode: &Inode, logical: u32) -> Result<u64, Ext4Error> {
+        if inode.flags & INODE_EXTENTS != 0 {
+            self.map_extent(&inode.block, logical, 0)
+        } else {
+            self.map_legacy(inode, logical)
+        }
+    }
+
+    fn map_extent(&self, node: &[u8], logical: u32, depth: u8) -> Result<u64, Ext4Error> {
+        if depth > 5 || le16(node, 0)? != EXTENTS_MAGIC {
+            return Err(Ext4Error::Corrupt);
+        }
+        let entries = le16(node, 2)? as usize;
+        let maximum = le16(node, 4)? as usize;
+        let node_depth = le16(node, 6)?;
+        if entries == 0 || entries > maximum || 12 + entries * 12 > node.len() {
+            return Err(Ext4Error::Corrupt);
+        }
+
+        if node_depth == 0 {
+            for index in 0..entries {
+                let offset = 12 + index * 12;
+                let first = le32(node, offset)?;
+                let length = le16(node, offset + 4)? & 0x7fff;
+                if length == 0 {
+                    continue;
+                }
+                if logical >= first && logical < first.saturating_add(length as u32) {
+                    let start = (le16(node, offset + 6)? as u64) << 32
+                        | le32(node, offset + 8)? as u64;
+                    return Ok(start + (logical - first) as u64);
+                }
+            }
+            return Ok(0); // Sparse hole.
+        }
+
+        // The selected index is the last one whose first logical block is not
+        // greater than the requested block.
+        let mut selected = 0;
+        for index in 0..entries {
+            let offset = 12 + index * 12;
+            if le32(node, offset)? > logical {
+                break;
+            }
+            selected = index;
+        }
+        let offset = 12 + selected * 12;
+        let child = (le16(node, offset + 8)? as u64) << 32 | le32(node, offset + 4)? as u64;
+        let child_node = self.read_block_vec(child)?;
+        self.map_extent(&child_node, logical, depth + 1)
+    }
+
+    fn map_legacy(&self, inode: &Inode, mut logical: u32) -> Result<u64, Ext4Error> {
+        if logical < 12 {
+            return Ok(le32(&inode.block, logical as usize * 4)? as u64);
+        }
+        logical -= 12;
+        let per_block = self.block_size / 4;
+        if logical < per_block {
+            let table = le32(&inode.block, 12 * 4)? as u64;
+            return self.map_indirect(table, 1, logical);
+        }
+        logical -= per_block;
+        let double_count = per_block.saturating_mul(per_block);
+        if logical < double_count {
+            let table = le32(&inode.block, 13 * 4)? as u64;
+            return self.map_indirect(table, 2, logical);
+        }
+        logical -= double_count;
+        let table = le32(&inode.block, 14 * 4)? as u64;
+        self.map_indirect(table, 3, logical)
+    }
+
+    fn map_indirect(&self, table: u64, level: u8, logical: u32) -> Result<u64, Ext4Error> {
+        if table == 0 {
+            return Ok(0);
+        }
+        if level == 0 {
+            return Ok(table);
+        }
+        let block = self.read_block_vec(table)?;
+        let per_block = self.block_size / 4;
+        let mut divisor = 1u32;
+        for _ in 1..level {
+            divisor = divisor.saturating_mul(per_block);
+        }
+        let index = logical / divisor;
+        if index >= per_block {
+            return Err(Ext4Error::FileTooLarge);
+        }
+        let next = le32(&block, index as usize * 4)? as u64;
+        self.map_indirect(next, level - 1, logical % divisor)
+    }
+
+    fn read_block_vec(&self, block_number: u64) -> Result<Vec<u8>, Ext4Error> {
+        let mut data = vec![0u8; self.block_size as usize];
+        self.read_block(block_number, &mut data)?;
+        Ok(data)
+    }
+
+    fn read_block(&self, block_number: u64, buffer: &mut [u8]) -> Result<(), Ext4Error> {
+        if buffer.len() != self.block_size as usize {
+            return Err(Ext4Error::Corrupt);
+        }
+        let sectors_per_block = self.block_size as u64 / SECTOR_SIZE;
+        let first_sector = self.partition_lba + block_number * sectors_per_block;
+        for (index, chunk) in buffer.chunks_exact_mut(512).enumerate() {
+            let mut sector = [0u8; 512];
+            read_sector(first_sector + index as u64, &mut sector)?;
+            chunk.copy_from_slice(&sector);
+        }
+        Ok(())
+    }
+}
+
+fn find_linux_partition() -> Result<u64, Ext4Error> {
+    let mut mbr = [0u8; 512];
+    read_sector(0, &mut mbr)?;
+    if le16(&mbr, 510)? != 0xaa55 {
+        return Err(Ext4Error::NoPartition);
+    }
+    for entry in 0..4 {
+        let offset = 446 + entry * 16;
+        let partition_type = mbr[offset + 4];
+        let start = le32(&mbr, offset + 8)? as u64;
+        let sectors = le32(&mbr, offset + 12)?;
+        if partition_type == 0x83 && start != 0 && sectors != 0 {
+            return Ok(start);
+        }
+    }
+    Err(Ext4Error::NoPartition)
+}
+
+fn read_sector(lba: u64, buffer: &mut [u8; 512]) -> Result<(), Ext4Error> {
+    let lba = u32::try_from(lba).map_err(|_| Ext4Error::IoError)?;
+    sdhci::read_block(lba, buffer).map_err(Ext4Error::Io)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ext4Error {
+    InvalidMagic,
+    NoPartition,
+    NotFound,
+    NotDirectory,
+    NotFile,
+    NotMounted,
+    InvalidInode,
+    FileTooLarge,
+    Unsupported,
+    Corrupt,
+    IoError,
+    Io(sdhci::SdError),
+}
+
+static EXT4_FS: Mutex<Option<Ext4Fs>> = Mutex::new(None);
+
+pub fn mount_root() -> Result<(), Ext4Error> {
+    let filesystem = Ext4Fs::mount()?;
+    *EXT4_FS.lock() = Some(filesystem);
+    Ok(())
+}
+
+pub fn read_file(path: &str) -> Result<Vec<u8>, Ext4Error> {
+    let guard = EXT4_FS.lock();
+    guard.as_ref().ok_or(Ext4Error::NotMounted)?.read_file(path)
+}
