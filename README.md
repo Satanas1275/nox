@@ -64,6 +64,18 @@ nox/
 └── build-output/        # Generated artifacts (gitignored)
 ```
 
+## Regression checks
+
+Run all host and QEMU checks without accessing a physical phone:
+
+```bash
+./tools/check.sh
+```
+
+This runs the FocalTech decoder tests, builds and boots the QEMU kernel through
+EL0, verifies its SVC messages, creates the production Topaz image, and checks
+the graphical home screen after a synthetic touch down/up cycle.
+
 ## Prerequisites
 
 - Rust nightly with the `rust-src` component

@@ -1,0 +1,25 @@
+#!/bin/bash
+# Reproducible host/QEMU regression checks; does not access a physical phone.
+set -euo pipefail
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$ROOT"
+mkdir -p build-output
+
+printf '\n== FocalTech protocol tests ==\n'
+rustc --edition=2024 --test kernel/src/input/focaltech.rs \
+  -o build-output/nox-focaltech-tests
+build-output/nox-focaltech-tests
+
+printf '\n== QEMU kernel and EL0 ==\n'
+./build.sh qemu_virt debug
+python3 -I tools/smoke_qemu.py
+
+printf '\n== Topaz production image ==\n'
+./build.sh sm6225 debug
+
+printf '\n== SM6225 graphics and synthetic input ==\n'
+./build.sh sm6225_gfxtest debug
+python3 -I tools/capture_gfxtest.py
+
+git diff --check
+printf '\nAll host and QEMU checks passed.\n'
