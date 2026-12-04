@@ -61,7 +61,13 @@ pub fn init() {
 
 /// Get timer frequency in Hz
 pub fn ticks_per_sec() -> u64 {
-    TICKS_PER_SEC.load(Ordering::Relaxed)
+    let configured = TICKS_PER_SEC.load(Ordering::Relaxed);
+    if configured != 0 {
+        return configured;
+    }
+    // Early process and driver code runs before timer::init(). CNTFRQ is still
+    // readable there, so timed polling must not silently become a zero-length wait.
+    cntfrq_el0_read().max(1)
 }
 
 /// Read current physical counter value

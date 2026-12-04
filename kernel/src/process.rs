@@ -350,11 +350,9 @@ pub unsafe extern "C" fn rust_user_syscall(frame: *mut UserTrapFrame) {
             idle();
         }
         SYS_YIELD => {
-            // Timer-driven scheduling is not active yet. Return to EL0 after a
-            // short bounded pause rather than executing WFI at EL0.
-            for _ in 0..1000 {
-                core::hint::spin_loop();
-            }
+            // Preemptive scheduling is not active yet. A 1 ms counter-based pause
+            // bounds touch polling without depending on timer::init() or EL0 WFI.
+            crate::arch::aarch64::timer::busy_wait_us(1000);
             frame.registers[0] = 0;
         }
         SYS_FB_INFO => {
