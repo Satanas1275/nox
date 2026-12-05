@@ -124,9 +124,12 @@ signal `POWER_CONTROL` du contrôleur.
 - répertoires et fichiers jusqu'à 16 Mio dans ce loader initial ;
 - lecture seule, sans replay du journal ni vérification des checksums.
 
-Un test hôte injecte un lecteur de secteurs en RAM dans le driver réel et valide
-le chemin `/sbin/init` à travers deux répertoires, leurs inodes et un fichier
-sparse, ainsi que les erreurs de type, de chemin et d'inode hors limites.
+Des tests hôte injectent un lecteur de secteurs en RAM dans le driver réel et
+valident le chemin `/sbin/init` à travers deux répertoires, leurs inodes, des
+fichiers sparse en feuille simple ou sous un index à deux feuilles, ainsi que
+les erreurs de type, de chemin et d'inode hors limites. Les répertoires vides,
+non alignés sur la taille de bloc ou contenant un enregistrement tronqué sont
+rejetés.
 
 Un second test, ignoré par défaut, ouvre une partition ext4 démontée avec
 `File::open` en lecture seule et compare chaque octet du vrai `/sbin/init` au

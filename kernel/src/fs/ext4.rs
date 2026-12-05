@@ -149,15 +149,21 @@ impl Ext4Fs {
 
     fn find_dir_entry(&self, inode: &Inode, name: &str) -> Result<u32, Ext4Error> {
         let data = self.read_inode_data(inode)?;
-        for directory_block in data.chunks(self.block_size as usize) {
+        if data.is_empty() || data.len() % self.block_size as usize != 0 {
+            return Err(Ext4Error::Corrupt);
+        }
+        for directory_block in data.chunks_exact(self.block_size as usize) {
             let mut offset = 0usize;
-            while offset + 8 <= directory_block.len() {
+            while offset < directory_block.len() {
+                if directory_block.len() - offset < 8 {
+                    return Err(Ext4Error::Corrupt);
+                }
                 let entry_inode = le32(directory_block, offset)?;
                 let record_length = le16(directory_block, offset + 4)? as usize;
                 let name_length = directory_block[offset + 6] as usize;
                 if record_length < 8
                     || record_length % 4 != 0
-                    || offset + record_length > directory_block.len()
+                    || record_length > directory_block.len() - offset
                     || name_length > record_length - 8
                 {
                     return Err(Ext4Error::Corrupt);
@@ -361,6 +367,7 @@ mod tests {
     const BLOCK_SIZE: usize = 4096;
     const BLOCK_COUNT: usize = 64;
     static DISK: OnceLock<Mutex<Vec<u8>>> = OnceLock::new();
+    static MOCK_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn disk() -> &'static Mutex<Vec<u8>> {
         DISK.get_or_init(|| Mutex::new(std::vec![0u8; BLOCK_SIZE * BLOCK_COUNT]))
@@ -406,6 +413,21 @@ mod tests {
         }
     }
 
+    fn write_extent_node(data: &mut [u8], block: usize, extents: &[(u32, u16, u64)]) {
+        let node = block * BLOCK_SIZE;
+        put16(data, node, 0xf30a);
+        put16(data, node + 2, extents.len() as u16);
+        put16(data, node + 4, ((BLOCK_SIZE - 12) / 12) as u16);
+        put16(data, node + 6, 0);
+        for (index, &(first, length, physical)) in extents.iter().enumerate() {
+            let entry = node + 12 + index * 12;
+            put32(data, entry, first);
+            put16(data, entry + 4, length);
+            put16(data, entry + 6, (physical >> 32) as u16);
+            put32(data, entry + 8, physical as u32);
+        }
+    }
+
     fn write_directory(data: &mut [u8], block: usize, entries: &[(u32, &[u8])]) {
         let base = block * BLOCK_SIZE;
         let mut offset = 0usize;
@@ -427,6 +449,7 @@ mod tests {
 
     #[test]
     fn reads_a_sparse_file_through_directories_inodes_and_extents() {
+        let _test_guard = MOCK_TEST_LOCK.lock().unwrap();
         {
             let mut data = disk().lock().unwrap();
             data.fill(0);
@@ -478,6 +501,106 @@ mod tests {
         assert_eq!(filesystem.read_file("/sbin"), Err(Ext4Error::NotFile));
         assert_eq!(filesystem.read_file("/sbin/init/extra"), Err(Ext4Error::NotDirectory));
         assert_eq!(filesystem.read_file("/bad"), Err(Ext4Error::InvalidInode));
+    }
+
+    fn mock_filesystem() -> Ext4Fs {
+        Ext4Fs {
+            superblock: Superblock {
+                blocks_count: BLOCK_COUNT as u64,
+                inodes_count: 16,
+                blocks_per_group: BLOCK_COUNT as u32,
+                inodes_per_group: 16,
+                inode_size: 256,
+                descriptor_size: 64,
+                block_size: BLOCK_SIZE as u32,
+            },
+            partition_lba: 0,
+            block_size: BLOCK_SIZE as u32,
+            sector_reader: mock_read_sector,
+        }
+    }
+
+    #[test]
+    fn reads_a_sparse_file_through_an_indexed_extent_tree() {
+        let _test_guard = MOCK_TEST_LOCK.lock().unwrap();
+        {
+            let mut data = disk().lock().unwrap();
+            data.fill(0);
+            put32(&mut data, BLOCK_SIZE + 8, 2);
+            write_inode(&mut data, 2, 0x41ed, BLOCK_SIZE as u64, &[(0, 1, 5)]);
+            write_inode(&mut data, 3, 0x41ed, BLOCK_SIZE as u64, &[(0, 1, 6)]);
+            write_inode(&mut data, 4, 0x81a4, (14 * BLOCK_SIZE - 17) as u64, &[]);
+
+            // The inode root indexes two leaves. Each leaf has separated extents,
+            // exercising child selection and holes at several logical offsets.
+            let root = 2 * BLOCK_SIZE + 3 * 256 + 40;
+            put16(&mut data, root + 2, 2);
+            put16(&mut data, root + 6, 1);
+            put32(&mut data, root + 12, 0);
+            put32(&mut data, root + 16, 20);
+            put32(&mut data, root + 24, 8);
+            put32(&mut data, root + 28, 21);
+            write_extent_node(&mut data, 20, &[(0, 2, 30), (4, 2, 40)]);
+            write_extent_node(&mut data, 21, &[(8, 2, 50), (12, 1, 60)]);
+
+            write_directory(&mut data, 5, &[(2, b"."), (2, b".."), (3, b"sbin")]);
+            write_directory(&mut data, 6, &[(3, b"."), (2, b".."), (4, b"init")]);
+            for (block, marker) in [
+                (30, b"FIRST0" as &[u8]),
+                (31, b"FIRST1"),
+                (40, b"MIDDLE4"),
+                (50, b"SECOND8"),
+                (60, b"LAST12"),
+            ] {
+                data[block * BLOCK_SIZE..block * BLOCK_SIZE + marker.len()]
+                    .copy_from_slice(marker);
+            }
+        }
+
+        let filesystem = mock_filesystem();
+        let file = filesystem.read_file("/sbin/init").unwrap();
+        assert_eq!(file.len(), 14 * BLOCK_SIZE - 17);
+        for (logical, marker) in [
+            (0, b"FIRST0" as &[u8]),
+            (1, b"FIRST1"),
+            (4, b"MIDDLE4"),
+            (8, b"SECOND8"),
+            (12, b"LAST12"),
+        ] {
+            let offset = logical * BLOCK_SIZE;
+            assert_eq!(&file[offset..offset + marker.len()], marker);
+        }
+        for logical in [2, 3, 6, 7, 10, 11] {
+            let offset = logical * BLOCK_SIZE;
+            assert!(file[offset..offset + BLOCK_SIZE]
+                .iter()
+                .all(|byte| *byte == 0));
+        }
+        assert_eq!(file[13 * BLOCK_SIZE..13 * BLOCK_SIZE + 6], [0; 6]);
+    }
+
+    #[test]
+    fn rejects_truncated_directory_records_and_non_block_sized_directories() {
+        let _test_guard = MOCK_TEST_LOCK.lock().unwrap();
+        {
+            let mut data = disk().lock().unwrap();
+            data.fill(0);
+            put32(&mut data, BLOCK_SIZE + 8, 2);
+            write_inode(&mut data, 2, 0x41ed, BLOCK_SIZE as u64, &[(0, 1, 5)]);
+            write_inode(&mut data, 3, 0x41ed, BLOCK_SIZE as u64, &[(0, 1, 6)]);
+            write_directory(&mut data, 5, &[(2, b"."), (2, b".."), (3, b"sbin")]);
+            write_directory(&mut data, 6, &[(3, b"."), (2, b"..")]);
+            // Leave a four-byte tail that cannot hold a directory entry header.
+            put16(&mut data, 6 * BLOCK_SIZE + 12 + 4, (BLOCK_SIZE - 16) as u16);
+        }
+        let filesystem = mock_filesystem();
+        assert_eq!(filesystem.read_file("/sbin/init"), Err(Ext4Error::Corrupt));
+
+        {
+            let mut data = disk().lock().unwrap();
+            write_inode(&mut data, 3, 0x41ed, (BLOCK_SIZE - 4) as u64, &[(0, 1, 6)]);
+        }
+        assert_eq!(filesystem.read_file("/sbin/init"), Err(Ext4Error::Corrupt));
     }
 
     #[cfg(target_os = "linux")]

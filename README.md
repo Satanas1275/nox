@@ -92,7 +92,7 @@ Run all host and QEMU checks without accessing a physical phone:
 ./tools/check.sh
 ```
 
-This runs 10 ELF parser tests, 12 ext4 parser/driver tests, 11 FocalTech
+This runs 10 ELF parser tests, 14 ext4 parser/driver tests, 11 FocalTech
 decoder tests, and 11 shell gesture/navigation tests,
 builds and boots the QEMU kernel through EL0, verifies its SVC messages,
 invalid-pointer rejection and RX/RW ELF layout, creates the production Topaz
@@ -173,10 +173,12 @@ rustc --edition=2024 --test kernel/src/fs/host_tests.rs \
 build-output/nox-ext4-tests
 ```
 
-Coverage includes 48-bit block addresses, unwritten extents, index selection,
-32/64-bit geometry, group consistency, malformed trees, and invalid filesystems.
-The mounted driver rejects inode numbers above `inodes_count` and block reads
-above `blocks_count`.
+Coverage includes 48-bit block addresses, unwritten extents, a complete indexed
+extent tree with sparse leaves, 32/64-bit geometry, group consistency, malformed
+trees and directory records, and invalid filesystems. Directory reads require a
+non-empty whole number of blocks and complete bounded records. The mounted
+driver rejects inode numbers above `inodes_count` and block reads above
+`blocks_count`.
 
 An additional ignored test can read `/sbin/init` from an **unmounted** real ext4
 partition. It opens the block device with `File::open` (read-only) and compares
