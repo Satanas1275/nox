@@ -75,17 +75,62 @@ def main():
                             return response["return"]
 
                 command({"execute": "qmp_capabilities"})
-                time.sleep(5)
-                result = command({
-                    "execute": "human-monitor-command",
-                    "arguments": {
-                        "command-line": f'pmemsave 0x5c000000 {SIZE} "{RAW}"'
-                    },
-                })
-                if result:
-                    raise RuntimeError(f"pmemsave failed: {result}")
-                if not RAW.exists():
-                    raise RuntimeError("QEMU did not create the framebuffer dump")
+                def capture(phase, ready):
+                    # Software rendering under TCG is slower than the synthetic
+                    # input sequence. Wait for observable frame states instead of
+                    # assuming that a fixed number of seconds means down or up.
+                    deadline = time.monotonic() + 30
+                    dump = OUTPUT / f"nox-home-{phase}.bgra"
+                    while time.monotonic() < deadline:
+                        if process.poll() is not None:
+                            raise RuntimeError(f"QEMU exited; see {LOG}")
+                        dump.unlink(missing_ok=True)
+                        result = command({
+                            "execute": "human-monitor-command",
+                            "arguments": {
+                                "command-line": f'pmemsave 0x5c000000 {SIZE} "{dump}"'
+                            },
+                        })
+                        if result:
+                            raise RuntimeError(f"pmemsave failed: {result}")
+                        if not dump.exists():
+                            raise RuntimeError("QEMU did not create the framebuffer dump")
+                        raw = dump.read_bytes()
+                        if len(raw) == SIZE and ready(raw):
+                            return raw
+                        time.sleep(0.1)
+                    raise RuntimeError(f"Timed out waiting for the {phase} touch frame")
+
+                orange = bytes([0x57, 0xC8, 0xFF, 0xFF])
+                white = bytes([0xFF, 0xF4, 0xEE, 0xFF])
+                panel = bytes([0x29, 0x1C, 0x13, 0xFF])
+
+                def pixel(raw, x, y):
+                    offset = (y * WIDTH + x) * 4
+                    return raw[offset:offset + 4]
+
+                def is_active(raw):
+                    # This pixel is background in glyph 2 and white in glyph 0
+                    # of the CONTACTS counter. Never mistake the success screen
+                    # for an active two-contact frame, even on a faster host.
+                    return orange in raw and pixel(raw, 276, 2184) != white
+
+                def released(raw):
+                    # The last synthetic report puts IDs 3 and 7 at these exact
+                    # coordinates. Their white centers must be gone on release;
+                    # orange alone is also used by the two active contact markers.
+                    return (
+                        orange in raw
+                        and pixel(raw, 276, 2184) == white
+                        and pixel(raw, 540, 2060) != white
+                        and pixel(raw, 760, 1870) != white
+                        and all(pixel(raw, 200, y) == panel for y in (1845, 2055))
+                    )
+
+                # Capture both an active two-finger drag and the completed release.
+                active = capture("active", is_active)
+                raw = capture("released", released)
+                RAW.write_bytes(raw)
                 command({"execute": "quit"})
                 process.wait(timeout=10)
             finally:
@@ -95,17 +140,28 @@ def main():
                 if sock is not None:
                     sock.close()
 
-    raw = RAW.read_bytes()
-    if len(raw) != SIZE:
-        raise RuntimeError(f"Expected {SIZE} framebuffer bytes, got {len(raw)}")
+    active = (OUTPUT / "nox-home-active.bgra").read_bytes()
+    raw = (OUTPUT / "nox-home-released.bgra").read_bytes()
+    RAW.write_bytes(raw)
+    if len(raw) != SIZE or len(active) != SIZE:
+        raise RuntimeError("QEMU framebuffer dumps have the wrong size")
     colors = {raw[index:index + 4] for index in range(0, len(raw), 4)}
+    active_colors = {active[index:index + 4] for index in range(0, len(active), 4)}
     # The production boot console has no gradient and no purple third card.
     if len(colors) < 32 or bytes([0xFF, 0x91, 0xB2, 0xFF]) not in colors:
         raise RuntimeError("Framebuffer does not contain the expected home screen")
-    # The graphics-test syscall injects one down/up pair. The orange indicator
-    # proves EL0 handled the release and redrew the screen, not just the boot UI.
+    # The orange success indicator proves that the synthetic release completed
+    # a drag and redrew the screen, rather than leaving a contact stuck active.
     if bytes([0x57, 0xC8, 0xFF, 0xFF]) not in colors:
-        raise RuntimeError("Injected touch event did not update the home screen")
+        raise RuntimeError("Injected drag release did not update the home screen")
+    # While active, orange contact markers must appear above the ordinary panel
+    # color. They must disappear after both contacts are released.
+    if bytes([0x57, 0xC8, 0xFF, 0xFF]) not in active_colors:
+        raise RuntimeError("Synthetic multitouch contacts were not rendered")
+    for y in (1845, 2055):
+        offset = y * WIDTH * 4 + 200 * 4
+        if raw[offset:offset + 4] != bytes([0x29, 0x1C, 0x13, 0xFF]):
+            raise RuntimeError("The released action panel did not return to idle")
 
     rows = []
     for y in range(HEIGHT):

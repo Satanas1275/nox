@@ -43,6 +43,9 @@ const SYS_YIELD: u64 = 2;
 const SYS_FB_INFO: u64 = 3;
 const SYS_FB_PRESENT: u64 = 4;
 const SYS_TOUCH_POLL: u64 = 5;
+const SYS_TOUCH_READ: u64 = 6;
+const TOUCH_REPORT_WORDS: u64 = 1 + 3 * 10;
+const TOUCH_REPORT_SIZE: usize = TOUCH_REPORT_WORDS as usize * 8;
 
 #[cfg(feature = "sm6225")]
 static EL0_CONFIRMED: core::sync::atomic::AtomicBool =
@@ -50,6 +53,9 @@ static EL0_CONFIRMED: core::sync::atomic::AtomicBool =
 
 #[cfg(feature = "gfx_test")]
 static GFX_TOUCH_POLLS: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(0);
+#[cfg(feature = "gfx_test")]
+static GFX_MULTI_TOUCH_POLLS: core::sync::atomic::AtomicU32 =
     core::sync::atomic::AtomicU32::new(0);
 
 unsafe extern "C" {
@@ -400,40 +406,102 @@ pub unsafe extern "C" fn rust_user_syscall(frame: *mut UserTrapFrame) {
                 frame.registers[2] = if poll == 0 { 1950 } else { 0 };
             }
             #[cfg(all(feature = "sm6225", not(feature = "gfx_test")))]
-            match crate::arch::aarch64::drivers::touch::poll() {
-                Ok(Some(contact)) => {
-                    frame.registers[0] = 1;
-                    frame.registers[1] = contact.x as u64;
-                    frame.registers[2] = contact.y as u64;
+            {
+                let mut contacts = [crate::input::focaltech::Contact { id: 0, x: 0, y: 0 };
+                    crate::input::focaltech::MAX_CONTACTS];
+                match crate::arch::aarch64::drivers::touch::poll(&mut contacts) {
+                    Ok(0) => {
+                        frame.registers[0] = 0;
+                        frame.registers[1] = 0;
+                        frame.registers[2] = 0;
+                    }
+                    Ok(_) => {
+                        frame.registers[0] = 1;
+                        frame.registers[1] = contacts[0].x as u64;
+                        frame.registers[2] = contacts[0].y as u64;
+                    }
+                    Err(error) => frame.registers[0] = touch_error(error),
                 }
-                Ok(None) => {
-                    frame.registers[0] = 0;
-                    frame.registers[1] = 0;
-                    frame.registers[2] = 0;
-                }
-                Err(crate::arch::aarch64::drivers::touch::TouchError::NotReady) => {
-                    frame.registers[0] = (-19i64) as u64; // ENODEV
-                }
-                Err(_) => frame.registers[0] = (-5i64) as u64, // EIO
             }
             #[cfg(not(feature = "sm6225"))]
             {
                 frame.registers[0] = (-38i64) as u64;
             }
         }
+        SYS_TOUCH_READ => {
+            let address = frame.registers[0] as usize;
+            let length = frame.registers[1] as usize;
+            if length != TOUCH_REPORT_SIZE || address % core::mem::align_of::<u64>() != 0 {
+                frame.registers[0] = (-22i64) as u64; // EINVAL
+            } else if let Err(error) = user_range(address, length) {
+                frame.registers[0] = error as u64;
+            } else {
+                let report = unsafe {
+                    core::slice::from_raw_parts_mut(address as *mut u64, TOUCH_REPORT_WORDS as usize)
+                };
+                #[cfg(feature = "gfx_test")]
+                {
+                    let poll = GFX_MULTI_TOUCH_POLLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    let second = if poll == 0 { 1950 } else { 1700 + poll.min(30) * 12 };
+                    report[0] = if poll > 30 { 0 } else { 2 };
+                    report[1] = 540;
+                    report[2] = second as u64;
+                    report[3] = 3;
+                    report[4] = 760;
+                    report[5] = if poll == 0 { 1900 } else { (1450 + poll.min(30) * 14) as u64 };
+                    report[6] = 7;
+                    frame.registers[0] = report[0];
+                }
+                #[cfg(all(feature = "sm6225", not(feature = "gfx_test")))]
+                {
+                    let mut contacts = [crate::input::focaltech::Contact { id: 0, x: 0, y: 0 };
+                        crate::input::focaltech::MAX_CONTACTS];
+                    match crate::arch::aarch64::drivers::touch::poll(&mut contacts) {
+                        Ok(count) => {
+                            report[0] = count as u64;
+                            for (index, contact) in contacts.iter().take(count).enumerate() {
+                                let base = 1 + index * 3;
+                                report[base] = contact.x as u64;
+                                report[base + 1] = contact.y as u64;
+                                report[base + 2] = contact.id as u64;
+                            }
+                            frame.registers[0] = count as u64;
+                        }
+                        Err(error) => frame.registers[0] = touch_error(error),
+                    }
+                }
+                #[cfg(not(feature = "sm6225"))]
+                {
+                    frame.registers[0] = (-38i64) as u64;
+                }
+            }
+        }
         _ => frame.registers[0] = (-38i64) as u64, // ENOSYS
     }
+}
+
+fn user_range(address: usize, length: usize) -> Result<(), i64> {
+    let end = address.checked_add(length).ok_or(-2)?;
+    if address < USER_BASE as usize || end > USER_LIMIT as usize {
+        return Err(-2);
+    }
+    Ok(())
 }
 
 fn user_bytes(address: usize, length: usize) -> Result<&'static [u8], i64> {
     if length > MAX_DEBUG_WRITE {
         return Err(-1);
     }
-    let end = address.checked_add(length).ok_or(-2)?;
-    if address < USER_BASE as usize || end > USER_LIMIT as usize {
-        return Err(-2);
-    }
+    user_range(address, length)?;
     Ok(unsafe { core::slice::from_raw_parts(address as *const u8, length) })
+}
+
+#[cfg(all(feature = "sm6225", not(feature = "gfx_test")))]
+fn touch_error(error: crate::arch::aarch64::drivers::touch::TouchError) -> u64 {
+    match error {
+        crate::arch::aarch64::drivers::touch::TouchError::NotReady => (-19i64) as u64,
+        _ => (-5i64) as u64,
+    }
 }
 
 fn console_bytes(bytes: &[u8]) {

@@ -18,18 +18,16 @@ This is an early kernel, **not a complete operating system yet**.
   stack and working `write`/`yield` SVC calls.
 - A 1080x2400 graphical home screen is rendered by EL0 userspace through the
   SM6225 framebuffer mapping and captured as a PNG in the QEMU graphics test.
-- A synthetic touch down/up pair in the graphics test exercises the EL0 input
-  syscall and updates the on-screen tap counter; the capture checks this redraw.
+- Synthetic drag and two-contact input in the graphics test exercises the EL0
+  multitouch syscall, tracking IDs, and visible gesture redraw.
 - ABL accepts the generated Android boot image through `fastboot boot`.
 - An earlier hardware build displayed the eight early-boot framebuffer squares.
 - The relocated framebuffer-console image boots on the connected Topaz.
-- The physical FocalTech chip-ID probe succeeds; actual coordinates and taps are
-  not yet validated.
-
-The physical microSD/ext4/EL0 chain still needs hardware validation on Topaz.
-The SDHCI driver now configures external GPIO88 card detect and SDCC2 clocks,
-preserves ABL's dedicated SD pins, and prints bounded hardware diagnostics. Only the embedded
-QEMU userspace chain and synthetic touchscreen input are verified end to end.
+- The user has confirmed physical microSD/ext4 loading of `/sbin/init`, the EL0
+  graphical home screen, and working single-contact FocalTech touch on Topaz.
+  The SDHCI driver configures GPIO88 card detect and SDCC2 clocks and preserves
+  ABL's dedicated SD pins. These physical results are user-reported; automated
+  checks use QEMU and synthetic input rather than the real Topaz devices.
 
 ### Implemented, at varying stages
 
@@ -40,8 +38,9 @@ QEMU userspace chain and synthetic touchscreen input are verified end to end.
   extents, direct and indirect blocks.
 - ELF64/AArch64 parser and physical segment loading.
 - Bounded FocalTech FT5452 polling over GENI I2C SE2, including GCC clock votes,
-  TLMM reset/AVDD setup, chip-ID probing, and ten-slot report parsing. The chip-ID
-  probe works on Topaz; coordinate polling still depends on ABL-loaded GENI firmware.
+  TLMM reset/AVDD setup, chip-ID probing, ten-slot report parsing, and tracking
+  IDs. Physical single-contact polling works; physical multitouch is not yet
+  confirmed. The driver depends on ABL-loaded GENI firmware.
 - Initial MMU setup with EL1-only kernel identity mappings, 4 KiB user mappings,
   a 32 KiB user stack, EL0 entry, and `write`/`exit`/`yield` SVC handling.
 - Kernel and init use Rust's `aarch64-unknown-none-softfloat` target. The build
@@ -49,10 +48,11 @@ QEMU userspace chain and synthetic touchscreen input are verified end to end.
   this also prevents release-only vectorized stores during early heap setup.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
-The early SD driver configures pinmux and GCC clocks but currently relies on
-bootloader-configured regulators. Multiple processes, preemptive scheduling, and
-a full application environment are not implemented yet. Touch coordinates, the
-current SD/EL0 chain, and the EL0 graphical UI remain unverified on Topaz.
+The SD driver currently relies on bootloader-configured regulators. Graphics are
+CPU-rendered into ABL's simple framebuffer: there is no DPU, hardware compositor,
+2D accelerator, or Adreno 3D driver. Wi-Fi, Bluetooth, modem/mobile data, GPS,
+motion, and ambient-light sensing are not implemented. Multiple processes,
+preemptive scheduling, and a full application environment are not implemented.
 
 ## Project structure
 
@@ -121,10 +121,11 @@ embedded init with the production SM6225 framebuffer mapping:
 python3 tools/capture_gfxtest.py
 ```
 
-The capture is written to `build-output/nox-home.png`. It injects one synthetic
-contact and release through syscall 5, then checks both the home-screen pixels
-and the resulting tap-counter redraw. It does not emulate or validate GENI I2C,
-the physical touchscreen, the Topaz panel, or microSD boot.
+The capture is written to `build-output/nox-home.png`. It injects two contacts
+with distinct tracking IDs through syscall 6, moves both, then releases them. It
+checks the home-screen pixels, contact display, and completed drag redraw. It
+does not emulate or validate GENI I2C, the physical touchscreen, the Topaz panel,
+or microSD boot. Syscall 5 remains available as a single-contact interface.
 
 ### FocalTech protocol tests
 
@@ -136,8 +137,9 @@ rustc --edition=2024 --test kernel/src/input/focaltech.rs \
 build-output/nox-focaltech-tests
 ```
 
-The tests cover idle/release frames, stale and unused slots, a second active
-contact, the coordinate origin, fractional coordinate bits, and panel clamping.
+The tests cover idle/release frames, stale and unused slots, simultaneous
+contacts and tracking IDs, reordered slots, release compaction, invalid contact
+counts, the coordinate origin, fractional coordinate bits, and panel clamping.
 
 ### Xiaomi Topaz
 

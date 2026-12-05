@@ -10,8 +10,9 @@ une image de démarrage pour chaque changement de programme.
 - Le montage ext4 en lecture seule et le chargement ELF compilent.
 - Le kernel sait créer les mappings EL0, une pile utilisateur de 32 Kio, activer
   la MMU et entrer dans `/sbin/init` avec `eret`.
-- Cette chaîne est validée sous QEMU avec le même binaire `nox-init` embarqué ;
-  le chemin SD/ext4/ELF/EL0 n'a pas encore été validé visuellement sur Topaz.
+- Le propriétaire du Topaz a confirmé physiquement la chaîne microSD/ext4/ELF,
+  l'écran d'accueil EL0 et le tactile simple contact. Les tests automatiques
+  restent sous QEMU : ils ne prouvent pas à eux seuls le matériel physique.
 - Après ses deux messages SVC, `init` dessine un écran d'accueil 1080x2400 dans
   le framebuffer partagé. Le test `sm6225_gfxtest` permet de capturer ces pixels
   sous QEMU ; il ne valide ni la microSD ni la dalle physique.
@@ -103,7 +104,8 @@ registres vendor `0x20c`/`0x21c` sont programmés selon la version du cœur lue 
 commande SDHCI fautive en cas d'échec. Le timing legacy et les statuts de
 commande/donnée sont initialisés avant CMD0 ; les erreurs ne sont plus effacées
 avant leur lecture. Ce port suit U-Boot, et non le chemin d'horloge directe de
-Linux ; il reste à valider physiquement sur Topaz.
+Linux. La conservation des broches SDC2 a permis le démarrage microSD physique
+confirmé par l'utilisateur.
 
 Les régulateurs L22A/L5A/L7A restent sous contrôle RPM et doivent encore être
 programmés par Nox pour un démarrage à froid autonome ; cette étape suppose que
@@ -150,13 +152,20 @@ active AVDD (GPIO36), pulse RESET (GPIO86), puis lit le registre chip ID `0xa3`
 à l'adresse I2C `0x38`. Un échec est non fatal et apparaît comme `[WARN] Touch
 unavailable` ; le démarrage SD/EL0 continue.
 
-Le syscall 5 retourne un contact dans `x1`/`x2`, zéro sans contact, `-ENODEV`
-si le contrôleur n'a pas répondu, ou `-EIO` après une erreur de transfert. Le
-bouton inférieur de l'écran compte les cycles appui/relâchement. Les dix slots
-sont lus à chaque rapport et les slots relâchés/vides ne sont jamais traités
-comme des contacts actifs.
+Le syscall 5 conserve l'interface simple : un contact dans `x1`/`x2`, zéro sans
+contact, `-ENODEV` si le contrôleur n'a pas répondu, ou `-EIO` après une erreur
+de transfert. Le syscall 6 prend en `x0` un tampon EL0 et en `x1` sa taille,
+exactement 248 octets. Le tampon contient 31 mots `u64` : nombre de contacts,
+puis `x`, `y` et identifiant FocalTech pour chacun des dix slots. La valeur de
+retour est le nombre de contacts actifs ou la même erreur négative.
 
-Ce pilote suppose que l'ABL a chargé le firmware GENI I2C. Le polling physique
-et le mapping des coordonnées restent à confirmer sur le téléphone. Le mode
-`sm6225_gfxtest` n'accède pas au matériel : il injecte un unique contact fictif
-pour tester la logique EL0 et le rafraîchissement de l'interface.
+L'interface compte les appuis et les glissements, dessine le mouvement et affiche
+jusqu'à dix contacts avec leurs identifiants et coordonnées. Les dix slots sont
+lus à chaque rapport ; les slots relâchés/vides ne ressuscitent jamais d'anciennes
+coordonnées. Le simple contact fonctionne physiquement ; le multipoint réel reste
+à confirmer sur le téléphone.
+
+Ce pilote suppose que l'ABL a chargé le firmware GENI I2C. Le mode
+`sm6225_gfxtest` n'accède pas au matériel : il injecte deux contacts fictifs,
+les déplace puis les relâche pour tester le glissement, le suivi des IDs
+et le rafraîchissement de l'interface EL0.

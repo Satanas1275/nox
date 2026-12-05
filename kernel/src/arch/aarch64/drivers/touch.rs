@@ -5,7 +5,7 @@
 //! Hardware register information comes from the Topaz DTB and TopazTouch.
 
 use core::sync::atomic::{AtomicBool, Ordering};
-use crate::input::focaltech::{self, Contact, FRAME_LEN};
+use crate::input::focaltech::{self, Contact, FRAME_LEN, MAX_CONTACTS};
 
 const SE: usize = 0x04a8_8000;
 const GCC: usize = 0x0140_0000;
@@ -342,12 +342,12 @@ pub fn initialize() -> Result<u8, TouchError> {
     Ok(id[0])
 }
 
-/// Read one report and return its first contact. All ten slots are drained.
-pub fn poll() -> Result<Option<Contact>, TouchError> {
+/// Read all ten slots, including FocalTech tracking IDs for each active contact.
+pub fn poll(output: &mut [Contact; MAX_CONTACTS]) -> Result<usize, TouchError> {
     if !READY.load(Ordering::Acquire) {
         return Err(TouchError::NotReady);
     }
     let mut frame = [0u8; FRAME_LEN];
     read_register(0, &mut frame)?;
-    Ok(focaltech::first_contact(&frame))
+    Ok(focaltech::contacts(&frame, output))
 }

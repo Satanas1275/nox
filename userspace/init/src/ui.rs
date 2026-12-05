@@ -4,7 +4,9 @@ const USER_FRAMEBUFFER_BASE: usize = 0x0200_0000;
 const USER_FRAMEBUFFER_SIZE: usize = 0x00f0_0000;
 const SYS_FB_INFO: u64 = 3;
 const SYS_FB_PRESENT: u64 = 4;
-const SYS_TOUCH_POLL: u64 = 5;
+const SYS_TOUCH_READ: u64 = 6;
+pub const MAX_CONTACTS: usize = 10;
+const TOUCH_REPORT_WORDS: usize = 1 + 3 * MAX_CONTACTS;
 
 const WHITE: u32 = 0xffee_f4ff;
 const MUTED: u32 = 0xff91_a4bd;
@@ -140,6 +142,17 @@ impl Framebuffer {
         );
     }
 
+    fn line(&self, from: Contact, to: Contact, radius: usize, color: u32) {
+        let dx = (to.x as i32 - from.x as i32).abs();
+        let dy = (to.y as i32 - from.y as i32).abs();
+        let steps = dx.max(dy).max(1) as usize;
+        for step in 0..=steps {
+            let x = from.x as i32 + (to.x as i32 - from.x as i32) * step as i32 / steps as i32;
+            let y = from.y as i32 + (to.y as i32 - from.y as i32) * step as i32 / steps as i32;
+            self.circle(x.max(0) as usize, y.max(0) as usize, radius, color);
+        }
+    }
+
     fn background(&self) {
         for y in 0..self.height {
             let red = 7 + y * 10 / self.height;
@@ -171,6 +184,20 @@ impl Framebuffer {
         }
     }
 
+    fn number(&self, x: usize, y: usize, scale: usize, mut value: u32, color: u32) {
+        let mut digits = [0u8; 10];
+        let mut cursor = digits.len();
+        loop {
+            cursor -= 1;
+            digits[cursor] = b'0' + (value % 10) as u8;
+            value /= 10;
+            if value == 0 {
+                break;
+            }
+        }
+        self.text(x, y, scale, &digits[cursor..], color);
+    }
+
     fn centered(&self, y: usize, scale: usize, text: &[u8], color: u32) {
         let width = text.len().saturating_mul(10 * scale);
         self.text(self.width.saturating_sub(width) / 2, y, scale, text, color);
@@ -196,29 +223,160 @@ impl Framebuffer {
     }
 }
 
-/// Poll one contact. Errors are negative errno values; zero means no contact.
-pub fn poll_touch() -> (i64, u16, u16) {
+#[derive(Clone, Copy, Default)]
+pub struct Contact {
+    pub x: u16,
+    pub y: u16,
+    pub id: u8,
+}
+
+#[derive(Clone, Copy)]
+pub struct TouchReport {
+    contacts: [Contact; MAX_CONTACTS],
+    pub count: usize,
+}
+
+impl TouchReport {
+    pub const fn new() -> Self {
+        Self { contacts: [Contact { x: 0, y: 0, id: 0 }; MAX_CONTACTS], count: 0 }
+    }
+
+    pub fn contact(&self, index: usize) -> Contact {
+        self.contacts[index.min(MAX_CONTACTS - 1)]
+    }
+
+    pub fn find(&self, id: u8) -> Option<Contact> {
+        let mut index = 0;
+        while index < self.count {
+            if self.contacts[index].id == id {
+                return Some(self.contacts[index]);
+            }
+            index += 1;
+        }
+        None
+    }
+
+    pub fn changed(&self, other: &Self) -> bool {
+        self.count != other.count || {
+            let mut changed = false;
+            for left in self.contacts.iter().take(self.count) {
+                match other.find(left.id) {
+                    Some(right) if left.x == right.x && left.y == right.y => {}
+                    _ => changed = true,
+                }
+            }
+            changed
+        }
+    }
+}
+
+/// Syscall 6 uses a fixed array of u64 words: count, then x/y/tracking-ID per
+/// slot. The original single-contact syscall 5 remains available for other apps.
+pub fn poll_touch(report: &mut TouchReport) -> i64 {
+    let mut words = [0u64; TOUCH_REPORT_WORDS];
     let status: i64;
-    let x: u64;
-    let y: u64;
     unsafe {
         core::arch::asm!(
             "svc #0",
-            in("x8") SYS_TOUCH_POLL,
-            inlateout("x0") 0i64 => status,
-            lateout("x1") x,
-            lateout("x2") y,
+            in("x8") SYS_TOUCH_READ,
+            inlateout("x0") words.as_mut_ptr() as i64 => status,
+            in("x1") words.len() * 8,
             options(nostack),
         );
     }
-    (status, x as u16, y as u16)
+    if status < 0 {
+        return status;
+    }
+    report.count = (status as usize).min(MAX_CONTACTS);
+    for (index, contact) in report.contacts.iter_mut().take(report.count).enumerate() {
+        let base = 1 + index * 3;
+        contact.x = words[base] as u16;
+        contact.y = words[base + 1] as u16;
+        contact.id = words[base + 2] as u8;
+    }
+    status
 }
 
 pub fn action_contains(x: u16, y: u16) -> bool {
     (64..1016).contains(&x) && (1810..2100).contains(&y)
 }
 
-pub fn draw_home(fb: &Framebuffer, taps: u32, pressed: bool, touch_available: bool) {
+pub struct TouchState {
+    pub report: TouchReport,
+    pub previous: TouchReport,
+    pub primary: Option<u8>,
+    pub taps: u32,
+    pub drags: u32,
+    pub available: bool,
+    moved: bool,
+}
+
+impl TouchState {
+    pub const fn new() -> Self {
+        Self {
+            report: TouchReport::new(),
+            previous: TouchReport::new(),
+            primary: None,
+            taps: 0,
+            drags: 0,
+            available: false,
+            moved: false,
+        }
+    }
+
+    pub fn update(&mut self) -> bool {
+        let old = self.report;
+        let status = poll_touch(&mut self.report);
+        if status < 0 {
+            self.report.count = 0;
+        }
+        let available = status >= 0;
+        let changed = self.report.changed(&old) || available != self.available;
+        self.available = available;
+        if !changed {
+            return false;
+        }
+
+        let primary = match self.primary.and_then(|id| self.report.find(id)) {
+            Some(contact) => Some(contact.id),
+            None => (self.report.count != 0).then(|| self.report.contact(0).id),
+        };
+        if let Some(id) = primary {
+            let current = self.report.find(id).unwrap_or(Contact { x: 0, y: 0, id });
+            if let Some(previous) = old.find(id) {
+                let dx = current.x as i32 - previous.x as i32;
+                let dy = current.y as i32 - previous.y as i32;
+                if dx * dx + dy * dy > 36 {
+                    self.moved = true;
+                }
+            }
+            if self.report.count > 1 {
+                self.moved = true;
+            }
+        } else if let Some(id) = self.primary {
+            let contact = old.find(id).unwrap_or(Contact { x: 0, y: 0, id });
+            if self.moved {
+                self.drags = self.drags.saturating_add(1);
+            } else if action_contains(contact.x, contact.y) {
+                self.taps = self.taps.saturating_add(1);
+            }
+            self.moved = false;
+        }
+        if primary.is_none() {
+            self.moved = false;
+        }
+        self.primary = primary;
+        self.previous = old;
+        true
+    }
+}
+
+pub fn draw_home(fb: &Framebuffer, state: &TouchState) {
+    let taps = state.taps;
+    let pressed = state.primary.is_some();
+    let touch_available = state.available;
+    let last = state.primary.and_then(|id| state.report.find(id));
+    let primary_pressed = last.is_some_and(|contact| action_contains(contact.x, contact.y));
     fb.background();
     fb.circle(1000, 250, 250, 0xff10_2635);
     fb.circle(40, 1750, 220, 0xff10_2232);
@@ -257,41 +415,56 @@ pub fn draw_home(fb: &Framebuffer, taps: u32, pressed: bool, touch_available: bo
         b"USERSPACE LIVES OUTSIDE BOOT.IMG",
     );
 
-    let action_color = if pressed { CYAN } else { PANEL };
+    let action_color = if primary_pressed && state.report.count == 1 { CYAN } else { PANEL };
     fb.rounded_rect(64, 1810, fb.width - 128, 290, 28, action_color);
     if !touch_available {
         fb.centered(1850, 3, b"TOUCH INPUT UNAVAILABLE", MUTED);
         fb.centered(1928, 2, b"CONTROLLER DID NOT ANSWER THIS BOOT", MUTED);
+    } else if state.report.count > 1 {
+        fb.centered(1850, 3, b"MULTI-TOUCH ACTIVE", WHITE);
+        fb.centered(1928, 2, b"TRACKING INDEPENDENT CONTACT IDS", CYAN);
+    } else if primary_pressed {
+        fb.centered(1850, 3, b"SLIDE OR RELEASE", INK);
+        fb.centered(1928, 2, b"MOVEMENT LEAVES A VISIBLE TRACE", INK);
     } else if pressed {
-        fb.centered(1850, 3, b"RELEASE TO CONFIRM", INK);
-        fb.centered(1928, 2, b"EL0 TOUCH CONTACT DETECTED", INK);
-    } else if taps == 0 {
-        fb.centered(1850, 3, b"TAP HERE TO TEST TOUCH", WHITE);
-        fb.centered(1928, 2, b"GENI I2C / FOCALTECH INPUT", MUTED);
+        fb.centered(1850, 3, b"DRAG IN PROGRESS", CYAN);
+        fb.centered(1928, 2, b"RELEASE TO FINISH THE GESTURE", MUTED);
+    } else if taps == 0 && state.drags == 0 {
+        fb.centered(1850, 3, b"TAP OR DRAG TO TEST TOUCH", WHITE);
+        fb.centered(1928, 2, b"MULTI-TOUCH / FOCALTECH INPUT", MUTED);
     } else {
         fb.centered(1850, 3, b"TOUCH EVENT RECEIVED", TOUCH_SUCCESS);
-        fb.centered(1928, 2, b"EL0 DOWN / UP CYCLE COMPLETE", MUTED);
+        fb.centered(1928, 2, b"TAP AND DRAG GESTURES COMPLETE", MUTED);
     }
     if touch_available {
-        fb.text(390, 1990, 2, b"TAPS: ", CYAN);
-        let mut digits = [0u8; 10];
-        let mut value = taps;
-        let mut cursor = digits.len();
-        loop {
-            cursor -= 1;
-            digits[cursor] = b'0' + (value % 10) as u8;
-            value /= 10;
-            if value == 0 {
-                break;
-            }
-        }
-        fb.text(510, 1990, 2, &digits[cursor..], WHITE);
+        fb.text(280, 1990, 2, b"TAPS:", CYAN);
+        fb.number(400, 1990, 2, taps, WHITE);
+        fb.text(570, 1990, 2, b"DRAGS:", PURPLE);
+        fb.number(720, 1990, 2, state.drags, WHITE);
     }
-    fb.centered(2044, 2, b"BUILD 0.1.0 / SM6225", CYAN);
+    fb.centered(2044, 2, b"BUILD 0.2.0 / SM6225", CYAN);
 
     fb.centered(2180, 2, b"GRAPHICAL SHELL", MUTED);
-    let indicator = if taps != 0 { TOUCH_SUCCESS } else { MUTED };
+    let indicator = if taps != 0 || state.drags != 0 { TOUCH_SUCCESS } else { MUTED };
     fb.rounded_rect(400, 2260, 280, 12, 6, indicator);
+
+    // Draw live motion last so it is not hidden by the home-screen widgets.
+    for index in 0..state.report.count {
+        let current = state.report.contact(index);
+        if let Some(previous) = state.previous.find(current.id) {
+            fb.line(previous, current, 4, PURPLE);
+        }
+        let color = if current.id % 2 == 0 { CYAN } else { TOUCH_SUCCESS };
+        fb.circle(current.x as usize, current.y as usize, 22, color);
+        fb.circle(current.x as usize, current.y as usize, 9, WHITE);
+        fb.text(current.x as usize + 28, current.y as usize + 20, 2, b"ID:", color);
+        fb.number(current.x as usize + 88, current.y as usize + 20, 2, current.id as u32, color);
+        fb.number(current.x as usize + 28, current.y as usize + 44, 1, current.x as u32, color);
+        fb.text(current.x as usize + 68, current.y as usize + 44, 1, b",", color);
+        fb.number(current.x as usize + 88, current.y as usize + 44, 1, current.y as u32, color);
+    }
+    fb.text(64, 2180, 2, b"CONTACTS:", MUTED);
+    fb.number(274, 2180, 2, state.report.count as u32, WHITE);
     fb.present();
 }
 
