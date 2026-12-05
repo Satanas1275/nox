@@ -46,6 +46,9 @@ This is an early kernel, **not a complete operating system yet**.
   confirmed. The driver depends on ABL-loaded GENI firmware.
 - Initial MMU setup with EL1-only kernel identity mappings, 4 KiB user mappings,
   a 32 KiB user stack, EL0 entry, and `write`/`exit`/`yield` SVC handling.
+  Syscalls that access EL0 memory walk every referenced page, reject unmapped or
+  insufficiently privileged ranges with `EFAULT`, and validate touch-buffer
+  alignment and size before constructing a kernel slice.
 - Kernel and init use Rust's `aarch64-unknown-none-softfloat` target. The build
   rejects NEON vector instructions until exception frames preserve FP/SIMD state;
   this also prevents release-only vectorized stores during early heap setup.
@@ -81,9 +84,10 @@ Run all host and QEMU checks without accessing a physical phone:
 ```
 
 This runs 11 FocalTech decoder tests and 11 shell gesture/navigation tests,
-builds and boots the QEMU kernel through EL0, verifies its SVC messages, creates
-the production Topaz image, and checks four graphical shell states with
-synthetic multitouch, card navigation, Back, and scrolling.
+builds and boots the QEMU kernel through EL0, verifies its SVC messages and
+invalid-pointer rejection, creates the production Topaz image, and checks four
+graphical shell states with synthetic multitouch, card navigation, Back, and
+scrolling.
 
 ## Prerequisites
 
@@ -111,6 +115,7 @@ Kernel initialized successfully (minimal mode)
 RUST: entering embedded init at EL0
 NOX-INIT: Rust userspace running in EL0
 NOX-INIT: SVC write and yield are operational
+NOX-INIT: user pointer validation passed
 ```
 
 ### SM6225 graphics test in QEMU

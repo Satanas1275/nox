@@ -15,6 +15,7 @@ REQUIRED = (
     b"RUST: entering embedded init at EL0",
     b"NOX-INIT: Rust userspace running in EL0",
     b"NOX-INIT: SVC write and yield are operational",
+    b"NOX-INIT: user pointer validation passed",
 )
 
 

@@ -433,7 +433,7 @@ pub unsafe extern "C" fn rust_user_syscall(frame: *mut UserTrapFrame) {
             let length = frame.registers[1] as usize;
             if length != TOUCH_REPORT_SIZE || address % core::mem::align_of::<u64>() != 0 {
                 frame.registers[0] = (-22i64) as u64; // EINVAL
-            } else if let Err(error) = user_range(address, length) {
+            } else if let Err(error) = user_range(address, length, true) {
                 frame.registers[0] = error as u64;
             } else {
                 let report = unsafe {
@@ -493,19 +493,68 @@ pub unsafe extern "C" fn rust_user_syscall(frame: *mut UserTrapFrame) {
     }
 }
 
-fn user_range(address: usize, length: usize) -> Result<(), i64> {
-    let end = address.checked_add(length).ok_or(-2)?;
+fn user_range(address: usize, length: usize, writable: bool) -> Result<(), i64> {
+    // Never turn an unchecked EL0 integer into a kernel slice. Besides keeping
+    // pointers inside the user VA window, walk every page so an unmapped hole or
+    // read-only ELF page cannot cause an EL1 data abort or a permission bypass.
+    let end = address.checked_add(length).ok_or(-14)?;
     if address < USER_BASE as usize || end > USER_LIMIT as usize {
-        return Err(-2);
+        return Err(-14); // EFAULT
     }
-    Ok(())
+    if length == 0 {
+        return Ok(());
+    }
+
+    let root: u64;
+    unsafe { core::arch::asm!("mrs {root}, ttbr0_el1", root = out(reg) root, options(nostack)) };
+    let root = (root & ADDRESS_MASK) as *mut u8;
+    let mut page = address as u64 & !(PAGE_SIZE - 1);
+    let last = (end as u64 - 1) & !(PAGE_SIZE - 1);
+    loop {
+        if !user_page_accessible(root, page, writable) {
+            return Err(-14); // EFAULT
+        }
+        if page == last {
+            return Ok(());
+        }
+        page += PAGE_SIZE;
+    }
+}
+
+fn user_page_accessible(root: *mut u8, address: u64, writable: bool) -> bool {
+    let indices = [
+        ((address >> 39) & 0x1ff) as usize,
+        ((address >> 30) & 0x1ff) as usize,
+        ((address >> 21) & 0x1ff) as usize,
+        ((address >> 12) & 0x1ff) as usize,
+    ];
+    let mut table = root;
+    for index in &indices[..3] {
+        let descriptor = unsafe { read_entry(table, *index) };
+        if descriptor & (DESC_VALID | DESC_TABLE_OR_PAGE) != (DESC_VALID | DESC_TABLE_OR_PAGE) {
+            return false;
+        }
+        table = (descriptor & ADDRESS_MASK) as *mut u8;
+    }
+
+    let descriptor = unsafe { read_entry(table, indices[3]) };
+    if descriptor & (DESC_VALID | DESC_TABLE_OR_PAGE | AF) != (DESC_VALID | DESC_TABLE_OR_PAGE | AF) {
+        return false;
+    }
+    let access = descriptor & (3 << 6);
+    if writable {
+        access == AP_USER_RW
+    } else {
+        // AP 01 and 11 both permit EL0 reads; EL1-only mappings do not.
+        access & AP_USER_RW != 0
+    }
 }
 
 fn user_bytes(address: usize, length: usize) -> Result<&'static [u8], i64> {
     if length > MAX_DEBUG_WRITE {
         return Err(-1);
     }
-    user_range(address, length)?;
+    user_range(address, length, false)?;
     Ok(unsafe { core::slice::from_raw_parts(address as *const u8, length) })
 }
 
