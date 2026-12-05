@@ -9,31 +9,23 @@ use alloc::vec::Vec;
 use spin::Mutex;
 
 use crate::arch::aarch64::drivers::sdhci;
+use super::superblock::{Superblock, SuperblockError};
 
 const SECTOR_SIZE: u64 = 512;
-const EXT4_MAGIC: u16 = 0xef53;
 const INODE_EXTENTS: u32 = 0x0008_0000;
-const INCOMPAT_64BIT: u32 = 0x0000_0080;
 const ROOT_INODE: u32 = 2;
 const MAX_FILE_SIZE: usize = 16 * 1024 * 1024;
 
 fn le16(data: &[u8], offset: usize) -> Result<u16, Ext4Error> {
-    let bytes = data.get(offset..offset + 2).ok_or(Ext4Error::Corrupt)?;
+    let end = offset.checked_add(2).ok_or(Ext4Error::Corrupt)?;
+    let bytes = data.get(offset..end).ok_or(Ext4Error::Corrupt)?;
     Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
 }
 
 fn le32(data: &[u8], offset: usize) -> Result<u32, Ext4Error> {
-    let bytes = data.get(offset..offset + 4).ok_or(Ext4Error::Corrupt)?;
+    let end = offset.checked_add(4).ok_or(Ext4Error::Corrupt)?;
+    let bytes = data.get(offset..end).ok_or(Ext4Error::Corrupt)?;
     Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-}
-
-#[derive(Clone, Copy)]
-struct Superblock {
-    log_block_size: u32,
-    blocks_per_group: u32,
-    inodes_per_group: u32,
-    inode_size: u16,
-    descriptor_size: u16,
 }
 
 struct Inode {
@@ -64,41 +56,17 @@ impl Ext4Fs {
         let partition_lba = find_linux_partition()?;
         let mut sector = [0u8; 512];
         read_sector(partition_lba + 2, &mut sector)?; // Superblock at byte 1024.
-        if le16(&sector, 56)? != EXT4_MAGIC {
-            return Err(Ext4Error::InvalidMagic);
-        }
-
-        let log_block_size = le32(&sector, 24)?;
-        if log_block_size > 2 {
-            return Err(Ext4Error::Unsupported);
-        }
-        let blocks_per_group = le32(&sector, 32)?;
-        let inodes_per_group = le32(&sector, 40)?;
-        let inode_size = le16(&sector, 88)?;
-        if blocks_per_group == 0 || inodes_per_group == 0 || inode_size < 128 {
-            return Err(Ext4Error::Corrupt);
-        }
-
-        let incompat = le32(&sector, 96)?;
-        let descriptor_size = if incompat & INCOMPAT_64BIT != 0 {
-            le16(&sector, 254)?.max(64)
-        } else {
-            32
-        };
-        if descriptor_size != 32 && descriptor_size != 64 {
-            return Err(Ext4Error::Unsupported);
-        }
+        let superblock = Superblock::parse(&sector).map_err(|error| match error {
+            SuperblockError::InvalidMagic => Ext4Error::InvalidMagic,
+            SuperblockError::Unsupported => Ext4Error::Unsupported,
+            SuperblockError::Corrupt => Ext4Error::Corrupt,
+        })?;
+        let block_size = superblock.block_size;
 
         Ok(Self {
-            superblock: Superblock {
-                log_block_size,
-                blocks_per_group,
-                inodes_per_group,
-                inode_size,
-                descriptor_size,
-            },
+            superblock,
             partition_lba,
-            block_size: 1024 << log_block_size,
+            block_size,
         })
     }
 
@@ -122,7 +90,7 @@ impl Ext4Fs {
     }
 
     fn read_inode(&self, number: u32) -> Result<Inode, Ext4Error> {
-        if number == 0 {
+        if number == 0 || number > self.superblock.inodes_count {
             return Err(Ext4Error::InvalidInode);
         }
         let group = (number - 1) / self.superblock.inodes_per_group;
@@ -291,14 +259,25 @@ impl Ext4Fs {
     }
 
     fn read_block(&self, block_number: u64, buffer: &mut [u8]) -> Result<(), Ext4Error> {
-        if buffer.len() != self.block_size as usize {
+        if buffer.len() != self.block_size as usize
+            || block_number >= self.superblock.blocks_count
+        {
             return Err(Ext4Error::Corrupt);
         }
         let sectors_per_block = self.block_size as u64 / SECTOR_SIZE;
-        let first_sector = self.partition_lba + block_number * sectors_per_block;
+        let relative = block_number
+            .checked_mul(sectors_per_block)
+            .ok_or(Ext4Error::Corrupt)?;
+        let first_sector = self
+            .partition_lba
+            .checked_add(relative)
+            .ok_or(Ext4Error::Corrupt)?;
         for (index, chunk) in buffer.chunks_exact_mut(512).enumerate() {
             let mut sector = [0u8; 512];
-            read_sector(first_sector + index as u64, &mut sector)?;
+            let lba = first_sector
+                .checked_add(index as u64)
+                .ok_or(Ext4Error::Corrupt)?;
+            read_sector(lba, &mut sector)?;
             chunk.copy_from_slice(&sector);
         }
         Ok(())

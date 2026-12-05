@@ -92,8 +92,8 @@ Run all host and QEMU checks without accessing a physical phone:
 ./tools/check.sh
 ```
 
-This runs 10 ELF parser tests, 6 ext4 extent decoder tests, 11 FocalTech
-decoder tests, and 11 shell gesture/navigation tests,
+This runs 10 ELF parser tests, 6 ext4 extent decoder tests, 5 ext4 superblock
+geometry tests, 11 FocalTech decoder tests, and 11 shell gesture/navigation tests,
 builds and boots the QEMU kernel through EL0, verifies its SVC messages,
 invalid-pointer rejection and RX/RW ELF layout, creates the production Topaz
 image, and checks four
@@ -169,6 +169,17 @@ invalid headers, overflow, overlap, excessive depth, and null children:
 ```bash
 rustc --edition=2024 --test kernel/src/fs/extent.rs -o build-output/nox-extent-tests
 build-output/nox-extent-tests
+```
+
+The superblock parser separately tests 32/64-bit geometry, group-count
+consistency, inode sizing, first-data-block rules, and invalid or empty
+filesystems. The mounted driver rejects inode numbers above `inodes_count` and
+block reads above `blocks_count`:
+
+```bash
+rustc --edition=2024 --test kernel/src/fs/superblock.rs \
+  -o build-output/nox-superblock-tests
+build-output/nox-superblock-tests
 ```
 
 ### FocalTech protocol tests

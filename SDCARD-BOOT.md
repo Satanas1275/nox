@@ -115,7 +115,8 @@ signal `POWER_CONTROL` du contrôleur.
 
 ## ext4 supporté
 
-- blocs de 1, 2 ou 4 Kio ;
+- blocs de 1, 2 ou 4 Kio, avec géométrie du superbloc et compteurs de groupes
+  validés ; chaque inode et chaque bloc lu est borné au filesystem ;
 - descripteurs de groupe de 32 ou 64 octets ;
 - extents, y compris les index vers des feuilles, les trous et les extents
   `unwritten` lus comme des zéros, avec un décodeur borné testé sur hôte ;

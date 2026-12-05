@@ -15,6 +15,11 @@ rustc --edition=2024 --test kernel/src/fs/extent.rs \
   -o build-output/nox-extent-tests
 build-output/nox-extent-tests
 
+printf '\n== ext4 superblock geometry tests ==\n'
+rustc --edition=2024 --test kernel/src/fs/superblock.rs \
+  -o build-output/nox-superblock-tests
+build-output/nox-superblock-tests
+
 printf '\n== FocalTech protocol tests ==\n'
 rustc --edition=2024 --test kernel/src/input/focaltech.rs \
   -o build-output/nox-focaltech-tests

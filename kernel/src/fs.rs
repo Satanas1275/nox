@@ -2,6 +2,7 @@
 
 pub mod ext4;
 pub mod extent;
+pub mod superblock;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
