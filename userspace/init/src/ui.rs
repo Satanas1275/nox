@@ -5,24 +5,26 @@ const USER_FRAMEBUFFER_SIZE: usize = 0x00f0_0000;
 const SYS_FB_INFO: u64 = 3;
 const SYS_FB_PRESENT: u64 = 4;
 const SYS_TOUCH_READ: u64 = 6;
-pub const MAX_CONTACTS: usize = 10;
+pub use crate::shell::{Contact, Shell, TouchReport, MAX_CONTACTS};
 const TOUCH_REPORT_WORDS: usize = 1 + 3 * MAX_CONTACTS;
 
-const WHITE: u32 = 0xffee_f4ff;
-const MUTED: u32 = 0xff91_a4bd;
-const GREEN: u32 = 0xff55_d99a;
-const CYAN: u32 = 0xff59_d6e8;
-const PURPLE: u32 = 0xffb2_91ff;
-const PANEL: u32 = 0xff13_1c29;
-const BORDER: u32 = 0xff26_3548;
-const INK: u32 = 0xff0b_1018;
-const TOUCH_SUCCESS: u32 = 0xffff_c857;
+pub(crate) const WHITE: u32 = 0xffee_f4ff;
+pub(crate) const MUTED: u32 = 0xff91_a4bd;
+pub(crate) const GREEN: u32 = 0xff55_d99a;
+pub(crate) const CYAN: u32 = 0xff59_d6e8;
+pub(crate) const PURPLE: u32 = 0xffb2_91ff;
+pub(crate) const PANEL: u32 = 0xff13_1c29;
+pub(crate) const BORDER: u32 = 0xff26_3548;
+pub(crate) const INK: u32 = 0xff0b_1018;
+pub(crate) const TOUCH_SUCCESS: u32 = 0xffff_c857;
 
 pub struct Framebuffer {
     base: *mut u32,
     width: usize,
     height: usize,
     stride: usize,
+    clip_top: usize,
+    clip_bottom: usize,
 }
 
 impl Framebuffer {
@@ -63,7 +65,19 @@ impl Framebuffer {
             width,
             height,
             stride,
+            clip_top: 0,
+            clip_bottom: height,
         })
+    }
+
+    pub fn set_clip(&mut self, top: usize, bottom: usize) {
+        self.clip_top = top.min(self.height);
+        self.clip_bottom = bottom.min(self.height).max(self.clip_top);
+    }
+
+    pub fn reset_clip(&mut self) {
+        self.clip_top = 0;
+        self.clip_bottom = self.height;
     }
 
     pub fn present(&self) {
@@ -80,7 +94,11 @@ impl Framebuffer {
     }
 
     fn pixel(&self, x: isize, y: isize, color: u32) {
-        if x < 0 || y < 0 || x >= self.width as isize || y >= self.height as isize {
+        if x < 0
+            || y < self.clip_top as isize
+            || x >= self.width as isize
+            || y >= self.clip_bottom as isize
+        {
             return;
         }
         unsafe {
@@ -91,10 +109,22 @@ impl Framebuffer {
         };
     }
 
-    fn rect(&self, x: usize, y: usize, width: usize, height: usize, color: u32) {
+    pub(crate) fn rect_at(
+        &self,
+        x: usize,
+        y: isize,
+        width: usize,
+        height: usize,
+        color: u32,
+    ) {
         let x_end = x.saturating_add(width).min(self.width);
-        let y_end = y.saturating_add(height).min(self.height);
-        for row in y..y_end {
+        let y_start = (y.max(0) as usize).max(self.clip_top);
+        let y_end = y
+            .saturating_add(height as isize)
+            .max(0)
+            .min(self.height as isize) as usize;
+        let y_end = y_end.min(self.clip_bottom);
+        for row in y_start..y_end {
             for column in x..x_end {
                 unsafe {
                     core::ptr::write_volatile(self.base.add(row * self.stride + column), color)
@@ -103,23 +133,57 @@ impl Framebuffer {
         }
     }
 
-    fn circle(&self, center_x: usize, center_y: usize, radius: usize, color: u32) {
+    fn rect(&self, x: usize, y: usize, width: usize, height: usize, color: u32) {
+        self.rect_at(x, y as isize, width, height, color);
+    }
+
+    pub(crate) fn circle_at(
+        &self,
+        center_x: usize,
+        center_y: isize,
+        radius: usize,
+        color: u32,
+    ) {
         let radius = radius as isize;
         let radius_squared = radius * radius;
         for dy in -radius..=radius {
             for dx in -radius..=radius {
                 if dx * dx + dy * dy <= radius_squared {
-                    self.pixel(
-                        center_x as isize + dx,
-                        center_y as isize + dy,
-                        color,
-                    );
+                    self.pixel(center_x as isize + dx, center_y + dy, color);
                 }
             }
         }
     }
 
-    fn rounded_rect(
+    fn circle(&self, center_x: usize, center_y: usize, radius: usize, color: u32) {
+        self.circle_at(center_x, center_y as isize, radius, color);
+    }
+
+    pub(crate) fn rounded_rect_at(
+        &self,
+        x: usize,
+        y: isize,
+        width: usize,
+        height: usize,
+        radius: usize,
+        color: u32,
+    ) {
+        let radius = radius.min(width / 2).min(height / 2);
+        let radius_signed = radius as isize;
+        self.rect_at(x + radius, y, width - 2 * radius, height, color);
+        self.rect_at(x, y + radius_signed, width, height - 2 * radius, color);
+        self.circle_at(x + radius, y + radius_signed, radius, color);
+        self.circle_at(x + width - radius - 1, y + radius_signed, radius, color);
+        self.circle_at(x + radius, y + height as isize - radius_signed - 1, radius, color);
+        self.circle_at(
+            x + width - radius - 1,
+            y + height as isize - radius_signed - 1,
+            radius,
+            color,
+        );
+    }
+
+    pub(crate) fn rounded_rect(
         &self,
         x: usize,
         y: usize,
@@ -128,21 +192,10 @@ impl Framebuffer {
         radius: usize,
         color: u32,
     ) {
-        let radius = radius.min(width / 2).min(height / 2);
-        self.rect(x + radius, y, width - 2 * radius, height, color);
-        self.rect(x, y + radius, width, height - 2 * radius, color);
-        self.circle(x + radius, y + radius, radius, color);
-        self.circle(x + width - radius - 1, y + radius, radius, color);
-        self.circle(x + radius, y + height - radius - 1, radius, color);
-        self.circle(
-            x + width - radius - 1,
-            y + height - radius - 1,
-            radius,
-            color,
-        );
+        self.rounded_rect_at(x, y as isize, width, height, radius, color);
     }
 
-    fn line(&self, from: Contact, to: Contact, radius: usize, color: u32) {
+    pub(crate) fn line(&self, from: Contact, to: Contact, radius: usize, color: u32) {
         let dx = (to.x as i32 - from.x as i32).abs();
         let dy = (to.y as i32 - from.y as i32).abs();
         let steps = dx.max(dy).max(1) as usize;
@@ -153,7 +206,7 @@ impl Framebuffer {
         }
     }
 
-    fn background(&self) {
+    pub(crate) fn background(&self) {
         for y in 0..self.height {
             let red = 7 + y * 10 / self.height;
             let green = 16 + y * 22 / self.height;
@@ -163,16 +216,23 @@ impl Framebuffer {
         }
     }
 
-    fn text(&self, x: usize, y: usize, scale: usize, text: &[u8], color: u32) {
+    pub(crate) fn text_at(
+        &self,
+        x: usize,
+        y: isize,
+        scale: usize,
+        text: &[u8],
+        color: u32,
+    ) {
         let mut cursor = x;
         for byte in text.iter().copied() {
             let rows = glyph(byte);
             for (row, bits) in rows.iter().copied().enumerate() {
                 for column in 0..8 {
                     if bits & (0x80 >> column) != 0 {
-                        self.rect(
+                        self.rect_at(
                             cursor + column * scale,
-                            y + row * scale,
+                            y + (row * scale) as isize,
                             scale,
                             scale,
                             color,
@@ -184,7 +244,18 @@ impl Framebuffer {
         }
     }
 
-    fn number(&self, x: usize, y: usize, scale: usize, mut value: u32, color: u32) {
+    pub(crate) fn text(&self, x: usize, y: usize, scale: usize, text: &[u8], color: u32) {
+        self.text_at(x, y as isize, scale, text, color);
+    }
+
+    pub(crate) fn number_at(
+        &self,
+        x: usize,
+        y: isize,
+        scale: usize,
+        mut value: u32,
+        color: u32,
+    ) {
         let mut digits = [0u8; 10];
         let mut cursor = digits.len();
         loop {
@@ -195,78 +266,37 @@ impl Framebuffer {
                 break;
             }
         }
-        self.text(x, y, scale, &digits[cursor..], color);
+        self.text_at(x, y, scale, &digits[cursor..], color);
     }
 
-    fn centered(&self, y: usize, scale: usize, text: &[u8], color: u32) {
+    pub(crate) fn number(&self, x: usize, y: usize, scale: usize, value: u32, color: u32) {
+        self.number_at(x, y as isize, scale, value, color);
+    }
+
+    pub(crate) fn centered(&self, y: usize, scale: usize, text: &[u8], color: u32) {
         let width = text.len().saturating_mul(10 * scale);
         self.text(self.width.saturating_sub(width) / 2, y, scale, text, color);
     }
 
-    fn card(
+    pub(crate) fn card_at(
         &self,
-        y: usize,
+        y: isize,
         accent: u32,
         number: &[u8],
         title: &[u8],
         subtitle: &[u8],
         footer: &[u8],
+        pressed: bool,
     ) {
-        self.rounded_rect(64, y, self.width - 128, 300, 28, PANEL);
-        self.rect(64, y + 40, 5, 220, accent);
-        self.circle(144, y + 80, 52, accent);
-        self.text(117, y + 68, 3, number, INK);
-        self.text(224, y + 44, 4, title, WHITE);
-        self.text(224, y + 108, 2, subtitle, MUTED);
-        self.rect(96, y + 184, self.width - 192, 2, BORDER);
-        self.text(96, y + 224, 2, footer, accent);
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub struct Contact {
-    pub x: u16,
-    pub y: u16,
-    pub id: u8,
-}
-
-#[derive(Clone, Copy)]
-pub struct TouchReport {
-    contacts: [Contact; MAX_CONTACTS],
-    pub count: usize,
-}
-
-impl TouchReport {
-    pub const fn new() -> Self {
-        Self { contacts: [Contact { x: 0, y: 0, id: 0 }; MAX_CONTACTS], count: 0 }
-    }
-
-    pub fn contact(&self, index: usize) -> Contact {
-        self.contacts[index.min(MAX_CONTACTS - 1)]
-    }
-
-    pub fn find(&self, id: u8) -> Option<Contact> {
-        let mut index = 0;
-        while index < self.count {
-            if self.contacts[index].id == id {
-                return Some(self.contacts[index]);
-            }
-            index += 1;
-        }
-        None
-    }
-
-    pub fn changed(&self, other: &Self) -> bool {
-        self.count != other.count || {
-            let mut changed = false;
-            for left in self.contacts.iter().take(self.count) {
-                match other.find(left.id) {
-                    Some(right) if left.x == right.x && left.y == right.y => {}
-                    _ => changed = true,
-                }
-            }
-            changed
-        }
+        let panel = if pressed { 0xff1c_3142 } else { PANEL };
+        self.rounded_rect_at(64, y, self.width - 128, 300, 28, panel);
+        self.rect_at(64, y + 40, 5, 220, accent);
+        self.circle_at(144, y + 80, 52, accent);
+        self.text_at(117, y + 68, 3, number, INK);
+        self.text_at(224, y + 44, 4, title, WHITE);
+        self.text_at(224, y + 108, 2, subtitle, MUTED);
+        self.rect_at(96, y + 184, self.width - 192, 2, BORDER);
+        self.text_at(96, y + 224, 2, footer, accent);
     }
 }
 
@@ -288,184 +318,21 @@ pub fn poll_touch(report: &mut TouchReport) -> i64 {
         return status;
     }
     report.count = (status as usize).min(MAX_CONTACTS);
-    for (index, contact) in report.contacts.iter_mut().take(report.count).enumerate() {
+    for index in 0..report.count {
         let base = 1 + index * 3;
-        contact.x = words[base] as u16;
-        contact.y = words[base + 1] as u16;
-        contact.id = words[base + 2] as u8;
+        report.set(index, Contact {
+            x: words[base] as u16,
+            y: words[base + 1] as u16,
+            id: words[base + 2] as u8,
+        });
     }
     status
 }
 
-pub fn action_contains(x: u16, y: u16) -> bool {
-    (64..1016).contains(&x) && (1810..2100).contains(&y)
-}
-
-pub struct TouchState {
-    pub report: TouchReport,
-    pub previous: TouchReport,
-    pub primary: Option<u8>,
-    pub taps: u32,
-    pub drags: u32,
-    pub available: bool,
-    moved: bool,
-}
-
-impl TouchState {
-    pub const fn new() -> Self {
-        Self {
-            report: TouchReport::new(),
-            previous: TouchReport::new(),
-            primary: None,
-            taps: 0,
-            drags: 0,
-            available: false,
-            moved: false,
-        }
-    }
-
-    pub fn update(&mut self) -> bool {
-        let old = self.report;
-        let status = poll_touch(&mut self.report);
-        if status < 0 {
-            self.report.count = 0;
-        }
-        let available = status >= 0;
-        let changed = self.report.changed(&old) || available != self.available;
-        self.available = available;
-        if !changed {
-            return false;
-        }
-
-        let primary = match self.primary.and_then(|id| self.report.find(id)) {
-            Some(contact) => Some(contact.id),
-            None => (self.report.count != 0).then(|| self.report.contact(0).id),
-        };
-        if let Some(id) = primary {
-            let current = self.report.find(id).unwrap_or(Contact { x: 0, y: 0, id });
-            if let Some(previous) = old.find(id) {
-                let dx = current.x as i32 - previous.x as i32;
-                let dy = current.y as i32 - previous.y as i32;
-                if dx * dx + dy * dy > 36 {
-                    self.moved = true;
-                }
-            }
-            if self.report.count > 1 {
-                self.moved = true;
-            }
-        } else if let Some(id) = self.primary {
-            let contact = old.find(id).unwrap_or(Contact { x: 0, y: 0, id });
-            if self.moved {
-                self.drags = self.drags.saturating_add(1);
-            } else if action_contains(contact.x, contact.y) {
-                self.taps = self.taps.saturating_add(1);
-            }
-            self.moved = false;
-        }
-        if primary.is_none() {
-            self.moved = false;
-        }
-        self.primary = primary;
-        self.previous = old;
-        true
-    }
-}
-
-pub fn draw_home(fb: &Framebuffer, state: &TouchState) {
-    let taps = state.taps;
-    let pressed = state.primary.is_some();
-    let touch_available = state.available;
-    let last = state.primary.and_then(|id| state.report.find(id));
-    let primary_pressed = last.is_some_and(|contact| action_contains(contact.x, contact.y));
-    fb.background();
-    fb.circle(1000, 250, 250, 0xff10_2635);
-    fb.circle(40, 1750, 220, 0xff10_2232);
-
-    fb.text(64, 64, 2, b"NOX / EL0", MUTED);
-    fb.text(824, 64, 2, b"SM6225", MUTED);
-    fb.circle(1016, 72, 8, GREEN);
-
-    fb.centered(230, 12, b"NOX", WHITE);
-    fb.centered(380, 3, b"FROM-SCRATCH ARM64", CYAN);
-    fb.centered(452, 2, b"RUST KERNEL. RUST USERSPACE.", MUTED);
-    fb.rect(80, 540, fb.width - 160, 2, BORDER);
-
-    fb.card(
-        620,
-        GREEN,
-        b"01",
-        b"SYSTEM ONLINE",
-        b"RUST KERNEL + RUST USERSPACE",
-        b"REAL EL0 EXECUTION / NO LINUX",
-    );
-    fb.card(
-        1000,
-        CYAN,
-        b"02",
-        b"FRAMEBUFFER",
-        b"DIRECT EL0 PIXEL ACCESS",
-        b"1080 X 2400 / 32 BIT SOFTWARE RENDER",
-    );
-    fb.card(
-        1380,
-        PURPLE,
-        b"03",
-        b"MICROSD ROOT",
-        b"EXT4 READ-ONLY / INIT LOADED",
-        b"USERSPACE LIVES OUTSIDE BOOT.IMG",
-    );
-
-    let action_color = if primary_pressed && state.report.count == 1 { CYAN } else { PANEL };
-    fb.rounded_rect(64, 1810, fb.width - 128, 290, 28, action_color);
-    if !touch_available {
-        fb.centered(1850, 3, b"TOUCH INPUT UNAVAILABLE", MUTED);
-        fb.centered(1928, 2, b"CONTROLLER DID NOT ANSWER THIS BOOT", MUTED);
-    } else if state.report.count > 1 {
-        fb.centered(1850, 3, b"MULTI-TOUCH ACTIVE", WHITE);
-        fb.centered(1928, 2, b"TRACKING INDEPENDENT CONTACT IDS", CYAN);
-    } else if primary_pressed {
-        fb.centered(1850, 3, b"SLIDE OR RELEASE", INK);
-        fb.centered(1928, 2, b"MOVEMENT LEAVES A VISIBLE TRACE", INK);
-    } else if pressed {
-        fb.centered(1850, 3, b"DRAG IN PROGRESS", CYAN);
-        fb.centered(1928, 2, b"RELEASE TO FINISH THE GESTURE", MUTED);
-    } else if taps == 0 && state.drags == 0 {
-        fb.centered(1850, 3, b"TAP OR DRAG TO TEST TOUCH", WHITE);
-        fb.centered(1928, 2, b"MULTI-TOUCH / FOCALTECH INPUT", MUTED);
-    } else {
-        fb.centered(1850, 3, b"TOUCH EVENT RECEIVED", TOUCH_SUCCESS);
-        fb.centered(1928, 2, b"TAP AND DRAG GESTURES COMPLETE", MUTED);
-    }
-    if touch_available {
-        fb.text(280, 1990, 2, b"TAPS:", CYAN);
-        fb.number(400, 1990, 2, taps, WHITE);
-        fb.text(570, 1990, 2, b"DRAGS:", PURPLE);
-        fb.number(720, 1990, 2, state.drags, WHITE);
-    }
-    fb.centered(2044, 2, b"BUILD 0.2.0 / SM6225", CYAN);
-
-    fb.centered(2180, 2, b"GRAPHICAL SHELL", MUTED);
-    let indicator = if taps != 0 || state.drags != 0 { TOUCH_SUCCESS } else { MUTED };
-    fb.rounded_rect(400, 2260, 280, 12, 6, indicator);
-
-    // Draw live motion last so it is not hidden by the home-screen widgets.
-    for index in 0..state.report.count {
-        let current = state.report.contact(index);
-        if let Some(previous) = state.previous.find(current.id) {
-            fb.line(previous, current, 4, PURPLE);
-        }
-        let color = if current.id % 2 == 0 { CYAN } else { TOUCH_SUCCESS };
-        fb.circle(current.x as usize, current.y as usize, 22, color);
-        fb.circle(current.x as usize, current.y as usize, 9, WHITE);
-        fb.text(current.x as usize + 28, current.y as usize + 20, 2, b"ID:", color);
-        fb.number(current.x as usize + 88, current.y as usize + 20, 2, current.id as u32, color);
-        fb.number(current.x as usize + 28, current.y as usize + 44, 1, current.x as u32, color);
-        fb.text(current.x as usize + 68, current.y as usize + 44, 1, b",", color);
-        fb.number(current.x as usize + 88, current.y as usize + 44, 1, current.y as u32, color);
-    }
-    fb.text(64, 2180, 2, b"CONTACTS:", MUTED);
-    fb.number(274, 2180, 2, state.report.count as u32, WHITE);
-    fb.present();
+pub fn update_shell(shell: &mut Shell) -> bool {
+    let mut report = TouchReport::new();
+    let status = poll_touch(&mut report);
+    shell.update(report, status >= 0)
 }
 
 // Compact 8x8 font. Lowercase deliberately uses uppercase glyphs.
@@ -477,6 +344,8 @@ fn glyph(byte: u8) -> [u8; 8] {
         b'-' => [0, 0, 0, 0x7e, 0, 0, 0, 0],
         b'.' => [0, 0, 0, 0, 0, 0x18, 0x18, 0],
         b'/' => [0x06, 0x0c, 0x18, 0x30, 0x60, 0xc0, 0x80, 0],
+        b'_' => [0, 0, 0, 0, 0, 0, 0, 0xff],
+        b',' => [0, 0, 0, 0, 0, 0x18, 0x18, 0x30],
         b'0' => [0x3c, 0x66, 0x6e, 0x76, 0x66, 0x66, 0x3c, 0],
         b'1' => [0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x7e, 0],
         b'2' => [0x3c, 0x66, 0x06, 0x0c, 0x18, 0x30, 0x7e, 0],

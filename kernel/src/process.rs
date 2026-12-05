@@ -442,14 +442,27 @@ pub unsafe extern "C" fn rust_user_syscall(frame: *mut UserTrapFrame) {
                 #[cfg(feature = "gfx_test")]
                 {
                     let poll = GFX_MULTI_TOUCH_POLLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                    let second = if poll == 0 { 1950 } else { 1700 + poll.min(30) * 12 };
-                    report[0] = if poll > 30 { 0 } else { 2 };
-                    report[1] = 540;
-                    report[2] = second as u64;
-                    report[3] = 3;
-                    report[4] = 760;
-                    report[5] = if poll == 0 { 1900 } else { (1450 + poll.min(30) * 14) as u64 };
-                    report[6] = 7;
+                    report[0] = 0;
+                    match poll {
+                        0..=30 => {
+                            // Two independently tracked fingers, then a release.
+                            let second = if poll == 0 { 1950 } else { 1700 + poll * 12 };
+                            report[0] = 2;
+                            report[1] = 540;
+                            report[2] = second as u64;
+                            report[3] = 3;
+                            report[4] = 760;
+                            report[5] = if poll == 0 { 1900 } else { (1450 + poll * 14) as u64 };
+                            report[6] = 7;
+                        }
+                        121..=130 => synthetic_contact(report, 300, 700, 1),
+                        301..=310 => synthetic_contact(report, 200, 100, 2),
+                        451..=491 => {
+                            let step = poll - 451;
+                            synthetic_contact(report, 900, 1700 - step * 15, 4);
+                        }
+                        _ => {}
+                    }
                     frame.registers[0] = report[0];
                 }
                 #[cfg(all(feature = "sm6225", not(feature = "gfx_test")))]
@@ -494,6 +507,14 @@ fn user_bytes(address: usize, length: usize) -> Result<&'static [u8], i64> {
     }
     user_range(address, length)?;
     Ok(unsafe { core::slice::from_raw_parts(address as *const u8, length) })
+}
+
+#[cfg(feature = "gfx_test")]
+fn synthetic_contact(report: &mut [u64], x: u32, y: u32, id: u32) {
+    report[0] = 1;
+    report[1] = x as u64;
+    report[2] = y as u64;
+    report[3] = id as u64;
 }
 
 #[cfg(all(feature = "sm6225", not(feature = "gfx_test")))]

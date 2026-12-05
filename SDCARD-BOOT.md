@@ -13,9 +13,12 @@ une image de démarrage pour chaque changement de programme.
 - Le propriétaire du Topaz a confirmé physiquement la chaîne microSD/ext4/ELF,
   l'écran d'accueil EL0 et le tactile simple contact. Les tests automatiques
   restent sous QEMU : ils ne prouvent pas à eux seuls le matériel physique.
-- Après ses deux messages SVC, `init` dessine un écran d'accueil 1080x2400 dans
-  le framebuffer partagé. Le test `sm6225_gfxtest` permet de capturer ces pixels
-  sous QEMU ; il ne valide ni la microSD ni la dalle physique.
+- Après ses deux messages SVC, `init` dessine un shell graphique 1080x2400 dans
+  le framebuffer partagé. Six cartes ouvrent des pages d'état, le bouton Back
+  revient à l'accueil et un glissement vertical fait défiler la liste. Le test
+  `sm6225_gfxtest` capture l'accueil, une page et l'état défilé sous QEMU ; il ne
+  valide ni la microSD ni la dalle physique. Ce nouveau shell et le multipoint
+  réel restent à confirmer sur le téléphone.
 
 ## Partitionnement utilisé
 
@@ -47,14 +50,9 @@ sudo install -m 755 build-output/nox-init.elf /mnt/nox-root/sbin/init
 sync
 ```
 
-`nox-shell` et `nox-ui` restent à écrire. La destination prévue est :
-
-```text
-/sbin/init
-/bin/sh
-/bin/ui
-/etc/inittab
-```
+Le shell graphique et son renderer font actuellement partie de `/sbin/init` :
+aucun `/bin/sh`, `/bin/ui` ou `/etc/inittab` séparé n'est encore nécessaire.
+L'installation d'un nouvel userspace consiste donc à remplacer ce seul fichier.
 
 Démonter la carte avant de la retirer :
 
@@ -155,17 +153,22 @@ unavailable` ; le démarrage SD/EL0 continue.
 Le syscall 5 conserve l'interface simple : un contact dans `x1`/`x2`, zéro sans
 contact, `-ENODEV` si le contrôleur n'a pas répondu, ou `-EIO` après une erreur
 de transfert. Le syscall 6 prend en `x0` un tampon EL0 et en `x1` sa taille,
-exactement 248 octets. Le tampon contient 31 mots `u64` : nombre de contacts,
+exactement 248 octets, à une adresse alignée sur 8 octets. Le tampon contient
+31 mots `u64` : nombre de contacts,
 puis `x`, `y` et identifiant FocalTech pour chacun des dix slots. La valeur de
 retour est le nombre de contacts actifs ou la même erreur négative.
 
-L'interface compte les appuis et les glissements, dessine le mouvement et affiche
-jusqu'à dix contacts avec leurs identifiants et coordonnées. Les dix slots sont
-lus à chaque rapport ; les slots relâchés/vides ne ressuscitent jamais d'anciennes
-coordonnées. Le simple contact fonctionne physiquement ; le multipoint réel reste
-à confirmer sur le téléphone.
+L'interface compte les appuis et les glissements, conserve une trace après le
+relâchement et affiche jusqu'à dix contacts avec leurs identifiants et
+coordonnées. Un appui immobile ouvre une carte, Back revient à l'accueil et un
+glissement vertical défile sans recouvrir l'en-tête. Le doigt principal est suivi
+par tracking ID : le multipoint, un relâchement partiel ou une erreur I²C ne doit
+pas produire de faux appui. Les dix slots sont lus à chaque rapport ; les slots
+relâchés/vides ne ressuscitent jamais d'anciennes coordonnées. Le simple contact
+fonctionne physiquement ; le multipoint réel et ce shell restent à confirmer sur
+le téléphone.
 
 Ce pilote suppose que l'ABL a chargé le firmware GENI I2C. Le mode
 `sm6225_gfxtest` n'accède pas au matériel : il injecte deux contacts fictifs,
-les déplace puis les relâche pour tester le glissement, le suivi des IDs
-et le rafraîchissement de l'interface EL0.
+teste leur glissement et leur relâchement, ouvre System, revient avec Back puis
+fait défiler l'accueil jusqu'aux cartes Radios et Sensors.

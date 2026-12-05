@@ -5,7 +5,9 @@
 
 use core::panic::PanicInfo;
 
+mod shell;
 mod ui;
+mod view;
 
 const SYS_WRITE: u64 = 0;
 const SYS_EXIT: u64 = 1;
@@ -41,12 +43,12 @@ pub extern "C" fn _start() -> ! {
     let ready = b"NOX-INIT: SVC write and yield are operational\n";
     write(ready);
 
-    if let Some(framebuffer) = ui::Framebuffer::acquire() {
-        let mut touch = ui::TouchState::new();
-        ui::draw_home(&framebuffer, &touch);
+    if let Some(mut framebuffer) = ui::Framebuffer::acquire() {
+        let mut shell = shell::Shell::new();
+        view::draw(&mut framebuffer, &shell);
         loop {
-            if touch.update() {
-                ui::draw_home(&framebuffer, &touch);
+            if ui::update_shell(&mut shell) {
+                view::draw(&mut framebuffer, &shell);
             }
             syscall2(SYS_YIELD, 0, 0);
         }

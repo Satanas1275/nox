@@ -16,10 +16,13 @@ This is an early kernel, **not a complete operating system yet**.
 - Physical heap allocation test in QEMU.
 - Embedded freestanding Rust `nox-init` runs at EL0 in QEMU, with a separate user
   stack and working `write`/`yield` SVC calls.
-- A 1080x2400 graphical home screen is rendered by EL0 userspace through the
-  SM6225 framebuffer mapping and captured as a PNG in the QEMU graphics test.
+- A 1080x2400 graphical shell is rendered by EL0 userspace through the SM6225
+  framebuffer mapping. Six status cards open detail pages, a Back control returns
+  home, and vertical drags scroll the card list with bounded clipping.
 - Synthetic drag and two-contact input in the graphics test exercises the EL0
-  multitouch syscall, tracking IDs, and visible gesture redraw.
+  multitouch syscall, tracking IDs, persistent gesture trails, card activation,
+  Back navigation, and scrolling. Complete home, detail, and scrolled frames are
+  captured as PNGs.
 - ABL accepts the generated Android boot image through `fastboot boot`.
 - An earlier hardware build displayed the eight early-boot framebuffer squares.
 - The relocated framebuffer-console image boots on the connected Topaz.
@@ -61,9 +64,7 @@ nox/
 ├── kernel/              # no_std Rust kernel
 │   └── src/arch/aarch64 # Entry, exceptions, MMU and device drivers
 ├── userspace/
-│   ├── init/            # Freestanding Rust PID 1 with SVC wrappers
-│   ├── shell/           # Planned shell
-│   └── ui/              # Planned graphical UI
+│   └── init/            # Freestanding Rust PID 1, graphical shell and renderer
 ├── xtask/               # Build-tool experiments
 ├── tools/               # Reproducible development and capture tools
 ├── build.sh             # Reproducible QEMU/Topaz build
@@ -79,9 +80,10 @@ Run all host and QEMU checks without accessing a physical phone:
 ./tools/check.sh
 ```
 
-This runs the FocalTech decoder tests, builds and boots the QEMU kernel through
-EL0, verifies its SVC messages, creates the production Topaz image, and checks
-the graphical home screen after a synthetic touch down/up cycle.
+This runs 11 FocalTech decoder tests and 11 shell gesture/navigation tests,
+builds and boots the QEMU kernel through EL0, verifies its SVC messages, creates
+the production Topaz image, and checks four graphical shell states with
+synthetic multitouch, card navigation, Back, and scrolling.
 
 ## Prerequisites
 
@@ -121,11 +123,14 @@ embedded init with the production SM6225 framebuffer mapping:
 python3 tools/capture_gfxtest.py
 ```
 
-The capture is written to `build-output/nox-home.png`. It injects two contacts
-with distinct tracking IDs through syscall 6, moves both, then releases them. It
-checks the home-screen pixels, contact display, and completed drag redraw. It
-does not emulate or validate GENI I2C, the physical touchscreen, the Topaz panel,
-or microSD boot. Syscall 5 remains available as a single-contact interface.
+Captures are written to `build-output/nox-home.png`, `nox-system.png`, and
+`nox-scrolled.png`. The scenario injects two contacts with distinct tracking IDs
+through syscall 6, moves and releases them, opens System, activates Back, then
+scrolls to Radios and Sensors. It checks framebuffer structure and completed
+redraws; it does not emulate or validate GENI I2C, the physical touchscreen, the
+Topaz panel, or microSD boot. Syscall 5 remains available as a single-contact
+interface. Physical multitouch and the new shell still require on-device
+confirmation.
 
 ### FocalTech protocol tests
 

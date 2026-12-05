@@ -10,6 +10,11 @@ rustc --edition=2024 --test kernel/src/input/focaltech.rs \
   -o build-output/nox-focaltech-tests
 build-output/nox-focaltech-tests
 
+printf '\n== Shell navigation and gesture tests ==\n'
+rustc --edition=2024 --test userspace/init/src/shell.rs \
+  -o build-output/nox-shell-tests
+build-output/nox-shell-tests
+
 printf '\n== QEMU kernel and EL0 ==\n'
 ./build.sh qemu_virt debug
 python3 -I tools/smoke_qemu.py
