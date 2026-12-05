@@ -10,15 +10,10 @@ rustc --edition=2024 --test kernel/src/elf.rs \
   -o build-output/nox-elf-tests
 build-output/nox-elf-tests
 
-printf '\n== ext4 extent decoder tests ==\n'
-rustc --edition=2024 --test kernel/src/fs/extent.rs \
-  -o build-output/nox-extent-tests
-build-output/nox-extent-tests
-
-printf '\n== ext4 superblock geometry tests ==\n'
-rustc --edition=2024 --test kernel/src/fs/superblock.rs \
-  -o build-output/nox-superblock-tests
-build-output/nox-superblock-tests
+printf '\n== ext4 parser and in-memory driver tests ==\n'
+rustc --edition=2024 --test kernel/src/fs/host_tests.rs \
+  -o build-output/nox-ext4-tests
+build-output/nox-ext4-tests
 
 printf '\n== FocalTech protocol tests ==\n'
 rustc --edition=2024 --test kernel/src/input/focaltech.rs \

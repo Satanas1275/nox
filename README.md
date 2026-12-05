@@ -92,8 +92,8 @@ Run all host and QEMU checks without accessing a physical phone:
 ./tools/check.sh
 ```
 
-This runs 10 ELF parser tests, 6 ext4 extent decoder tests, 5 ext4 superblock
-geometry tests, 11 FocalTech decoder tests, and 11 shell gesture/navigation tests,
+This runs 10 ELF parser tests, 12 ext4 parser/driver tests, 11 FocalTech
+decoder tests, and 11 shell gesture/navigation tests,
 builds and boots the QEMU kernel through EL0, verifies its SVC messages,
 invalid-pointer rejection and RX/RW ELF layout, creates the production Topaz
 image, and checks four
@@ -160,27 +160,23 @@ rustc --edition=2024 --test kernel/src/elf.rs -o build-output/nox-elf-tests
 build-output/nox-elf-tests
 ```
 
-### ext4 extent decoder tests
+### ext4 parser and in-memory driver tests
 
-The extent-node decoder is independent of SDHCI and has host tests for 48-bit
-block addresses, sparse and unwritten extents, index selection, truncation,
-invalid headers, overflow, overlap, excessive depth, and null children:
-
-```bash
-rustc --edition=2024 --test kernel/src/fs/extent.rs -o build-output/nox-extent-tests
-build-output/nox-extent-tests
-```
-
-The superblock parser separately tests 32/64-bit geometry, group-count
-consistency, inode sizing, first-data-block rules, and invalid or empty
-filesystems. The mounted driver rejects inode numbers above `inodes_count` and
-block reads above `blocks_count`:
+The host harness runs the extent and superblock tests plus the real directory,
+inode, block-mapping and file-read path against a synthetic sector device. It
+verifies a sparse `/sbin/init`, zero-filled holes, path/type errors, and inode
+bounds without accessing the physical card:
 
 ```bash
-rustc --edition=2024 --test kernel/src/fs/superblock.rs \
-  -o build-output/nox-superblock-tests
-build-output/nox-superblock-tests
+rustc --edition=2024 --test kernel/src/fs/host_tests.rs \
+  -o build-output/nox-ext4-tests
+build-output/nox-ext4-tests
 ```
+
+Coverage includes 48-bit block addresses, unwritten extents, index selection,
+32/64-bit geometry, group consistency, malformed trees, and invalid filesystems.
+The mounted driver rejects inode numbers above `inodes_count` and block reads
+above `blocks_count`.
 
 ### FocalTech protocol tests
 

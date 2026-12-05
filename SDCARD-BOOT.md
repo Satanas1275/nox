@@ -124,6 +124,10 @@ signal `POWER_CONTROL` du contrôleur.
 - répertoires et fichiers jusqu'à 16 Mio dans ce loader initial ;
 - lecture seule, sans replay du journal ni vérification des checksums.
 
+Un test hôte injecte un lecteur de secteurs en RAM dans le driver réel et valide
+le chemin `/sbin/init` à travers deux répertoires, leurs inodes et un fichier
+sparse, ainsi que les erreurs de type, de chemin et d'inode hors limites.
+
 ## Diagnostic visuel
 
 Les carrés en haut de l'écran restent visibles au-dessus de la console :

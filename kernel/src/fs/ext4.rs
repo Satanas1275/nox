@@ -4,12 +4,18 @@
 //! descriptors, extent trees and legacy direct/indirect block maps. Journal
 //! replay, checksums and writes are intentionally outside this early loader.
 
+extern crate alloc;
+
 use alloc::vec;
 use alloc::vec::Vec;
+#[cfg(not(test))]
 use spin::Mutex;
 
+#[cfg(not(test))]
 use crate::arch::aarch64::drivers::sdhci;
-use super::superblock::{Superblock, SuperblockError};
+use super::superblock::Superblock;
+#[cfg(not(test))]
+use super::superblock::SuperblockError;
 
 const SECTOR_SIZE: u64 = 512;
 const INODE_EXTENTS: u32 = 0x0008_0000;
@@ -45,13 +51,17 @@ impl Inode {
     }
 }
 
+type SectorReader = fn(u64, &mut [u8; 512]) -> Result<(), Ext4Error>;
+
 pub struct Ext4Fs {
     superblock: Superblock,
     partition_lba: u64,
     block_size: u32,
+    sector_reader: SectorReader,
 }
 
 impl Ext4Fs {
+    #[cfg(not(test))]
     pub fn mount() -> Result<Self, Ext4Error> {
         let partition_lba = find_linux_partition()?;
         let mut sector = [0u8; 512];
@@ -67,6 +77,7 @@ impl Ext4Fs {
             superblock,
             partition_lba,
             block_size,
+            sector_reader: read_sector,
         })
     }
 
@@ -277,13 +288,14 @@ impl Ext4Fs {
             let lba = first_sector
                 .checked_add(index as u64)
                 .ok_or(Ext4Error::Corrupt)?;
-            read_sector(lba, &mut sector)?;
+            (self.sector_reader)(lba, &mut sector)?;
             chunk.copy_from_slice(&sector);
         }
         Ok(())
     }
 }
 
+#[cfg(not(test))]
 fn find_linux_partition() -> Result<u64, Ext4Error> {
     let mut mbr = [0u8; 512];
     read_sector(0, &mut mbr)?;
@@ -302,6 +314,7 @@ fn find_linux_partition() -> Result<u64, Ext4Error> {
     Err(Ext4Error::NoPartition)
 }
 
+#[cfg(not(test))]
 fn read_sector(lba: u64, buffer: &mut [u8; 512]) -> Result<(), Ext4Error> {
     let lba = u32::try_from(lba).map_err(|_| Ext4Error::IoError)?;
     sdhci::read_block(lba, buffer).map_err(Ext4Error::Io)
@@ -320,18 +333,150 @@ pub enum Ext4Error {
     Unsupported,
     Corrupt,
     IoError,
+    #[cfg(not(test))]
     Io(sdhci::SdError),
 }
 
+#[cfg(not(test))]
 static EXT4_FS: Mutex<Option<Ext4Fs>> = Mutex::new(None);
 
+#[cfg(not(test))]
 pub fn mount_root() -> Result<(), Ext4Error> {
     let filesystem = Ext4Fs::mount()?;
     *EXT4_FS.lock() = Some(filesystem);
     Ok(())
 }
 
+#[cfg(not(test))]
 pub fn read_file(path: &str) -> Result<Vec<u8>, Ext4Error> {
     let guard = EXT4_FS.lock();
     guard.as_ref().ok_or(Ext4Error::NotMounted)?.read_file(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Mutex, OnceLock};
+
+    const BLOCK_SIZE: usize = 4096;
+    const BLOCK_COUNT: usize = 64;
+    static DISK: OnceLock<Mutex<Vec<u8>>> = OnceLock::new();
+
+    fn disk() -> &'static Mutex<Vec<u8>> {
+        DISK.get_or_init(|| Mutex::new(std::vec![0u8; BLOCK_SIZE * BLOCK_COUNT]))
+    }
+
+    fn mock_read_sector(lba: u64, buffer: &mut [u8; 512]) -> Result<(), Ext4Error> {
+        let disk = disk().lock().unwrap();
+        let offset = usize::try_from(lba)
+            .ok()
+            .and_then(|value| value.checked_mul(512))
+            .ok_or(Ext4Error::IoError)?;
+        let end = offset.checked_add(512).ok_or(Ext4Error::IoError)?;
+        let source = disk.get(offset..end).ok_or(Ext4Error::IoError)?;
+        buffer.copy_from_slice(source);
+        Ok(())
+    }
+
+    fn put16(data: &mut [u8], offset: usize, value: u16) {
+        data[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put32(data: &mut [u8], offset: usize, value: u32) {
+        data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn write_inode(data: &mut [u8], number: u32, mode: u16, size: u64, extents: &[(u32, u16, u64)]) {
+        let offset = 2 * BLOCK_SIZE + (number as usize - 1) * 256;
+        put16(data, offset, mode);
+        put32(data, offset + 4, size as u32);
+        put32(data, offset + 32, INODE_EXTENTS);
+        put32(data, offset + 108, (size >> 32) as u32);
+        let node = offset + 40;
+        put16(data, node, 0xf30a);
+        put16(data, node + 2, extents.len() as u16);
+        put16(data, node + 4, 4);
+        put16(data, node + 6, 0);
+        for (index, &(first, length, physical)) in extents.iter().enumerate() {
+            let entry = node + 12 + index * 12;
+            put32(data, entry, first);
+            put16(data, entry + 4, length);
+            put16(data, entry + 6, (physical >> 32) as u16);
+            put32(data, entry + 8, physical as u32);
+        }
+    }
+
+    fn write_directory(data: &mut [u8], block: usize, entries: &[(u32, &[u8])]) {
+        let base = block * BLOCK_SIZE;
+        let mut offset = 0usize;
+        for (index, &(inode, name)) in entries.iter().enumerate() {
+            let record = if index + 1 == entries.len() {
+                BLOCK_SIZE - offset
+            } else {
+                (8 + name.len() + 3) & !3
+            };
+            put32(data, base + offset, inode);
+            put16(data, base + offset + 4, record as u16);
+            data[base + offset + 6] = name.len() as u8;
+            data[base + offset + 7] = if name == b"." || name == b".." { 2 } else { 1 };
+            data[base + offset + 8..base + offset + 8 + name.len()].copy_from_slice(name);
+            offset += record;
+        }
+        assert_eq!(offset, BLOCK_SIZE);
+    }
+
+    #[test]
+    fn reads_a_sparse_file_through_directories_inodes_and_extents() {
+        {
+            let mut data = disk().lock().unwrap();
+            data.fill(0);
+            // Group zero's descriptor lives in block one; its inode table is
+            // block two. This mirrors the 4 KiB layout used on the microSD.
+            put32(&mut data, BLOCK_SIZE + 8, 2);
+            put32(&mut data, BLOCK_SIZE + 40, 0);
+            write_inode(&mut data, 2, 0x41ed, BLOCK_SIZE as u64, &[(0, 1, 5)]);
+            write_inode(&mut data, 3, 0x41ed, BLOCK_SIZE as u64, &[(0, 1, 6)]);
+            write_inode(
+                &mut data,
+                4,
+                0x81a4,
+                (4 * BLOCK_SIZE - 100) as u64,
+                &[(0, 1, 10), (2, 2, 12)],
+            );
+            write_directory(
+                &mut data,
+                5,
+                &[(2, b"."), (2, b".."), (3, b"sbin"), (17, b"bad")],
+            );
+            write_directory(&mut data, 6, &[(3, b"."), (2, b".."), (4, b"init")]);
+            data[10 * BLOCK_SIZE..10 * BLOCK_SIZE + 6].copy_from_slice(b"HEADER");
+            data[12 * BLOCK_SIZE..12 * BLOCK_SIZE + 4].copy_from_slice(b"CODE");
+            data[13 * BLOCK_SIZE..13 * BLOCK_SIZE + 4].copy_from_slice(b"TAIL");
+        }
+
+        let filesystem = Ext4Fs {
+            superblock: Superblock {
+                blocks_count: BLOCK_COUNT as u64,
+                inodes_count: 16,
+                blocks_per_group: BLOCK_COUNT as u32,
+                inodes_per_group: 16,
+                inode_size: 256,
+                descriptor_size: 64,
+                block_size: BLOCK_SIZE as u32,
+            },
+            partition_lba: 0,
+            block_size: BLOCK_SIZE as u32,
+            sector_reader: mock_read_sector,
+        };
+        let file = filesystem.read_file("/sbin/init").unwrap();
+        assert_eq!(file.len(), 4 * BLOCK_SIZE - 100);
+        assert_eq!(&file[..6], b"HEADER");
+        assert!(file[6..2 * BLOCK_SIZE].iter().all(|byte| *byte == 0));
+        assert_eq!(&file[2 * BLOCK_SIZE..2 * BLOCK_SIZE + 4], b"CODE");
+        assert_eq!(&file[3 * BLOCK_SIZE..3 * BLOCK_SIZE + 4], b"TAIL");
+        assert_eq!(filesystem.read_file("/sbin/missing"), Err(Ext4Error::NotFound));
+        assert_eq!(filesystem.read_file("/sbin"), Err(Ext4Error::NotFile));
+        assert_eq!(filesystem.read_file("/sbin/init/extra"), Err(Ext4Error::NotDirectory));
+        assert_eq!(filesystem.read_file("/bad"), Err(Ext4Error::InvalidInode));
+    }
 }
