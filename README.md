@@ -178,6 +178,25 @@ Coverage includes 48-bit block addresses, unwritten extents, index selection,
 The mounted driver rejects inode numbers above `inodes_count` and block reads
 above `blocks_count`.
 
+An additional ignored test can read `/sbin/init` from an **unmounted** real ext4
+partition. It opens the block device with `File::open` (read-only) and compares
+every byte with a release build. Pass the ext4 partition itself, not the whole
+card or a FAT partition:
+
+```bash
+./build.sh sm6225 release
+rustc --edition=2024 --test kernel/src/fs/host_tests.rs \
+  -o build-output/nox-ext4-card-tests
+sudo env \
+  NOX_TEST_EXT4_DEVICE=/dev/mmcblk0p2 \
+  NOX_EXPECT_INIT="$PWD/build-output/nox-init.elf" \
+  "$PWD/build-output/nox-ext4-card-tests" \
+  reads_and_verifies_init_from_a_real_ext4_partition --ignored --nocapture
+```
+
+The normal test commands never open a block device; this test runs only when
+explicitly requested with `--ignored`.
+
 ### FocalTech protocol tests
 
 The report decoder is architecture-independent and can be tested on the host:

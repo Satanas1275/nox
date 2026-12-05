@@ -479,4 +479,50 @@ mod tests {
         assert_eq!(filesystem.read_file("/sbin/init/extra"), Err(Ext4Error::NotDirectory));
         assert_eq!(filesystem.read_file("/bad"), Err(Ext4Error::InvalidInode));
     }
+
+    #[cfg(target_os = "linux")]
+    static CARD: OnceLock<std::fs::File> = OnceLock::new();
+
+    #[cfg(target_os = "linux")]
+    fn card_read_sector(lba: u64, buffer: &mut [u8; 512]) -> Result<(), Ext4Error> {
+        use std::os::unix::fs::FileExt;
+
+        let card = CARD.get_or_init(|| {
+            let path = std::env::var("NOX_TEST_EXT4_DEVICE")
+                .expect("NOX_TEST_EXT4_DEVICE must name a read-only ext4 block device");
+            std::fs::File::open(path).expect("open the test block device read-only")
+        });
+        let offset = lba.checked_mul(512).ok_or(Ext4Error::IoError)?;
+        card.read_exact_at(buffer, offset).map_err(|_| Ext4Error::IoError)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires an explicit read-only block device and expected init path"]
+    fn reads_and_verifies_init_from_a_real_ext4_partition() {
+        let mut sector = [0u8; 512];
+        card_read_sector(2, &mut sector).unwrap();
+        let superblock = Superblock::parse(&sector).unwrap();
+        let filesystem = Ext4Fs {
+            superblock,
+            partition_lba: 0,
+            block_size: superblock.block_size,
+            sector_reader: card_read_sector,
+        };
+        let actual = filesystem.read_file("/sbin/init").unwrap();
+        let expected_path = std::env::var("NOX_EXPECT_INIT")
+            .expect("NOX_EXPECT_INIT must name the expected init binary");
+        let expected = std::fs::read(expected_path).unwrap();
+        let first_mismatch = actual
+            .iter()
+            .zip(&expected)
+            .position(|(actual, expected)| actual != expected);
+        assert!(
+            actual == expected,
+            "init mismatch: device={} bytes, expected={} bytes, first differing offset={first_mismatch:?}",
+            actual.len(),
+            expected.len(),
+        );
+        println!("Verified {} bytes from the real /sbin/init", actual.len());
+    }
 }

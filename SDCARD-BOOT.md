@@ -128,6 +128,13 @@ Un test hôte injecte un lecteur de secteurs en RAM dans le driver réel et vali
 le chemin `/sbin/init` à travers deux répertoires, leurs inodes et un fichier
 sparse, ainsi que les erreurs de type, de chemin et d'inode hors limites.
 
+Un second test, ignoré par défaut, ouvre une partition ext4 démontée avec
+`File::open` en lecture seule et compare chaque octet du vrai `/sbin/init` au
+binaire release. Il faut fournir explicitement `NOX_TEST_EXT4_DEVICE` (la
+partition ext4, pas le disque entier) et `NOX_EXPECT_INIT`, puis le lancer avec
+`--ignored`. La commande complète figure dans `README.md`. La suite normale
+n'accède jamais à la carte physique.
+
 ## Diagnostic visuel
 
 Les carrés en haut de l'écran restent visibles au-dessus de la console :
