@@ -92,8 +92,8 @@ Run all host and QEMU checks without accessing a physical phone:
 ./tools/check.sh
 ```
 
-This runs 10 ELF parser tests, 11 FocalTech decoder tests, and 11 shell
-gesture/navigation tests,
+This runs 10 ELF parser tests, 6 ext4 extent decoder tests, 11 FocalTech
+decoder tests, and 11 shell gesture/navigation tests,
 builds and boots the QEMU kernel through EL0, verifies its SVC messages,
 invalid-pointer rejection and RX/RW ELF layout, creates the production Topaz
 image, and checks four
@@ -158,6 +158,17 @@ segments, and `filesz` larger than `memsz`:
 ```bash
 rustc --edition=2024 --test kernel/src/elf.rs -o build-output/nox-elf-tests
 build-output/nox-elf-tests
+```
+
+### ext4 extent decoder tests
+
+The extent-node decoder is independent of SDHCI and has host tests for 48-bit
+block addresses, sparse and unwritten extents, index selection, truncation,
+invalid headers, overflow, overlap, excessive depth, and null children:
+
+```bash
+rustc --edition=2024 --test kernel/src/fs/extent.rs -o build-output/nox-extent-tests
+build-output/nox-extent-tests
 ```
 
 ### FocalTech protocol tests

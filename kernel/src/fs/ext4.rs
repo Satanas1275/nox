@@ -12,7 +12,6 @@ use crate::arch::aarch64::drivers::sdhci;
 
 const SECTOR_SIZE: u64 = 512;
 const EXT4_MAGIC: u16 = 0xef53;
-const EXTENTS_MAGIC: u16 = 0xf30a;
 const INODE_EXTENTS: u32 = 0x0008_0000;
 const INCOMPAT_64BIT: u32 = 0x0000_0080;
 const ROOT_INODE: u32 = 2;
@@ -230,47 +229,17 @@ impl Ext4Fs {
     }
 
     fn map_extent(&self, node: &[u8], logical: u32, depth: u8) -> Result<u64, Ext4Error> {
-        if depth > 5 || le16(node, 0)? != EXTENTS_MAGIC {
+        if depth > 5 {
             return Err(Ext4Error::Corrupt);
         }
-        let entries = le16(node, 2)? as usize;
-        let maximum = le16(node, 4)? as usize;
-        let node_depth = le16(node, 6)?;
-        if entries == 0 || entries > maximum || 12 + entries * 12 > node.len() {
-            return Err(Ext4Error::Corrupt);
-        }
-
-        if node_depth == 0 {
-            for index in 0..entries {
-                let offset = 12 + index * 12;
-                let first = le32(node, offset)?;
-                let length = le16(node, offset + 4)? & 0x7fff;
-                if length == 0 {
-                    continue;
-                }
-                if logical >= first && logical < first.saturating_add(length as u32) {
-                    let start = (le16(node, offset + 6)? as u64) << 32
-                        | le32(node, offset + 8)? as u64;
-                    return Ok(start + (logical - first) as u64);
-                }
+        match super::extent::lookup(node, logical).map_err(|_| Ext4Error::Corrupt)? {
+            super::extent::Lookup::Block(block) => Ok(block),
+            super::extent::Lookup::Hole => Ok(0),
+            super::extent::Lookup::Index(child) => {
+                let child_node = self.read_block_vec(child)?;
+                self.map_extent(&child_node, logical, depth + 1)
             }
-            return Ok(0); // Sparse hole.
         }
-
-        // The selected index is the last one whose first logical block is not
-        // greater than the requested block.
-        let mut selected = 0;
-        for index in 0..entries {
-            let offset = 12 + index * 12;
-            if le32(node, offset)? > logical {
-                break;
-            }
-            selected = index;
-        }
-        let offset = 12 + selected * 12;
-        let child = (le16(node, offset + 8)? as u64) << 32 | le32(node, offset + 4)? as u64;
-        let child_node = self.read_block_vec(child)?;
-        self.map_extent(&child_node, logical, depth + 1)
     }
 
     fn map_legacy(&self, inode: &Inode, mut logical: u32) -> Result<u64, Ext4Error> {

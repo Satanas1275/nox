@@ -117,7 +117,8 @@ signal `POWER_CONTROL` du contrôleur.
 
 - blocs de 1, 2 ou 4 Kio ;
 - descripteurs de groupe de 32 ou 64 octets ;
-- extents, y compris les index vers des feuilles ;
+- extents, y compris les index vers des feuilles, les trous et les extents
+  `unwritten` lus comme des zéros, avec un décodeur borné testé sur hôte ;
 - blocs directs, simple/double/triple indirection pour les anciens fichiers ;
 - répertoires et fichiers jusqu'à 16 Mio dans ce loader initial ;
 - lecture seule, sans replay du journal ni vérification des checksums.

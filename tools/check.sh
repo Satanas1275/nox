@@ -10,6 +10,11 @@ rustc --edition=2024 --test kernel/src/elf.rs \
   -o build-output/nox-elf-tests
 build-output/nox-elf-tests
 
+printf '\n== ext4 extent decoder tests ==\n'
+rustc --edition=2024 --test kernel/src/fs/extent.rs \
+  -o build-output/nox-extent-tests
+build-output/nox-extent-tests
+
 printf '\n== FocalTech protocol tests ==\n'
 rustc --edition=2024 --test kernel/src/input/focaltech.rs \
   -o build-output/nox-focaltech-tests

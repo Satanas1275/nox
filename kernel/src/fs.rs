@@ -1,6 +1,7 @@
 //! Filesystem - VFS layer and basic filesystems
 
 pub mod ext4;
+pub mod extent;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
