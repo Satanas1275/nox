@@ -39,7 +39,8 @@ This is an early kernel, **not a complete operating system yet**.
 - Polling SDHCI single-sector PIO reads for `mmc@4784000`.
 - Read-only ext4 loader: MBR partition discovery, 32/64-bit group descriptors,
   extents, direct and indirect blocks.
-- ELF64/AArch64 parser and physical segment loading.
+- ELF64/AArch64 parser and physical segment loading, with checked header/table
+  arithmetic, bounded file ranges, `filesz <= memsz`, and zeroed BSS tails.
 - Bounded FocalTech FT5452 polling over GENI I2C SE2, including GCC clock votes,
   TLMM reset/AVDD setup, chip-ID probing, ten-slot report parsing, and tracking
   IDs. Physical single-contact polling works; physical multitouch is not yet
@@ -83,7 +84,8 @@ Run all host and QEMU checks without accessing a physical phone:
 ./tools/check.sh
 ```
 
-This runs 11 FocalTech decoder tests and 11 shell gesture/navigation tests,
+This runs 8 ELF parser tests, 11 FocalTech decoder tests, and 11 shell
+gesture/navigation tests,
 builds and boots the QEMU kernel through EL0, verifies its SVC messages and
 invalid-pointer rejection, creates the production Topaz image, and checks four
 graphical shell states with synthetic multitouch, card navigation, Back, and
@@ -136,6 +138,17 @@ redraws; it does not emulate or validate GENI I2C, the physical touchscreen, the
 Topaz panel, or microSD boot. Syscall 5 remains available as a single-contact
 interface. Physical multitouch and the new shell still require on-device
 confirmation.
+
+### ELF64 parser tests
+
+The architecture-independent parser has host tests for valid load segments,
+truncated headers, invalid entry sizes, file and virtual-address overflows,
+out-of-file segments, and `filesz` larger than `memsz`:
+
+```bash
+rustc --edition=2024 --test kernel/src/elf.rs -o build-output/nox-elf-tests
+build-output/nox-elf-tests
+```
 
 ### FocalTech protocol tests
 

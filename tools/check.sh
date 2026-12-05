@@ -5,6 +5,11 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
 mkdir -p build-output
 
+printf '\n== ELF64 parser tests ==\n'
+rustc --edition=2024 --test kernel/src/elf.rs \
+  -o build-output/nox-elf-tests
+build-output/nox-elf-tests
+
 printf '\n== FocalTech protocol tests ==\n'
 rustc --edition=2024 --test kernel/src/input/focaltech.rs \
   -o build-output/nox-focaltech-tests
