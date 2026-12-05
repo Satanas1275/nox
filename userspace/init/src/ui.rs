@@ -120,10 +120,9 @@ impl Framebuffer {
             return;
         }
         unsafe {
-            core::ptr::write_volatile(
-                self.back_buffer.add(y as usize * self.stride + x as usize),
-                color,
-            )
+            // The back buffer is ordinary RAM, not MMIO. Plain stores let the
+            // optimizer coalesce fills; present() performs the sole display copy.
+            core::ptr::write(self.back_buffer.add(y as usize * self.stride + x as usize), color)
         };
     }
 
@@ -145,7 +144,7 @@ impl Framebuffer {
         for row in y_start..y_end {
             for column in x..x_end {
                 unsafe {
-                    core::ptr::write_volatile(self.back_buffer.add(row * self.stride + column), color)
+                    core::ptr::write(self.back_buffer.add(row * self.stride + column), color)
                 };
             }
         }
