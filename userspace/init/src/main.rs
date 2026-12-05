@@ -34,14 +34,39 @@ fn write(message: &[u8]) -> i64 {
 }
 
 fn check_user_pointer_rejection(read_only: &[u8]) -> bool {
-    const UNMAPPED_USER_ADDRESS: u64 = 0x0080_0000;
+    const USER_STACK_BOTTOM: u64 = 0x00ff_8000;
     const EFAULT: i64 = -14;
     const EINVAL: i64 = -22;
+    unsafe extern "C" {
+        static __bss_end: u8;
+    }
 
-    syscall2(SYS_WRITE, UNMAPPED_USER_ADDRESS, 16) == EFAULT
-        && syscall2(SYS_TOUCH_READ, UNMAPPED_USER_ADDRESS, 248) == EFAULT
-        && syscall2(SYS_TOUCH_READ, read_only.as_ptr() as u64, 248) == EFAULT
-        && syscall2(SYS_TOUCH_READ, read_only.as_ptr() as u64 + 1, 248) == EINVAL
+    // A fixed hole is not stable: the large render buffer lives in BSS. Start
+    // at the first page after the loaded image, while retaining the stack gap.
+    let bss_end = core::ptr::addr_of!(__bss_end) as u64;
+    let unmapped = (bss_end + 4095) & !4095;
+    if unmapped >= USER_STACK_BOTTOM {
+        write(b"NOX-INIT: no unmapped probe page available\n");
+        return false;
+    }
+
+    if syscall2(SYS_WRITE, unmapped, 16) != EFAULT {
+        write(b"NOX-INIT: unmapped write probe failed\n");
+        return false;
+    }
+    if syscall2(SYS_TOUCH_READ, unmapped, 248) != EFAULT {
+        write(b"NOX-INIT: unmapped touch probe failed\n");
+        return false;
+    }
+    if syscall2(SYS_TOUCH_READ, read_only.as_ptr() as u64, 248) != EFAULT {
+        write(b"NOX-INIT: read-only touch probe failed\n");
+        return false;
+    }
+    if syscall2(SYS_TOUCH_READ, read_only.as_ptr() as u64 + 1, 248) != EINVAL {
+        write(b"NOX-INIT: alignment probe failed\n");
+        return false;
+    }
+    true
 }
 
 #[unsafe(no_mangle)]

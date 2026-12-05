@@ -36,6 +36,8 @@ Thumbs.db
 /tmp/
 *.tmp
 *.bak
+__pycache__/
+*.pyc
 
 # Boot images (keep only final releases)
 # Exception: keep release images if needed

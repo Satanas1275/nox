@@ -22,6 +22,7 @@ build-output/nox-shell-tests
 
 printf '\n== QEMU kernel and EL0 ==\n'
 ./build.sh qemu_virt debug
+python3 -I tools/check_init_layout.py build-output/nox-init.elf
 python3 -I tools/smoke_qemu.py
 
 printf '\n== Topaz production image ==\n'

@@ -49,7 +49,13 @@ This is an early kernel, **not a complete operating system yet**.
   a 32 KiB user stack, EL0 entry, and `write`/`exit`/`yield` SVC handling.
   Syscalls that access EL0 memory walk every referenced page, reject unmapped or
   insufficiently privileged ranges with `EFAULT`, and validate touch-buffer
-  alignment and size before constructing a kernel slice.
+  alignment and size before constructing a kernel slice. Init's runtime probes
+  derive an actually unmapped page from the ELF BSS boundary and reject writable
+  access to read-only text mappings.
+- The shell composes frames in a 1080x2400 NOBITS back buffer in EL0 BSS, then
+  copies the complete frame to the mapped display during `present`. Separate RX
+  and RW ELF load segments preserve page permissions without inflating the SD
+  file. The copy is **not vsync-synchronized** and is not tear-free page flipping.
 - Kernel and init use Rust's `aarch64-unknown-none-softfloat` target. The build
   rejects NEON vector instructions until exception frames preserve FP/SIMD state;
   this also prevents release-only vectorized stores during early heap setup.
@@ -86,8 +92,9 @@ Run all host and QEMU checks without accessing a physical phone:
 
 This runs 8 ELF parser tests, 11 FocalTech decoder tests, and 11 shell
 gesture/navigation tests,
-builds and boots the QEMU kernel through EL0, verifies its SVC messages and
-invalid-pointer rejection, creates the production Topaz image, and checks four
+builds and boots the QEMU kernel through EL0, verifies its SVC messages,
+invalid-pointer rejection and RX/RW ELF layout, creates the production Topaz
+image, and checks four
 graphical shell states with synthetic multitouch, card navigation, Back, and
 scrolling.
 

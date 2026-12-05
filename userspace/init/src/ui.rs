@@ -2,6 +2,10 @@
 
 const USER_FRAMEBUFFER_BASE: usize = 0x0200_0000;
 const USER_FRAMEBUFFER_SIZE: usize = 0x00f0_0000;
+const RENDER_BUFFER_PIXELS: usize = 1080 * 2400;
+// A NOBITS BSS allocation keeps this buffer out of boot.img and the SD file.
+// The ELF loader zeroes it and process::start maps it below the EL0 stack.
+static mut RENDER_BUFFER: [u32; RENDER_BUFFER_PIXELS] = [0; RENDER_BUFFER_PIXELS];
 const SYS_FB_INFO: u64 = 3;
 const SYS_FB_PRESENT: u64 = 4;
 const SYS_TOUCH_READ: u64 = 6;
@@ -19,7 +23,9 @@ pub(crate) const INK: u32 = 0xff0b_1018;
 pub(crate) const TOUCH_SUCCESS: u32 = 0xffff_c857;
 
 pub struct Framebuffer {
-    base: *mut u32,
+    back_buffer: *mut u32,
+    display: *mut u32,
+    pixel_count: usize,
     width: usize,
     height: usize,
     stride: usize,
@@ -52,16 +58,22 @@ impl Framebuffer {
         let width = width as usize;
         let height = height as usize;
         let stride = stride_bytes as usize / 4;
+        let Some(pixel_count) = stride.checked_mul(height) else {
+            return None;
+        };
         if width > 4096
             || height > 4096
             || stride < width
             || size < stride_bytes.saturating_mul(height as u64)
             || size > USER_FRAMEBUFFER_SIZE as u64
+            || pixel_count > RENDER_BUFFER_PIXELS
         {
             return None;
         }
         Some(Self {
-            base: USER_FRAMEBUFFER_BASE as *mut u32,
+            back_buffer: core::ptr::addr_of_mut!(RENDER_BUFFER).cast::<u32>(),
+            display: USER_FRAMEBUFFER_BASE as *mut u32,
+            pixel_count,
             width,
             height,
             stride,
@@ -81,6 +93,12 @@ impl Framebuffer {
     }
 
     pub fn present(&self) {
+        // Compose off-screen so the panel never observes the comparatively slow
+        // background/card/font drawing sequence. The copy is not vsync-locked;
+        // a hardware DPU driver would be needed for tear-free page flipping.
+        unsafe {
+            core::ptr::copy_nonoverlapping(self.back_buffer, self.display, self.pixel_count);
+        }
         let mut result: i64;
         unsafe {
             core::arch::asm!(
@@ -103,7 +121,7 @@ impl Framebuffer {
         }
         unsafe {
             core::ptr::write_volatile(
-                self.base.add(y as usize * self.stride + x as usize),
+                self.back_buffer.add(y as usize * self.stride + x as usize),
                 color,
             )
         };
@@ -127,7 +145,7 @@ impl Framebuffer {
         for row in y_start..y_end {
             for column in x..x_end {
                 unsafe {
-                    core::ptr::write_volatile(self.base.add(row * self.stride + column), color)
+                    core::ptr::write_volatile(self.back_buffer.add(row * self.stride + column), color)
                 };
             }
         }

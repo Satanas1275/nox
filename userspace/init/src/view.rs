@@ -113,7 +113,7 @@ fn detail(page: Page) -> Detail {
                 DetailRow {
                     title: b"RENDERER",
                     line1: b"CPU SOFTWARE RENDERING",
-                    line2: b"DIRECT EL0 PIXEL ACCESS",
+                    line2: b"OFFSCREEN FRAME COMPOSITION",
                 },
                 DetailRow {
                     title: b"ACCELERATION",
