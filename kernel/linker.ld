@@ -10,6 +10,12 @@
 OUTPUT_ARCH(aarch64)
 ENTRY(_start)
 
+PHDRS
+{
+    text PT_LOAD FLAGS(5);
+    data PT_LOAD FLAGS(6);
+}
+
 PROVIDE(KERNEL_BASE = 0x80000000);
 
 SECTIONS
@@ -26,7 +32,8 @@ SECTIONS
         *(.rodata .rodata.*)
         *(.got .got.plt)
         *(.eh_frame)
-    }
+    } :text
+    __text_end = .;
 
     .data : ALIGN(4K)
     {
@@ -37,7 +44,7 @@ SECTIONS
         *(COMMON)
         . = ALIGN(16);
         __bss_end = .;
-    }
+    } :data
 
     /* Kernel heap (NOBITS : n'augmente pas le fichier) */
     .heap (NOLOAD) : ALIGN(4K)
@@ -45,7 +52,7 @@ SECTIONS
         __heap_start = .;
         . = . + 64M;
         __heap_end = .;
-    }
+    } :data
 
     /* Piles par CPU */
     .stacks (NOLOAD) : ALIGN(16K)
@@ -53,7 +60,7 @@ SECTIONS
         __stacks_start = .;
         . = . + 16K * 8;
         __stacks_end = .;
-    }
+    } :data
 
     /* Tables de pages */
     .page_tables (NOLOAD) : ALIGN(4K)
@@ -61,7 +68,7 @@ SECTIONS
         __page_tables_start = .;
         . = . + 4M;
         __page_tables_end = .;
-    }
+    } :data
 
     /* Device tree blob (copié par le kernel si besoin) */
     .dtb (NOLOAD) : ALIGN(4K)
@@ -69,7 +76,7 @@ SECTIONS
         __dtb_start = .;
         *(.dtb)
         __dtb_end = .;
-    }
+    } :data
 
     __image_end = .;
 

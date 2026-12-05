@@ -68,6 +68,7 @@ aarch64-linux-gnu-as "${ASM_ARGS[@]}" \
 aarch64-linux-gnu-ld --build-id=none -T kernel/linker.ld \
     --defsym=KERNEL_BASE="$KERNEL_BASE" \
     -o "$KERNEL_ELF" "$ENTRY_OBJ" "$STATICLIB"
+python3 -I tools/check_kernel_layout.py "$KERNEL_ELF"
 
 # There is no FP/SIMD state in the current exception frames. Fail the build if
 # a toolchain change ever reintroduces auto-vectorized kernel instructions.

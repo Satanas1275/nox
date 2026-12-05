@@ -48,6 +48,11 @@ This is an early kernel, **not a complete operating system yet**.
   confirmed. The driver depends on ABL-loaded GENI firmware.
 - Initial MMU setup with EL1-only kernel identity mappings, 4 KiB user mappings,
   a 32 KiB user stack, EL0 entry, and `write`/`exit`/`yield` SVC handling.
+  Image-bearing kernel blocks are split into 4 KiB pages: text/rodata is EL1 RX,
+  data/heap/stacks/page tables are EL1 RW and privileged-execute-never. Other
+  RAM and device blocks are also non-executable. The kernel checks representative
+  text and heap descriptors before enabling the MMU with `SCTLR_EL1.WXN`; the
+  linker emits separate RX/RW load segments and the build rejects W+X segments.
   Syscalls that access EL0 memory walk every referenced page, reject unmapped or
   insufficiently privileged ranges with `EFAULT`, and validate touch-buffer
   alignment and size before constructing a kernel slice. Init's runtime probes
@@ -95,7 +100,7 @@ Run all host and QEMU checks without accessing a physical phone:
 This runs 10 ELF parser tests, 14 ext4 parser/driver tests, 11 FocalTech
 decoder tests, and 11 shell gesture/navigation tests,
 builds and boots the QEMU kernel through EL0, verifies its SVC messages,
-invalid-pointer rejection and RX/RW ELF layout, creates the production Topaz
+invalid-pointer rejection and kernel/init RX/RW ELF layouts, creates the production Topaz
 image, and checks four
 graphical shell states with synthetic multitouch, card navigation, Back, and
 scrolling.

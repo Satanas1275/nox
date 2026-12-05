@@ -31,6 +31,8 @@ const ATTR_NORMAL_WB: u64 = 1 << 2;
 const AP_USER_RW: u64 = 1 << 6;
 const AP_USER_RO: u64 = 3 << 6;
 const AP_EL1_ONLY: u64 = 0;
+const AP_EL1_RO: u64 = 2 << 6;
+const AP_MASK: u64 = 3 << 6;
 const SH_INNER: u64 = 3 << 8;
 const AF: u64 = 1 << 10;
 const PXN: u64 = 1 << 53;
@@ -59,6 +61,10 @@ static GFX_MULTI_TOUCH_POLLS: core::sync::atomic::AtomicU32 =
     core::sync::atomic::AtomicU32::new(0);
 
 unsafe extern "C" {
+    static __image_start: u8;
+    static __image_end: u8;
+    static __text_end: u8;
+    static __heap_start: u8;
     static __page_tables_start: u8;
     static __page_tables_end: u8;
     fn enter_el0(entry: u64, stack: u64) -> !;
@@ -90,6 +96,7 @@ impl AddressSpace {
         };
         space.root = space.allocate_table()?;
         space.map_kernel_identity()?;
+        space.validate_kernel_wx()?;
         Ok(space)
     }
 
@@ -107,6 +114,10 @@ impl AddressSpace {
         let l1 = self.allocate_table()?;
         unsafe { write_entry(self.root, 0, l1 as u64 | DESC_VALID | DESC_TABLE_OR_PAGE) };
 
+        let image_start = ptr::addr_of!(__image_start) as u64;
+        let image_end = ptr::addr_of!(__image_end) as u64;
+        let text_end = ptr::addr_of!(__text_end) as u64;
+
         // The first four GiB are enough for early MMIO, QEMU/Topaz kernels and
         // their physical heap. Only the two kernel RAM regions are cacheable.
         for region in 0..4usize {
@@ -121,13 +132,87 @@ impl AddressSpace {
             for block in 0..512usize {
                 let physical = ((region << 30) | (block << 21)) as u64;
                 let normal_ram = region == 1 || region == 2;
-                let flags = if normal_ram {
-                    DESC_VALID | ATTR_NORMAL_WB | AP_EL1_ONLY | SH_INNER | AF | UXN
+                let contains_image = physical < image_end && physical + (1 << 21) > image_start;
+                if normal_ram && contains_image {
+                    // Split only image-bearing 2 MiB blocks. Text/rodata is RX;
+                    // mutable image data, heap, stacks and page tables are RW+PXN.
+                    let l3 = self.allocate_table()?;
+                    unsafe {
+                        write_entry(
+                            l2,
+                            block,
+                            l3 as u64 | DESC_VALID | DESC_TABLE_OR_PAGE,
+                        )
+                    };
+                    for page in 0..512usize {
+                        let address = physical + (page as u64 * PAGE_SIZE);
+                        let executable_text = address >= image_start && address < text_end;
+                        let access = if executable_text { AP_EL1_RO } else { AP_EL1_ONLY };
+                        let mut flags = DESC_VALID
+                            | DESC_TABLE_OR_PAGE
+                            | ATTR_NORMAL_WB
+                            | access
+                            | SH_INNER
+                            | AF
+                            | UXN;
+                        if !executable_text {
+                            flags |= PXN;
+                        }
+                        unsafe { write_entry(l3, page, address | flags) };
+                    }
                 } else {
-                    DESC_VALID | ATTR_DEVICE_NGNRE | AP_EL1_ONLY | AF | PXN | UXN
-                };
-                unsafe { write_entry(l2, block, physical | flags) };
+                    let flags = if normal_ram {
+                        DESC_VALID
+                            | ATTR_NORMAL_WB
+                            | AP_EL1_ONLY
+                            | SH_INNER
+                            | AF
+                            | PXN
+                            | UXN
+                    } else {
+                        DESC_VALID | ATTR_DEVICE_NGNRE | AP_EL1_ONLY | AF | PXN | UXN
+                    };
+                    unsafe { write_entry(l2, block, physical | flags) };
+                }
             }
+        }
+        Ok(())
+    }
+
+    fn kernel_mapping_flags(&self, address: u64) -> Result<u64, ProcessError> {
+        let l0_descriptor = unsafe { read_entry(self.root, ((address >> 39) & 0x1ff) as usize) };
+        if l0_descriptor & DESC_VALID == 0 {
+            return Err(ProcessError::InvalidAddress);
+        }
+        let l1 = (l0_descriptor & ADDRESS_MASK) as *mut u8;
+        let l1_descriptor = unsafe { read_entry(l1, ((address >> 30) & 0x1ff) as usize) };
+        if l1_descriptor & DESC_VALID == 0 {
+            return Err(ProcessError::InvalidAddress);
+        }
+        let l2 = (l1_descriptor & ADDRESS_MASK) as *mut u8;
+        let l2_descriptor = unsafe { read_entry(l2, ((address >> 21) & 0x1ff) as usize) };
+        if l2_descriptor & DESC_VALID == 0 {
+            return Err(ProcessError::InvalidAddress);
+        }
+        if l2_descriptor & DESC_TABLE_OR_PAGE == 0 {
+            return Ok(l2_descriptor);
+        }
+        let l3 = (l2_descriptor & ADDRESS_MASK) as *mut u8;
+        let page = unsafe { read_entry(l3, ((address >> 12) & 0x1ff) as usize) };
+        if page & (DESC_VALID | DESC_TABLE_OR_PAGE) != (DESC_VALID | DESC_TABLE_OR_PAGE) {
+            return Err(ProcessError::InvalidAddress);
+        }
+        Ok(page)
+    }
+
+    fn validate_kernel_wx(&self) -> Result<(), ProcessError> {
+        let text = self.kernel_mapping_flags(ptr::addr_of!(__image_start) as u64)?;
+        let data = self.kernel_mapping_flags(ptr::addr_of!(__heap_start) as u64)?;
+        if text & AP_MASK != AP_EL1_RO || text & (PXN | UXN) != UXN {
+            return Err(ProcessError::InvalidAddress);
+        }
+        if data & AP_MASK != AP_EL1_ONLY || data & (PXN | UXN) != (PXN | UXN) {
+            return Err(ProcessError::InvalidAddress);
         }
         Ok(())
     }
@@ -222,7 +307,7 @@ impl AddressSpace {
             );
             let mut sctlr: u64;
             core::arch::asm!("mrs {value}, sctlr_el1", value = out(reg) sctlr, options(nostack));
-            sctlr |= (1 << 0) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 12);
+            sctlr |= (1 << 0) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 12) | (1 << 19);
             core::arch::asm!(
                 "msr sctlr_el1, {value}",
                 "isb",
