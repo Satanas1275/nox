@@ -13,7 +13,9 @@ pub struct Contact {
 
 /// Decode all active contacts after draining a complete ten-slot report.
 /// Empty `TD_STATUS` values (zero or the FT5452's 0xff idle frame) release all
-/// contacts. Lift and unused slots must not resurrect stale coordinates.
+/// contacts. Otherwise inspect every slot: after one finger is lifted, another
+/// active contact can remain beyond the reported touch count. Lift and unused
+/// slots must not resurrect stale coordinates.
 pub fn contacts(frame: &[u8; FRAME_LEN], output: &mut [Contact; MAX_CONTACTS]) -> usize {
     let reported = frame[2] & 0x0f;
     if reported == 0 || reported as usize > MAX_CONTACTS {
@@ -21,7 +23,7 @@ pub fn contacts(frame: &[u8; FRAME_LEN], output: &mut [Contact; MAX_CONTACTS]) -
     }
 
     let mut count = 0;
-    for slot in 0..reported as usize {
+    for slot in 0..MAX_CONTACTS {
         let point = &frame[3 + slot * 6..9 + slot * 6];
         let event = point[0] >> 6;
         if event == 1 || event == 3 {
@@ -59,6 +61,14 @@ mod tests {
 
     const EMPTY: Contact = Contact { id: 0, x: 0, y: 0 };
 
+    fn unused_frame() -> [u8; FRAME_LEN] {
+        let mut frame = [0u8; FRAME_LEN];
+        for slot in 0..MAX_CONTACTS {
+            frame[3 + slot * 6] = 3 << 6;
+        }
+        frame
+    }
+
     fn set_point(
         frame: &mut [u8; FRAME_LEN],
         slot: usize,
@@ -82,7 +92,7 @@ mod tests {
 
     #[test]
     fn scales_and_clamps_maximum_coordinates() {
-        let mut frame = [0u8; FRAME_LEN];
+        let mut frame = unused_frame();
         frame[2] = 1;
         set_point(&mut frame, 0, 0, 3, 1349, 2999);
         frame[7] = 0xf0;
@@ -91,7 +101,7 @@ mod tests {
 
     #[test]
     fn decodes_fractional_coordinate_bits() {
-        let mut frame = [0u8; FRAME_LEN];
+        let mut frame = unused_frame();
         frame[2] = 1;
         set_point(&mut frame, 0, 2, 0, 100, 200);
         frame[7] = 0xd0; // X fraction 3, Y fraction 1.
@@ -106,7 +116,7 @@ mod tests {
 
     #[test]
     fn ignores_lifted_and_unused_slots() {
-        let mut frame = [0u8; FRAME_LEN];
+        let mut frame = unused_frame();
         frame[2] = 2;
         set_point(&mut frame, 0, 1, 4, 500, 500);
         set_point(&mut frame, 1, 0, 7, 500, 1000);
@@ -117,14 +127,15 @@ mod tests {
 
     #[test]
     fn accepts_a_real_contact_at_the_origin() {
-        let mut frame = [0u8; FRAME_LEN];
+        let mut frame = unused_frame();
         frame[2] = 1;
+        set_point(&mut frame, 0, 0, 0, 0, 0);
         assert_eq!(first_contact(&frame), Some(Contact { id: 0, x: 0, y: 0 }));
     }
 
     #[test]
     fn rejects_out_of_range_coordinates() {
-        let mut frame = [0u8; FRAME_LEN];
+        let mut frame = unused_frame();
         frame[2] = 1;
         set_point(&mut frame, 0, 0, 0, 1350, 100);
         assert_eq!(first_contact(&frame), None);
@@ -132,7 +143,7 @@ mod tests {
 
     #[test]
     fn decodes_simultaneous_contacts_with_tracking_ids() {
-        let mut frame = [0u8; FRAME_LEN];
+        let mut frame = unused_frame();
         frame[2] = 3;
         set_point(&mut frame, 0, 2, 9, 125, 250);
         set_point(&mut frame, 1, 0, 4, 500, 750);
@@ -146,7 +157,7 @@ mod tests {
 
     #[test]
     fn slot_reordering_does_not_change_contact_identity() {
-        let mut frame = [0u8; FRAME_LEN];
+        let mut frame = unused_frame();
         frame[2] = 2;
         set_point(&mut frame, 0, 2, 2, 600, 500);
         set_point(&mut frame, 1, 2, 1, 100, 100);
@@ -159,7 +170,7 @@ mod tests {
 
     #[test]
     fn release_compacts_remaining_contacts() {
-        let mut frame = [0u8; FRAME_LEN];
+        let mut frame = unused_frame();
         frame[2] = 3;
         set_point(&mut frame, 0, 1, 1, 100, 100);
         set_point(&mut frame, 1, 2, 5, 500, 500);
@@ -170,8 +181,21 @@ mod tests {
     }
 
     #[test]
+    fn finds_a_remaining_contact_beyond_the_reported_count() {
+        let mut frame = unused_frame();
+        // With two fingers down, lifting slot zero reduces TD_STATUS to one.
+        // Slot one still describes the remaining finger and must not be lost.
+        frame[2] = 1;
+        set_point(&mut frame, 0, 1, 3, 100, 100);
+        set_point(&mut frame, 1, 2, 7, 500, 1000);
+        let (decoded, count) = decode(&frame);
+        assert_eq!(count, 1);
+        assert_eq!(decoded[0], Contact { id: 7, x: 400, y: 800 });
+    }
+
+    #[test]
     fn rejects_an_impossible_reported_contact_count() {
-        let mut frame = [0u8; FRAME_LEN];
+        let mut frame = unused_frame();
         frame[2] = 11;
         set_point(&mut frame, 0, 0, 1, 100, 100);
         assert_eq!(decode(&frame).1, 0);

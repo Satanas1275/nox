@@ -138,8 +138,9 @@ build-output/nox-focaltech-tests
 ```
 
 The tests cover idle/release frames, stale and unused slots, simultaneous
-contacts and tracking IDs, reordered slots, release compaction, invalid contact
-counts, the coordinate origin, fractional coordinate bits, and panel clamping.
+contacts and tracking IDs, reordered slots, release compaction, contacts beyond
+`TD_STATUS` after a partial release, invalid contact counts, the coordinate
+origin, fractional coordinate bits, and panel clamping.
 
 ### Xiaomi Topaz
 
