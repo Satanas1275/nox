@@ -35,6 +35,7 @@ fn write(message: &[u8]) -> i64 {
 
 fn check_user_pointer_rejection(read_only: &[u8]) -> bool {
     const USER_STACK_BOTTOM: u64 = 0x00ff_8000;
+    const USER_LIMIT: u64 = 0x0100_0000;
     const EFAULT: i64 = -14;
     const EINVAL: i64 = -22;
     unsafe extern "C" {
@@ -56,6 +57,14 @@ fn check_user_pointer_rejection(read_only: &[u8]) -> bool {
     }
     if syscall2(SYS_TOUCH_READ, unmapped, 248) != EFAULT {
         write(b"NOX-INIT: unmapped touch probe failed\n");
+        return false;
+    }
+    if syscall2(SYS_TOUCH_READ, USER_LIMIT - 8, 248) != EFAULT {
+        write(b"NOX-INIT: user limit crossing probe failed\n");
+        return false;
+    }
+    if syscall2(SYS_TOUCH_READ, u64::MAX - 7, 248) != EFAULT {
+        write(b"NOX-INIT: address overflow probe failed\n");
         return false;
     }
     if syscall2(SYS_TOUCH_READ, read_only.as_ptr() as u64, 248) != EFAULT {

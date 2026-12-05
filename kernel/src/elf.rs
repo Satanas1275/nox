@@ -140,6 +140,13 @@ impl ElfBinary {
         if header.e_machine != ElfMachine::AArch64 as u16 {
             return Err(ElfError::WrongArch);
         }
+        if header.e_type != ElfType::Exec as u16
+            || header.e_ident[6] != 1
+            || header.e_version != 1
+            || header.e_ehsize as usize != core::mem::size_of::<Elf64Header>()
+        {
+            return Err(ElfError::InvalidHeader);
+        }
 
         // Parse program headers
         let mut segments = Vec::new();
@@ -166,7 +173,9 @@ impl ElfBinary {
             // a corrupt SD file must never wrap an offset or copy past an
             // allocation sized by p_memsz.
             if phdr.p_type == PhdrType::Load as u32 {
-                if phdr.p_filesz > phdr.p_memsz
+                // User code never needs a writable and executable mapping.
+                if phdr.p_flags & 0x3 == 0x3
+                    || phdr.p_filesz > phdr.p_memsz
                     || phdr.p_vaddr.checked_add(phdr.p_memsz).is_none()
                 {
                     return Err(ElfError::InvalidSegment);
@@ -275,6 +284,7 @@ pub enum ElfError {
     NotElf64,
     NotLittleEndian,
     WrongArch,
+    InvalidHeader,
     InvalidPhdr,
     InvalidSegment,
     OutOfMemory,
@@ -356,6 +366,31 @@ mod tests {
         assert_eq!(elf.segments[0].memsz, 8);
         assert_eq!(elf.segments[0].flags, 5);
         assert_eq!(elf.segments[0].data, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn rejects_non_executable_or_inconsistent_elf_headers() {
+        for (offset, value) in [(16, ElfType::Rel as u16), (52, 63)] {
+            let mut data = image();
+            put16(&mut data, offset, value);
+            assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidHeader);
+        }
+        for (offset, value) in [(6, 0), (6, 2)] {
+            let mut data = image();
+            data[offset] = value;
+            assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidHeader);
+        }
+        let mut data = image();
+        put32(&mut data, 20, 0);
+        assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidHeader);
+    }
+
+    #[test]
+    fn rejects_writable_and_executable_load_segments() {
+        let mut data = image();
+        load_segment(&mut data, 120, 4, 8);
+        put32(&mut data, 68, 7);
+        assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidSegment);
     }
 
     #[test]

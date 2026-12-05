@@ -40,7 +40,8 @@ This is an early kernel, **not a complete operating system yet**.
 - Read-only ext4 loader: MBR partition discovery, 32/64-bit group descriptors,
   extents, direct and indirect blocks.
 - ELF64/AArch64 parser and physical segment loading, with checked header/table
-  arithmetic, bounded file ranges, `filesz <= memsz`, and zeroed BSS tails.
+  arithmetic, executable-header/version validation, W^X segment enforcement,
+  bounded file ranges, `filesz <= memsz`, and zeroed BSS tails.
 - Bounded FocalTech FT5452 polling over GENI I2C SE2, including GCC clock votes,
   TLMM reset/AVDD setup, chip-ID probing, ten-slot report parsing, and tracking
   IDs. Physical single-contact polling works; physical multitouch is not yet
@@ -51,7 +52,8 @@ This is an early kernel, **not a complete operating system yet**.
   insufficiently privileged ranges with `EFAULT`, and validate touch-buffer
   alignment and size before constructing a kernel slice. Init's runtime probes
   derive an actually unmapped page from the ELF BSS boundary and reject writable
-  access to read-only text mappings.
+  access to read-only text mappings, address overflows, and ranges crossing the
+  end of the user window.
 - The shell composes frames in a 1080x2400 NOBITS back buffer in EL0 BSS, then
   copies the complete frame to the mapped display during `present`. Separate RX
   and RW ELF load segments preserve page permissions without inflating the SD
@@ -90,7 +92,7 @@ Run all host and QEMU checks without accessing a physical phone:
 ./tools/check.sh
 ```
 
-This runs 8 ELF parser tests, 11 FocalTech decoder tests, and 11 shell
+This runs 10 ELF parser tests, 11 FocalTech decoder tests, and 11 shell
 gesture/navigation tests,
 builds and boots the QEMU kernel through EL0, verifies its SVC messages,
 invalid-pointer rejection and RX/RW ELF layout, creates the production Topaz
@@ -149,8 +151,9 @@ confirmation.
 ### ELF64 parser tests
 
 The architecture-independent parser has host tests for valid load segments,
-truncated headers, invalid entry sizes, file and virtual-address overflows,
-out-of-file segments, and `filesz` larger than `memsz`:
+truncated or inconsistent headers, invalid types, versions and entry sizes,
+writable+executable segments, file and virtual-address overflows, out-of-file
+segments, and `filesz` larger than `memsz`:
 
 ```bash
 rustc --edition=2024 --test kernel/src/elf.rs -o build-output/nox-elf-tests
