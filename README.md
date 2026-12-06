@@ -66,10 +66,13 @@ This is an early kernel, **not a complete operating system yet**.
   derive an actually unmapped page from the ELF BSS boundary and reject writable
   access to read-only text mappings, address overflows, and ranges crossing the
   end of the user window.
-- The shell composes frames in a 1080x2400 NOBITS back buffer in EL0 BSS, then
-  copies the complete frame to the mapped display during `present`. Separate RX
-  and RW ELF load segments preserve page permissions without inflating the SD
-  file. The copy is **not vsync-synchronized** and is not tear-free page flipping.
+- By default, the shell composes frames in a 1080x2400 NOBITS back buffer in EL0
+  BSS, then copies the complete frame to the mapped display during `present`.
+  Separate RX and RW ELF load segments preserve page permissions without
+  inflating the SD file. The copy is **not vsync-synchronized** and is not
+  tear-free page flipping. An opt-in physical Topaz experiment can instead map
+  a guarded heap back buffer and alternate the VIG0 source between it and ABL;
+  see `NOX_DPU_FLIP=1` below. That path has not yet been tested on the phone.
 - Kernel and init use Rust's `aarch64-unknown-none-softfloat` target. The build
   rejects NEON vector instructions until exception frames preserve FP/SIMD state;
   this also prevents release-only vectorized stores during early heap setup.
@@ -118,11 +121,30 @@ This is an early kernel, **not a complete operating system yet**.
   validates a temporary source switch and restoration, not accelerated rendering
   or tear-free page flipping; register readback alone was not treated as visual
   proof.
+- `NOX_DPU_FLIP=1 ./build.sh sm6225 release` enables experimental double
+  buffering for the physical shell. Initialization repeats the exact DPU/SMMU
+  identity and geometry guards and reserves 16 MiB without writing the DPU. EL0
+  receives a second 15 MiB framebuffer alias at `0x03000000` (ABL remains at
+  `0x02000000`) through `SYS_FB_INFO`; it draws the complete off-screen buffer,
+  cleans it for display DMA, and requests a source-only VIG0 flush. The kernel
+  accepts only those two fixed aliases, never an arbitrary EL0 physical address,
+  waits for the flush to finish and the interface frame counter to advance, then
+  lets userspace exchange its front/back pointers. This removes the 10,368,000-
+  byte full-frame copy; all pixels are still rendered by the CPU. If guards fail,
+  the old BSS/copy path is used. A failed commit disables further flips after a
+  bounded restoration attempt. This build requires the new `/sbin/init` from the
+  same build on microSD; an older init ignores the second alias and uses the copy
+  fallback. The normal shell flip path is **implemented but not physically
+  validated**, and neither tearing behavior nor W^X has been separately verified
+  on this physical variant. It is not DPU composition, 2D acceleration, Adreno
+  support, or a proven tear-free page-flip implementation. It cannot be combined
+  with the halting `NOX_HEAP_FB_PROBE=1` diagnostic.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
-CPU-rendered into ABL's simple framebuffer: there is no active DPU hardware
-compositor, 2D accelerator, or Adreno 3D driver. Wi-Fi, Bluetooth,
+CPU-rendered into the ABL framebuffer or, in the unvalidated opt-in flip build,
+a guarded heap back buffer while retaining ABL's display pipeline: there is no
+active DPU hardware compositor, 2D accelerator, or Adreno 3D driver. Wi-Fi, Bluetooth,
 modem/mobile data, GPS, motion, and ambient-light sensing are not implemented. Multiple processes,
 preemptive scheduling, and a full application environment are not implemented.
 
@@ -151,7 +173,8 @@ Run all host and QEMU checks without accessing a physical phone:
 
 This runs 14 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
 selection/flush-planning tests, six SMMU layout/stream tests, five reversible
-heap-framebuffer guard tests, 11 FocalTech decoder tests, and 11 shell
+heap-framebuffer guard tests, three DPU flip-alias tests, 11 FocalTech decoder
+tests, and 11 shell
 gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF
 layouts, creates the production Topaz image, and checks four graphical shell

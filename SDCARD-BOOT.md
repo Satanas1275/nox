@@ -54,6 +54,26 @@ Le shell graphique et son renderer font actuellement partie de `/sbin/init` :
 aucun `/bin/sh`, `/bin/ui` ou `/etc/inittab` séparé n'est encore nécessaire.
 L'installation d'un nouvel userspace consiste donc à remplacer ce seul fichier.
 
+Pour l'essai de double buffering DPU, construire le kernel et ce nouvel init
+ensemble, puis remplacer `/sbin/init` avant de remettre la carte dans le
+téléphone :
+
+```bash
+NOX_DPU_FLIP=1 ./build.sh sm6225 release
+# Vérifier que /dev/mmcblk0p2 est bien la partition NOX_ROOT, puis :
+sudo mount /dev/mmcblk0p2 /mnt/nox-root
+sudo install -m 755 build-output/nox-init.elf /mnt/nox-root/sbin/init
+sync
+sudo umount /mnt/nox-root
+```
+
+Un ancien init reste compatible avec ce kernel, mais ignore le second alias et
+continue la copie plein écran : il ne permet donc pas de valider le flip. Le
+nouvel init conserve aussi l'ancien chemin pour les builds normaux et le repli
+si les gardes DPU/SMMU refusent l'initialisation. Le double buffering normal du
+shell n'a pas encore été testé physiquement ; le test se fera uniquement avec
+`fastboot boot`, sans flash.
+
 Démonter la carte avant de la retirer :
 
 ```bash

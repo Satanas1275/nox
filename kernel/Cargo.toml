@@ -35,6 +35,8 @@ dpu_commit_probe = ["dpu_shadow_probe"]
 smmu_probe = ["dpu_probe"]
 # Guarded five-second VIG0 heap framebuffer test with automatic ABL restoration.
 heap_fb_probe = ["smmu_probe", "dpu_shadow_probe"]
+# Experimental EL0 double buffering through VIG0 source-only page flips.
+dpu_flip = ["smmu_probe", "dpu_shadow_probe"]
 
 [profile.dev]
 panic = "abort"

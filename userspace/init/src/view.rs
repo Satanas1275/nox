@@ -76,7 +76,7 @@ struct Detail {
     rows: [DetailRow; 3],
 }
 
-fn detail(page: Page) -> Detail {
+fn detail(page: Page, dpu_flips: bool) -> Detail {
     match page {
         Page::System => Detail {
             title: b"SYSTEM",
@@ -102,7 +102,7 @@ fn detail(page: Page) -> Detail {
         },
         Page::Display => Detail {
             title: b"DISPLAY",
-            subtitle: b"DIRECT SOFTWARE FRAMEBUFFER",
+            subtitle: if dpu_flips { b"CPU RENDER + DPU PAGE FLIPS" } else { b"DIRECT SOFTWARE FRAMEBUFFER" },
             accent: CYAN,
             rows: [
                 DetailRow {
@@ -113,11 +113,11 @@ fn detail(page: Page) -> Detail {
                 DetailRow {
                     title: b"RENDERER",
                     line1: b"CPU SOFTWARE RENDERING",
-                    line2: b"OFFSCREEN FRAME COMPOSITION",
+                    line2: if dpu_flips { b"DOUBLE BUFFER / NO FRAME COPY" } else { b"OFFSCREEN FRAME COMPOSITION" },
                 },
                 DetailRow {
                     title: b"ACCELERATION",
-                    line1: b"NO DPU / NO 2D / NO 3D",
+                    line1: if dpu_flips { b"DPU FLIPS / NO 2D OR 3D" } else { b"CPU COPY / NO 2D OR 3D" },
                     line2: b"ADRENO DRIVER NOT IMPLEMENTED",
                 },
             ],
@@ -264,7 +264,7 @@ fn draw_home(fb: &mut Framebuffer, shell: &Shell) {
 }
 
 fn draw_detail(fb: &mut Framebuffer, shell: &Shell) {
-    let detail = detail(shell.page);
+    let detail = detail(shell.page, fb.uses_dpu_flips());
     fb.rounded_rect(64, 64, 300, 96, 24, PANEL);
     fb.text(104, 96, 3, b"BACK", detail.accent);
     fb.rect_at(64, 210, 240, 8, detail.accent);

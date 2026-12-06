@@ -19,6 +19,8 @@ const MAX_DEBUG_WRITE: usize = 4096;
 const USER_FRAMEBUFFER_BASE: u64 = 0x0200_0000;
 const USER_FRAMEBUFFER_SIZE: u64 = 0x00f0_0000;
 const USER_FRAMEBUFFER_END: u64 = USER_FRAMEBUFFER_BASE + USER_FRAMEBUFFER_SIZE;
+const USER_FLIP_FRAMEBUFFER_BASE: u64 = 0x0300_0000;
+const USER_FLIP_FRAMEBUFFER_END: u64 = USER_FLIP_FRAMEBUFFER_BASE + USER_FRAMEBUFFER_SIZE;
 #[cfg(feature = "sm6225")]
 const TOPAZ_FRAMEBUFFER_BASE: u64 = 0x5c00_0000;
 
@@ -227,9 +229,11 @@ impl AddressSpace {
         let ordinary_user_page = virtual_address >= USER_BASE && virtual_address < USER_LIMIT;
         let framebuffer_page =
             virtual_address >= USER_FRAMEBUFFER_BASE && virtual_address < USER_FRAMEBUFFER_END;
+        let flip_framebuffer_page = virtual_address >= USER_FLIP_FRAMEBUFFER_BASE
+            && virtual_address < USER_FLIP_FRAMEBUFFER_END;
         if virtual_address % PAGE_SIZE != 0
             || physical_address % PAGE_SIZE != 0
-            || (!ordinary_user_page && !framebuffer_page)
+            || (!ordinary_user_page && !framebuffer_page && !flip_framebuffer_page)
         {
             return Err(ProcessError::InvalidAddress);
         }
@@ -386,6 +390,17 @@ pub fn start(loaded: &LoadedElf) -> Result<(), ProcessError> {
             false,
         )?;
     }
+    #[cfg(feature = "dpu_flip")]
+    if let Some(physical) = crate::arch::aarch64::drivers::flip::user_buffer() {
+        for offset in (0..USER_FRAMEBUFFER_SIZE).step_by(PAGE_SIZE as usize) {
+            space.map_user_page(
+                USER_FLIP_FRAMEBUFFER_BASE + offset,
+                physical as u64 + offset,
+                true,
+                false,
+            )?;
+        }
+    }
 
     space.enable();
     unsafe { enter_el0(loaded.entry_point, USER_STACK_TOP) }
@@ -453,28 +468,41 @@ pub unsafe extern "C" fn rust_user_syscall(frame: *mut UserTrapFrame) {
                 frame.registers[1] = 2400;
                 frame.registers[2] = 1080 * 4;
                 frame.registers[3] = 1080 * 2400 * 4;
+                frame.registers[4] = 0;
+                frame.registers[5] = 0;
+                #[cfg(feature = "dpu_flip")]
+                if crate::arch::aarch64::drivers::flip::user_buffer().is_some() {
+                    frame.registers[4] = USER_FLIP_FRAMEBUFFER_BASE;
+                    frame.registers[5] = 1;
+                }
             }
             #[cfg(not(feature = "sm6225"))]
             {
                 frame.registers[0] = (-38i64) as u64;
+                frame.registers[4] = 0;
+                frame.registers[5] = 0;
             }
         }
         SYS_FB_PRESENT => {
             #[cfg(feature = "sm6225")]
             {
-                // Userspace draws through Normal-WB mappings at a fixed alias.
-                // Clean that range to the point of coherency for the display.
-                for address in (USER_FRAMEBUFFER_BASE..USER_FRAMEBUFFER_END).step_by(64) {
-                    unsafe {
-                        core::arch::asm!(
-                            "dc civac, {address}",
-                            address = in(reg) address,
-                            options(nostack),
-                        )
+                #[cfg(feature = "dpu_flip")]
+                if frame.registers[0] != 0 {
+                    frame.registers[0] = match crate::arch::aarch64::drivers::flip::present(
+                        frame.registers[0],
+                    ) {
+                        Ok(()) => 0,
+                        Err(error) => error as u64,
                     };
+                } else {
+                    clean_abl_framebuffer();
+                    frame.registers[0] = 0;
                 }
-                unsafe { core::arch::asm!("dsb sy", options(nostack)) };
-                frame.registers[0] = 0;
+                #[cfg(not(feature = "dpu_flip"))]
+                {
+                    clean_abl_framebuffer();
+                    frame.registers[0] = 0;
+                }
             }
             #[cfg(not(feature = "sm6225"))]
             {
@@ -649,6 +677,22 @@ fn synthetic_contact(report: &mut [u64], x: u32, y: u32, id: u32) {
     report[1] = x as u64;
     report[2] = y as u64;
     report[3] = id as u64;
+}
+
+#[cfg(feature = "sm6225")]
+fn clean_abl_framebuffer() {
+    // Userspace draws through Normal-WB mappings at a fixed alias. Clean that
+    // range for display DMA. CIVAC also discards stale clean cache lines.
+    for address in (USER_FRAMEBUFFER_BASE..USER_FRAMEBUFFER_END).step_by(64) {
+        unsafe {
+            core::arch::asm!(
+                "dc civac, {address}",
+                address = in(reg) address,
+                options(nostack),
+            )
+        };
+    }
+    unsafe { core::arch::asm!("dsb sy", options(nostack)) };
 }
 
 #[cfg(all(feature = "sm6225", not(feature = "gfx_test")))]

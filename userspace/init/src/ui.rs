@@ -2,6 +2,7 @@
 
 const USER_FRAMEBUFFER_BASE: usize = 0x0200_0000;
 const USER_FRAMEBUFFER_SIZE: usize = 0x00f0_0000;
+const USER_FLIP_FRAMEBUFFER_BASE: usize = 0x0300_0000;
 const RENDER_BUFFER_PIXELS: usize = 1080 * 2400;
 // A NOBITS BSS allocation keeps this buffer out of boot.img and the SD file.
 // The ELF loader zeroes it and process::start maps it below the EL0 stack.
@@ -29,6 +30,7 @@ pub struct Framebuffer {
     width: usize,
     height: usize,
     stride: usize,
+    flipping: bool,
     clip_top: usize,
     clip_bottom: usize,
 }
@@ -41,6 +43,8 @@ impl Framebuffer {
         let height: u64;
         let stride_bytes: u64;
         let size: u64;
+        let flip_base: u64;
+        let flip_enabled: u64;
         unsafe {
             core::arch::asm!(
                 "svc #0",
@@ -49,6 +53,8 @@ impl Framebuffer {
                 lateout("x1") height,
                 lateout("x2") stride_bytes,
                 lateout("x3") size,
+                lateout("x4") flip_base,
+                lateout("x5") flip_enabled,
                 options(nostack),
             );
         }
@@ -70,16 +76,29 @@ impl Framebuffer {
         {
             return None;
         }
+        let flipping = flip_enabled == 1 && flip_base == USER_FLIP_FRAMEBUFFER_BASE as u64;
+        if flip_enabled != 0 && !flipping {
+            return None;
+        }
         Some(Self {
-            back_buffer: core::ptr::addr_of_mut!(RENDER_BUFFER).cast::<u32>(),
+            back_buffer: if flipping {
+                USER_FLIP_FRAMEBUFFER_BASE as *mut u32
+            } else {
+                core::ptr::addr_of_mut!(RENDER_BUFFER).cast::<u32>()
+            },
             display: USER_FRAMEBUFFER_BASE as *mut u32,
             pixel_count,
             width,
             height,
             stride,
+            flipping,
             clip_top: 0,
             clip_bottom: height,
         })
+    }
+
+    pub fn uses_dpu_flips(&self) -> bool {
+        self.flipping
     }
 
     pub fn set_clip(&mut self, top: usize, bottom: usize) {
@@ -92,10 +111,27 @@ impl Framebuffer {
         self.clip_bottom = self.height;
     }
 
-    pub fn present(&self) {
-        // Compose off-screen so the panel never observes the comparatively slow
-        // background/card/font drawing sequence. The copy is not vsync-locked;
-        // a hardware DPU driver would be needed for tear-free page flipping.
+    pub fn present(&mut self) {
+        if self.flipping {
+            // The completed off-screen alias becomes the DPU source. Swap only
+            // after the kernel has flushed it and observed a new interface frame.
+            let mut result: i64;
+            unsafe {
+                core::arch::asm!(
+                    "svc #0",
+                    in("x8") SYS_FB_PRESENT,
+                    inlateout("x0") self.back_buffer as i64 => result,
+                    options(nostack),
+                );
+            }
+            if result == 0 {
+                core::mem::swap(&mut self.back_buffer, &mut self.display);
+            }
+            return;
+        }
+
+        // Fallback: compose in BSS and copy the complete frame into ABL's buffer.
+        // This path is retained for QEMU and when physical flip guards fail.
         unsafe {
             core::ptr::copy_nonoverlapping(self.back_buffer, self.display, self.pixel_count);
         }

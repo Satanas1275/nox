@@ -92,7 +92,23 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
 
         #[cfg(not(feature = "gfx_test"))]
         {
-        #[cfg(feature = "dpu_probe")]
+        #[cfg(feature = "dpu_flip")]
+        {
+            fb_println!("[ .. ] Preparing guarded EL0 DPU double buffering");
+            match arch::aarch64::drivers::flip::initialize() {
+                Ok(address) => {
+                    fb_console::set_color(fb_console::GREEN);
+                    fb_println!("[ OK ] DPU flip heap={:#x}; ABL remains front until EL0", address);
+                    fb_console::set_color(fb_console::WHITE);
+                }
+                Err(error) => {
+                    fb_console::set_color(fb_console::MUTED);
+                    fb_println!("[WARN] DPU flip unavailable: {:?}; copy fallback", error);
+                    fb_console::set_color(fb_console::WHITE);
+                }
+            }
+        }
+        #[cfg(all(feature = "dpu_probe", not(feature = "dpu_flip")))]
         {
         // ABL owns the live panel/DSI pipeline. Inspect it without a reset so a
         // future DPU commit can reuse the working timing and source format.
