@@ -1,194 +1,195 @@
-//! DPU (Display Processing Unit) Driver for SM6225
-//! Based on Linux drivers/gpu/drm/msm/disp/dpu1/
+//! SM6225 DPU 6.10 hardware inventory.
 //!
-//! This is a SKELETON - full implementation requires thousands of registers
+//! ABL has already initialized the panel, DSI link, clocks and display timing
+//! when Nox starts. The first step toward hardware composition is therefore to
+//! inspect that live pipeline without resetting it. This module deliberately
+//! contains no MMIO writes: taking over the pipeline is a separate operation.
 
-use super::super::registers::mmio::{read32, write32};
-use super::super::registers::sm6225::{DPU_BASE, DPU_VBIF_BASE};
-use core::sync::atomic::{AtomicBool, Ordering};
+use super::super::registers::mmio::read32;
+use super::super::registers::sm6225::{DPU_BASE, DPU_VBIF_BASE, MDSS_BASE};
 
-static DPU_INITIALIZED: AtomicBool = AtomicBool::new(false);
-
-/// DPU Register Blocks (major ones)
+/// Register offsets for the single-display DPU 6.10 configuration on SM6225.
 pub mod regs {
-    // DPU_TOP (0x000000 - 0x0FFFFF)
-    pub const DPU_TOP_BASE: u64 = 0x000000;
+    pub const HW_REV: u64 = 0x000;
 
-    // DPU_CORE (0x100000 - 0x1FFFFF) - per core
-    pub const DPU_CORE_BASE: u64 = 0x100000;
+    pub const CTL0: u64 = 0x01000;
+    pub const CTL_LAYER0: u64 = 0x000;
+    pub const CTL_TOP: u64 = 0x014;
+    pub const CTL_FLUSH: u64 = 0x018;
+    pub const CTL_START: u64 = 0x01c;
+    pub const CTL_INTF_ACTIVE: u64 = 0x0f4;
+    pub const CTL_FETCH_PIPE_ACTIVE: u64 = 0x0fc;
+    pub const CTL_LAYER_ACTIVE: u64 = 0x130;
+    pub const CTL_INTF_MASTER: u64 = 0x134;
 
-    // DPU_LM (Layer Mixer) (0x200000 - 0x2FFFFF) - per LM
-    pub const DPU_LM_BASE: u64 = 0x200000;
+    pub const VIG0: u64 = 0x04000;
+    pub const DMA0: u64 = 0x24000;
+    pub const SSPP_SRC_SIZE: u64 = 0x000;
+    pub const SSPP_SRC_XY: u64 = 0x008;
+    pub const SSPP_OUT_SIZE: u64 = 0x00c;
+    pub const SSPP_OUT_XY: u64 = 0x010;
+    pub const SSPP_SRC0_ADDR: u64 = 0x014;
+    pub const SSPP_SRC_YSTRIDE0: u64 = 0x024;
+    pub const SSPP_SRC_FORMAT: u64 = 0x030;
+    pub const SSPP_SRC_UNPACK_PATTERN: u64 = 0x034;
+    pub const SSPP_SRC_OP_MODE: u64 = 0x038;
+    pub const SSPP_UBWC_STATIC_CTRL: u64 = 0x044;
 
-    // DPU_DSPP (Display Post-Processing) (0x300000 - 0x3FFFFF)
-    pub const DPU_DSPP_BASE: u64 = 0x300000;
+    pub const LM0: u64 = 0x44000;
+    pub const LM_OUT_SIZE: u64 = 0x004;
+    pub const LM_BLEND0_OP: u64 = 0x020;
+    pub const LM_BLEND0_CONST_ALPHA: u64 = 0x024;
 
-    // DPU_DSC (Display Stream Compression) (0x400000 - 0x4FFFFF)
-    pub const DPU_DSC_BASE: u64 = 0x400000;
+    pub const INTF1: u64 = 0x6a800;
+    pub const INTF_TIMING_ENGINE_EN: u64 = 0x000;
+    pub const INTF_CONFIG: u64 = 0x004;
+    pub const INTF_HSYNC_CTL: u64 = 0x008;
+    pub const INTF_VSYNC_PERIOD_F0: u64 = 0x00c;
+    pub const INTF_VSYNC_PULSE_WIDTH_F0: u64 = 0x014;
+    pub const INTF_ACTIVE_V_START_F0: u64 = 0x02c;
+    pub const INTF_ACTIVE_V_END_F0: u64 = 0x034;
+    pub const INTF_ACTIVE_HCTL: u64 = 0x040;
+    pub const INTF_FRAME_LINE_COUNT_EN: u64 = 0x0a8;
 
-    // DPU_CTL (Control) (0x500000 - 0x5FFFFF) - per CTL
-    pub const DPU_CTL_BASE: u64 = 0x500000;
+    pub const PINGPONG0: u64 = 0x70000;
+    pub const PP_TEAR_CHECK_EN: u64 = 0x000;
+    pub const PP_SYNC_CONFIG_VSYNC: u64 = 0x004;
+    pub const PP_DSC_MODE: u64 = 0x0a0;
+    pub const PP_AUTOREFRESH_CONFIG: u64 = 0x030;
 
-    // DPU_INT (Interrupt) (0x600000 - 0x6FFFFF)
-    pub const DPU_INT_BASE: u64 = 0x600000;
-
-    // DPU_PINGPONG (0x700000 - 0x7FFFFF)
-    pub const DPU_PINGPONG_BASE: u64 = 0x700000;
-
-    // DPU_SSPP (Source SPP) (0x800000 - 0x8FFFFF) - per pipe
-    pub const DPU_SSPP_BASE: u64 = 0x800000;
-
-    // DPU_VBIF (0x000000 - 0x0FFFFF at VBIF base)
-    pub const VBIF_BASE: u64 = 0x000000;
+    pub const MDP_CLK_CTRL0: u64 = 0x2ac;
+    pub const MDP_CLK_CTRL1: u64 = 0x2b0;
 }
 
-/// DPU Version/Revision
-pub fn get_version() -> u32 {
-    read32(DPU_BASE + regs::DPU_TOP_BASE + 0x0000)
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PipeSnapshot {
+    pub address: u32,
+    pub stride: u32,
+    pub source_size: u32,
+    pub output_size: u32,
+    pub format: u32,
+    pub unpack: u32,
+    pub operation_mode: u32,
+    pub ubwc_control: u32,
 }
 
-/// Initialize DPU
-pub fn init() {
-    if DPU_INITIALIZED.swap(true, Ordering::AcqRel) {
-        return;
-    }
-
-    log::info!("Initializing DPU at {:#x}", DPU_BASE);
-    log::info!("DPU Version: {:#x}", get_version());
-
-    // Enable DPU clocks (via GCC)
-    enable_clocks();
-
-    // Reset DPU
-    reset_dpu();
-
-    // Configure VBIF
-    init_vbif();
-
-    // Initialize interrupts
-    init_interrupts();
-
-    // Detect panels from DTB
-    detect_panels();
-
-    log::info!("DPU initialized (skeleton)");
-}
-
-fn enable_clocks() {
-    // GCC clock enables for DPU
-    // GCC_CLK_DPU_CX, GCC_CLK_DPU_PCLK, etc.
-    log::warn!("DPU clock enable TODO - needs GCC driver");
-}
-
-fn reset_dpu() {
-    // Software reset via DPU_TOP
-    write32(DPU_BASE + regs::DPU_TOP_BASE + 0x0004, 0x1); // SW_RESET
-    // Wait for reset done
-    for _ in 0..1000 {
-        if read32(DPU_BASE + regs::DPU_TOP_BASE + 0x0004) & 0x1 == 0 {
-            break;
+impl PipeSnapshot {
+    fn read(base: u64) -> Self {
+        Self {
+            address: read32(base + regs::SSPP_SRC0_ADDR),
+            stride: read32(base + regs::SSPP_SRC_YSTRIDE0),
+            source_size: read32(base + regs::SSPP_SRC_SIZE),
+            output_size: read32(base + regs::SSPP_OUT_SIZE),
+            format: read32(base + regs::SSPP_SRC_FORMAT),
+            unpack: read32(base + regs::SSPP_SRC_UNPACK_PATTERN),
+            operation_mode: read32(base + regs::SSPP_SRC_OP_MODE),
+            ubwc_control: read32(base + regs::SSPP_UBWC_STATIC_CTRL),
         }
     }
-    log::info!("DPU reset complete");
+
+    pub const fn width(&self) -> u16 {
+        (self.output_size & 0xffff) as u16
+    }
+
+    pub const fn height(&self) -> u16 {
+        (self.output_size >> 16) as u16
+    }
+
+    /// True only for a linear pipe. UBWC-compressed buffers cannot be written
+    /// as an ordinary CPU framebuffer even when their address looks familiar.
+    pub const fn is_linear(&self) -> bool {
+        self.operation_mode & 1 == 0
+    }
 }
 
-fn init_vbif() {
-    // VBIF (Virtual Bus Interface) configuration
-    // Controls memory access for display pipes
-    log::info!("VBIF at {:#x}", DPU_VBIF_BASE);
-    // TODO: Configure VBIF QoS, priorities, etc.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Snapshot {
+    pub mdss_revision: u32,
+    pub mdp_revision: u32,
+    pub vbif_version: u32,
+    pub clock_control0: u32,
+    pub clock_control1: u32,
+    pub ctl_top: u32,
+    pub ctl_start: u32,
+    pub ctl_flush: u32,
+    pub ctl_layer0: u32,
+    pub ctl_layer_active: u32,
+    pub ctl_fetch_pipe_active: u32,
+    pub ctl_interface_active: u32,
+    pub ctl_interface_master: u32,
+    pub layer_output_size: u32,
+    pub layer_blend0_operation: u32,
+    pub layer_blend0_constant_alpha: u32,
+    pub pingpong_tear_check: u32,
+    pub pingpong_sync_config_vsync: u32,
+    pub pingpong_dsc_mode: u32,
+    pub pingpong_autorefresh: u32,
+    pub interface_config: u32,
+    pub interface_timing_enable: u32,
+    pub interface_hsync_control: u32,
+    pub interface_vsync_period: u32,
+    pub interface_vsync_pulse_width: u32,
+    pub interface_active_hctl: u32,
+    pub interface_active_vertical_start: u32,
+    pub interface_active_vertical_end: u32,
+    pub interface_frame_line_count_enable: u32,
+    pub vig0: PipeSnapshot,
+    pub dma0: PipeSnapshot,
 }
 
-fn init_interrupts() {
-    // DPU has multiple interrupt controllers
-    // DPU_INT registers for masking/enabling
-    log::info!("DPU interrupts TODO");
+/// Read the live ABL display state. No pipeline, clock, interrupt or reset
+/// register is modified.
+pub fn probe() -> Snapshot {
+    Snapshot {
+        mdss_revision: read32(MDSS_BASE + regs::HW_REV),
+        mdp_revision: read32(DPU_BASE + regs::HW_REV),
+        vbif_version: read32(DPU_VBIF_BASE + regs::HW_REV),
+        clock_control0: read32(DPU_BASE + regs::MDP_CLK_CTRL0),
+        clock_control1: read32(DPU_BASE + regs::MDP_CLK_CTRL1),
+        ctl_top: read32(DPU_BASE + regs::CTL0 + regs::CTL_TOP),
+        ctl_start: read32(DPU_BASE + regs::CTL0 + regs::CTL_START),
+        ctl_flush: read32(DPU_BASE + regs::CTL0 + regs::CTL_FLUSH),
+        ctl_layer0: read32(DPU_BASE + regs::CTL0 + regs::CTL_LAYER0),
+        ctl_layer_active: read32(DPU_BASE + regs::CTL0 + regs::CTL_LAYER_ACTIVE),
+        ctl_fetch_pipe_active: read32(DPU_BASE + regs::CTL0 + regs::CTL_FETCH_PIPE_ACTIVE),
+        ctl_interface_active: read32(DPU_BASE + regs::CTL0 + regs::CTL_INTF_ACTIVE),
+        ctl_interface_master: read32(DPU_BASE + regs::CTL0 + regs::CTL_INTF_MASTER),
+        layer_output_size: read32(DPU_BASE + regs::LM0 + regs::LM_OUT_SIZE),
+        layer_blend0_operation: read32(DPU_BASE + regs::LM0 + regs::LM_BLEND0_OP),
+        layer_blend0_constant_alpha: read32(DPU_BASE + regs::LM0 + regs::LM_BLEND0_CONST_ALPHA),
+        pingpong_tear_check: read32(DPU_BASE + regs::PINGPONG0 + regs::PP_TEAR_CHECK_EN),
+        pingpong_sync_config_vsync: read32(DPU_BASE + regs::PINGPONG0 + regs::PP_SYNC_CONFIG_VSYNC),
+        pingpong_dsc_mode: read32(DPU_BASE + regs::PINGPONG0 + regs::PP_DSC_MODE),
+        pingpong_autorefresh: read32(DPU_BASE + regs::PINGPONG0 + regs::PP_AUTOREFRESH_CONFIG),
+        interface_config: read32(DPU_BASE + regs::INTF1 + regs::INTF_CONFIG),
+        interface_timing_enable: read32(DPU_BASE + regs::INTF1 + regs::INTF_TIMING_ENGINE_EN),
+        interface_hsync_control: read32(DPU_BASE + regs::INTF1 + regs::INTF_HSYNC_CTL),
+        interface_vsync_period: read32(DPU_BASE + regs::INTF1 + regs::INTF_VSYNC_PERIOD_F0),
+        interface_vsync_pulse_width: read32(
+            DPU_BASE + regs::INTF1 + regs::INTF_VSYNC_PULSE_WIDTH_F0,
+        ),
+        interface_active_hctl: read32(DPU_BASE + regs::INTF1 + regs::INTF_ACTIVE_HCTL),
+        interface_active_vertical_start: read32(
+            DPU_BASE + regs::INTF1 + regs::INTF_ACTIVE_V_START_F0,
+        ),
+        interface_active_vertical_end: read32(DPU_BASE + regs::INTF1 + regs::INTF_ACTIVE_V_END_F0),
+        interface_frame_line_count_enable: read32(
+            DPU_BASE + regs::INTF1 + regs::INTF_FRAME_LINE_COUNT_EN,
+        ),
+        vig0: PipeSnapshot::read(DPU_BASE + regs::VIG0),
+        dma0: PipeSnapshot::read(DPU_BASE + regs::DMA0),
+    }
 }
 
-fn detect_panels() {
-    // Parse DTB for panel info
-    // On Topaz: Xiaomi M7 38 0C 0A, 1080x2400 AMOLED, DSI
-    log::info!("Panel detection TODO - from DTB");
-}
-
-/// Simple framebuffer setup (for early boot UI)
-pub fn setup_simple_fb(width: u32, height: u32, format: PixelFormat) -> Option<Framebuffer> {
-    // Allocate framebuffer memory
-    // Configure SSPP (Source) pipe
-    // Configure CTL (Control) path
-    // Configure LM (Layer Mixer)
-    // Start display
-
-    log::info!("Simple FB setup: {}x{} {:?}", width, height, format);
-    None // TODO
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u32)]
-pub enum PixelFormat {
-    RGB565 = 0,
-    RGB888 = 1,
-    XRGB8888 = 2,
-    ARGB8888 = 3,
-    RGBA8888 = 4,
-    BGRA8888 = 5,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct Framebuffer {
-    pub paddr: u64,
-    pub vaddr: u64,
-    pub width: u32,
-    pub height: u32,
-    pub stride: u32,
-    pub format: PixelFormat,
-    pub size: usize,
-}
-
-/// DPU Pipe configuration
-#[derive(Debug, Clone, Copy)]
-pub struct PipeConfig {
-    pub pipe_id: u32,        // SSPP index
-    pub layer_id: u32,       // LM layer index
-    pub ctl_id: u32,         // CTL path index
-    pub src_rect: Rect,
-    pub dst_rect: Rect,
-    pub format: PixelFormat,
-    pub alpha: u8,
-    pub z_order: u32,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct Rect {
-    pub x: u32,
-    pub y: u32,
-    pub w: u32,
-    pub h: u32,
-}
-
-/// Configure a display pipe
-pub fn configure_pipe(config: &PipeConfig) -> Result<(), DpuError> {
-    log::info!("Configure pipe: {:?}", config);
-    // TODO: Program SSPP, LM, CTL registers
-    Err(DpuError::NotImplemented)
-}
-
-/// Start display output
-pub fn enable_display() -> Result<(), DpuError> {
-    // Enable CTL path, start fetch
-    Err(DpuError::NotImplemented)
-}
-
-/// Disable display
-pub fn disable_display() {
-    // Stop CTL, disable pipes
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DpuError {
-    NotImplemented,
-    InvalidPipe,
-    InvalidFormat,
-    HardwareBusy,
-    OutOfMemory,
+/// Retained for the generic driver dispatcher. Initialization is intentionally
+/// observational until clocks, SMMU mappings and atomic DPU commits are ready.
+pub fn init() {
+    let snapshot = probe();
+    log::info!(
+        "DPU inventory: MDSS={:#x} MDP={:#x} VIG0={:#x} DMA0={:#x}",
+        snapshot.mdss_revision,
+        snapshot.mdp_revision,
+        snapshot.vig0.address,
+        snapshot.dma0.address
+    );
 }

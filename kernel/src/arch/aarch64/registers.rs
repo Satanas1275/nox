@@ -743,9 +743,10 @@ pub mod sm6225 {
     /// UFS base
     pub const UFS_BASE: u64 = 0x0980_0000;
 
-    /// DPU (Display) base
-    pub const DPU_BASE: u64 = 0x0AE0_0000;
-    pub const DPU_VBIF_BASE: u64 = 0x0AE8_0000;
+    /// SM6225 MDSS, DPU 6.10 and VBIF bases from the Topaz device tree.
+    pub const MDSS_BASE: u64 = 0x05e0_0000;
+    pub const DPU_BASE: u64 = 0x05e0_1000;
+    pub const DPU_VBIF_BASE: u64 = 0x05eb_0000;
 
     /// I2C QUP bases
     pub const QUP_BASE: u64 = 0x0A80_0000;

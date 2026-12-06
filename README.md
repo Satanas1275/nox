@@ -66,12 +66,16 @@ This is an early kernel, **not a complete operating system yet**.
 - Kernel and init use Rust's `aarch64-unknown-none-softfloat` target. The build
   rejects NEON vector instructions until exception frames preserve FP/SIMD state;
   this also prevents release-only vectorized stores during early heap setup.
+- A read-only SM6225 DPU 6.10 inventory records the live MDSS/MDP revisions,
+  VIG0/DMA0 source pipes, layer mixer, ping-pong and interface timing left by
+  ABL. It deliberately performs no reset or MMIO writes; this is preparation
+  for pipeline takeover, not active hardware acceleration.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
-CPU-rendered into ABL's simple framebuffer: there is no DPU, hardware compositor,
-2D accelerator, or Adreno 3D driver. Wi-Fi, Bluetooth, modem/mobile data, GPS,
-motion, and ambient-light sensing are not implemented. Multiple processes,
+CPU-rendered into ABL's simple framebuffer: there is no active DPU hardware
+compositor, 2D accelerator, or Adreno 3D driver. Wi-Fi, Bluetooth,
+modem/mobile data, GPS, motion, and ambient-light sensing are not implemented. Multiple processes,
 preemptive scheduling, and a full application environment are not implemented.
 
 ## Project structure

@@ -92,6 +92,32 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
 
         #[cfg(not(feature = "gfx_test"))]
         {
+        // ABL owns the live panel/DSI pipeline. Inspect it without a reset so a
+        // future DPU commit can reuse the working timing and source format.
+        let dpu = arch::aarch64::drivers::dpu::probe();
+        fb_println!(
+            "       DPU: MDSS={:#x} MDP={:#x} VBIF={:#x}",
+            dpu.mdss_revision,
+            dpu.mdp_revision,
+            dpu.vbif_version
+        );
+        fb_println!(
+            "       DPU: VIG0 addr={:#x} stride={} out={}x{} linear={}",
+            dpu.vig0.address,
+            dpu.vig0.stride,
+            dpu.vig0.width(),
+            dpu.vig0.height(),
+            dpu.vig0.is_linear()
+        );
+        fb_println!(
+            "       DPU: DMA0 addr={:#x} stride={} out={}x{} linear={}",
+            dpu.dma0.address,
+            dpu.dma0.stride,
+            dpu.dma0.width(),
+            dpu.dma0.height(),
+            dpu.dma0.is_linear()
+        );
+
         fb_println!("[ .. ] Probing FocalTech touch on GENI SE2");
         early_fb::block(5, 0x00ff_ffff);
         match arch::aarch64::drivers::touch::initialize() {
