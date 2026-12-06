@@ -75,6 +75,12 @@ This is an early kernel, **not a complete operating system yet**.
   compatibility is being checked. This diagnostic displays the complete snapshot
   and halts before touch/SD initialization so the values remain visible. Normal
   Topaz builds never read these registers.
+- A separate `NOX_DPU_SHADOW_PROBE=1` diagnostic selects a pipe only when its
+  address, 1080x2400 source/output geometry, 4320-byte stride and linear mode
+  exactly match ABL's framebuffer. It rewrites the same source address and reads
+  it back, without any CTL flush, format, clock, timing or reset write. Missing
+  or ambiguous matches skip all MMIO writes. This tests shadow-register access,
+  not hardware composition, DMA or page flipping.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
@@ -106,13 +112,13 @@ Run all host and QEMU checks without accessing a physical phone:
 ./tools/check.sh
 ```
 
-This runs 10 ELF parser tests, 14 ext4 parser/driver tests, 11 FocalTech
-decoder tests, and 11 shell gesture/navigation tests,
-builds and boots the QEMU kernel through EL0, verifies its SVC messages,
-invalid-pointer rejection and kernel/init RX/RW ELF layouts, creates the production Topaz
-image, and checks four
-graphical shell states with synthetic multitouch, card navigation, Back, and
-scrolling.
+This runs 10 ELF parser tests, 14 ext4 parser/driver tests, six DPU
+shadow-selection tests, 11 FocalTech decoder tests, and 11 shell
+gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
+verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF
+layouts, creates the production Topaz image, and checks four graphical shell
+states in both debug and release with synthetic multitouch, card navigation,
+Back, and scrolling. The release graphics pass also exercises the MMU/W^X path.
 
 ## Prerequisites
 
@@ -249,6 +255,18 @@ fastboot boot build-output/nox-boot.img
 experimental. Add `release` instead of `debug` for an optimized build. Physical
 Topaz images are linked at `0x70080000`, the address where this ABL places the
 payload; Rust vtables and other absolute pointers require that exact base.
+
+The read-only DPU inventory and the stronger identical-address shadow diagnostic
+are separate opt-ins:
+
+```bash
+NOX_DPU_PROBE=1 ./build.sh sm6225 release
+NOX_DPU_SHADOW_PROBE=1 ./build.sh sm6225 release
+```
+
+Both halt after displaying their results. The second command performs one
+identical-address write only after all source guards pass; neither command is a
+DPU takeover and neither enables hardware acceleration.
 
 ## microSD root filesystem
 

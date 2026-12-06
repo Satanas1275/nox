@@ -194,10 +194,41 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             dpu.interface_active_vertical_start,
             dpu.interface_active_vertical_end
         );
-        fb_console::set_color(fb_console::GREEN);
-        fb_println!("[DONE] DPU probe complete; all registers unchanged");
+        #[cfg(feature = "dpu_shadow_probe")]
+        {
+            fb_println!("[ .. ] Shadow test: identical source address only");
+            match arch::aarch64::drivers::dpu::verify_shadow_address(&dpu) {
+                Ok((pipe, before, after)) if before == after => {
+                    fb_console::set_color(fb_console::GREEN);
+                    fb_println!(
+                        "[DONE] {:?} source readback={:#x}; no CTL flush",
+                        pipe,
+                        after
+                    );
+                    fb_console::set_color(fb_console::WHITE);
+                }
+                Ok((pipe, before, after)) => {
+                    fb_console::set_color(fb_console::RED);
+                    fb_println!(
+                        "[WARN] {:?} source readback {:#x} != {:#x}",
+                        pipe,
+                        after,
+                        before
+                    );
+                    fb_console::set_color(fb_console::WHITE);
+                }
+                Err(error) => {
+                    fb_println!("[SKIP] Shadow test: {:?}; no MMIO writes", error);
+                }
+            }
+        }
+        #[cfg(not(feature = "dpu_shadow_probe"))]
+        {
+            fb_console::set_color(fb_console::GREEN);
+            fb_println!("[DONE] DPU probe complete; all registers unchanged");
+            fb_console::set_color(fb_console::WHITE);
+        }
         fb_println!("       Diagnostic halts before touch and microSD");
-        fb_console::set_color(fb_console::WHITE);
         loop {
             unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };
         }

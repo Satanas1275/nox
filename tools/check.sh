@@ -15,6 +15,11 @@ rustc --edition=2024 --test kernel/src/fs/host_tests.rs \
   -o build-output/nox-ext4-tests
 build-output/nox-ext4-tests
 
+printf '\n== DPU shadow-selection tests ==\n'
+rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/dpu_plan.rs \
+  -o build-output/nox-dpu-plan-tests
+build-output/nox-dpu-plan-tests
+
 printf '\n== FocalTech protocol tests ==\n'
 rustc --edition=2024 --test kernel/src/input/focaltech.rs \
   -o build-output/nox-focaltech-tests
@@ -35,6 +40,10 @@ printf '\n== Topaz production image ==\n'
 
 printf '\n== SM6225 graphics and synthetic input ==\n'
 ./build.sh sm6225_gfxtest debug
+python3 -I tools/capture_gfxtest.py
+
+printf '\n== Release graphics with MMU and W^X ==\n'
+./build.sh sm6225_gfxtest release
 python3 -I tools/capture_gfxtest.py
 
 git diff --check

@@ -27,6 +27,8 @@ sm6225 = ["qemu_virt"]
 gfx_test = ["sm6225"]
 # Opt-in physical inventory: some firmware/display states may not permit these reads.
 dpu_probe = []
+# Stronger opt-in: rewrite only an identical, fully validated ABL source address.
+dpu_shadow_probe = ["dpu_probe"]
 
 [profile.dev]
 panic = "abort"

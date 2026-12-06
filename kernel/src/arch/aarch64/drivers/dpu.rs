@@ -2,11 +2,16 @@
 //!
 //! ABL has already initialized the panel, DSI link, clocks and display timing
 //! when Nox starts. The first step toward hardware composition is therefore to
-//! inspect that live pipeline without resetting it. This module deliberately
-//! contains no MMIO writes: taking over the pipeline is a separate operation.
+//! inspect that live pipeline without resetting it. Normal builds and the basic
+//! inventory contain no MMIO writes. A separate, stronger diagnostic opt-in can
+//! rewrite only an identical, fully validated source address; it never commits
+//! a frame or takes over the pipeline.
 
 use super::super::registers::mmio::read32;
+#[cfg(feature = "dpu_shadow_probe")]
+use super::super::registers::mmio::write32;
 use super::super::registers::sm6225::{DPU_BASE, DPU_VBIF_BASE, MDSS_BASE};
+use super::dpu_plan;
 
 /// Register offsets for the single-display DPU 6.10 configuration on SM6225.
 pub mod regs {
@@ -100,6 +105,16 @@ impl PipeSnapshot {
     pub const fn is_linear(&self) -> bool {
         self.operation_mode & 1 == 0
     }
+
+    const fn source(&self) -> dpu_plan::Source {
+        dpu_plan::Source {
+            address: self.address,
+            stride: self.stride,
+            source_size: self.source_size,
+            output_size: self.output_size,
+            operation_mode: self.operation_mode,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -179,6 +194,27 @@ pub fn probe() -> Snapshot {
         vig0: PipeSnapshot::read(DPU_BASE + regs::VIG0),
         dma0: PipeSnapshot::read(DPU_BASE + regs::DMA0),
     }
+}
+
+/// Rewrite an identical framebuffer address into the selected source pipe.
+///
+/// This diagnostic never writes CTL, clocks, timing, format, strides or resets.
+/// Without a CTL flush the DPU cannot commit a new frame; even on hardware
+/// without shadowing, the value written is exactly the value already present.
+#[cfg(feature = "dpu_shadow_probe")]
+pub fn verify_shadow_address(
+    snapshot: &Snapshot,
+) -> Result<(dpu_plan::Pipe, u32, u32), dpu_plan::SelectionError> {
+    let pipe = dpu_plan::select_framebuffer_pipe(&snapshot.vig0.source(), &snapshot.dma0.source())?;
+    let base = match pipe {
+        dpu_plan::Pipe::Vig0 => DPU_BASE + regs::VIG0,
+        dpu_plan::Pipe::Dma0 => DPU_BASE + regs::DMA0,
+    };
+    let register = base + regs::SSPP_SRC0_ADDR;
+    let before = read32(register);
+    write32(register, before);
+    let after = read32(register);
+    Ok((pipe, before, after))
 }
 
 /// Retained for the generic driver dispatcher. Initialization is intentionally
