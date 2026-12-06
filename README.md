@@ -134,8 +134,11 @@ This is an early kernel, **not a complete operating system yet**.
   the old BSS/copy path is used. A failed commit disables further flips after a
   bounded restoration attempt. This build requires the new `/sbin/init` from the
   same build on microSD; an older init ignores the second alias and uses the copy
-  fallback. The normal shell flip path is **implemented but not physically
-  validated**, and neither tearing behavior nor W^X has been separately verified
+  fallback. On Topaz, this flip-enabled kernel was physically booted with the
+  previous microSD init: the user confirmed that the shell and touch responded
+  normally through the copy fallback. The actual shell flip path remains
+  **implemented but not physically validated**, and neither tearing behavior nor
+  W^X has been separately verified
   on this physical variant. It is not DPU composition, 2D acceleration, Adreno
   support, or a proven tear-free page-flip implementation. It cannot be combined
   with the halting `NOX_HEAP_FB_PROBE=1` diagnostic.
