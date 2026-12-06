@@ -31,6 +31,8 @@ dpu_probe = []
 dpu_shadow_probe = ["dpu_probe"]
 # Commit only that identical source through its own CTL_FLUSH bit; no CTL_START.
 dpu_commit_probe = ["dpu_shadow_probe"]
+# Read-only inventory of the DPU's two ARM SMMU stream mappings and contexts.
+smmu_probe = ["dpu_probe"]
 
 [profile.dev]
 panic = "abort"

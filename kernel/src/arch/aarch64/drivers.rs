@@ -7,6 +7,10 @@ pub mod timer;
 pub mod interrupt;
 pub mod dpu;
 mod dpu_plan;
+#[cfg(feature = "smmu_probe")]
+pub mod smmu;
+#[cfg(feature = "smmu_probe")]
+mod smmu_plan;
 pub mod ufs;
 pub mod sdhci;
 #[cfg(feature = "sm6225")]

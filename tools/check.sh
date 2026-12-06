@@ -20,6 +20,11 @@ rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/dpu_plan.rs \
   -o build-output/nox-dpu-plan-tests
 build-output/nox-dpu-plan-tests
 
+printf '\n== SMMU stream and context-layout tests ==\n'
+rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/smmu_plan.rs \
+  -o build-output/nox-smmu-plan-tests
+build-output/nox-smmu-plan-tests
+
 printf '\n== FocalTech protocol tests ==\n'
 rustc --edition=2024 --test kernel/src/input/focaltech.rs \
   -o build-output/nox-focaltech-tests

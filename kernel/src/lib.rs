@@ -210,6 +210,83 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             dpu.interface_frame_count,
             dpu.interface_line_count
         );
+        #[cfg(feature = "smmu_probe")]
+        {
+            fb_println!("[ .. ] Reading display SMMU streams; no writes");
+            let smmu = arch::aarch64::drivers::smmu::probe();
+            fb_println!(
+                "       SMMU: ctrl={:#x} id0={:#x} id1={:#x} id2={:#x} id7={:#x}",
+                smmu.control,
+                smmu.id0,
+                smmu.id1,
+                smmu.id2,
+                smmu.id7
+            );
+            fb_println!(
+                "       SMMU: client-pd={} exids={} global-fault={:#x} syn={:#x}/{:#x}",
+                smmu.client_power_down(),
+                smmu.extended_ids(),
+                smmu.global_fault,
+                smmu.global_fault_syndrome0,
+                smmu.global_fault_syndrome1
+            );
+            match smmu.layout {
+                Ok(layout) => fb_println!(
+                    "       SMMU: groups={} banks={} pgshift={} cbpage={} matches={}",
+                    layout.mapping_groups,
+                    layout.context_banks,
+                    layout.page_shift,
+                    layout.context_page,
+                    smmu.match_count
+                ),
+                Err(error) => fb_println!("[WARN] SMMU layout rejected: {:?}", error),
+            }
+            for stream in smmu.matches.iter().filter(|stream| stream.present) {
+                fb_println!(
+                    "       SID={:#x} group={} SMR={:#x} S2CR={:#x}",
+                    stream.sid,
+                    stream.group,
+                    stream.smr,
+                    stream.s2cr
+                );
+                if !stream.translated() {
+                    fb_println!("       SID={:#x}: bypass/fault; no context read", stream.sid);
+                } else if let Some(error) = stream.context_error {
+                    fb_println!("       SID={:#x}: invalid context: {:?}", stream.sid, error);
+                } else {
+                    fb_println!(
+                        "       CB{} @{:#x}: ctl={:#x} tcr={:#x}",
+                        stream.context_bank(),
+                        stream.context_address,
+                        stream.context.control,
+                        stream.context.translation_control
+                    );
+                    fb_println!(
+                        "       CB{}: ttbr0={:#x} ttbr1={:#x}",
+                        stream.context_bank(),
+                        stream.context.ttbr0,
+                        stream.context.ttbr1
+                    );
+                    fb_println!(
+                        "       CB{}: cbar={:#x} cba2r={:#x} fault-sid={:#x}",
+                        stream.context_bank(),
+                        stream.cbar,
+                        stream.cba2r,
+                        stream.fault_stream
+                    );
+                    fb_println!(
+                        "       CB{}: fsr={:#x} far={:#x} fsyn={:#x}",
+                        stream.context_bank(),
+                        stream.context.fault_status,
+                        stream.context.fault_address,
+                        stream.context.fault_syndrome
+                    );
+                }
+            }
+            if smmu.match_count == 0 && smmu.layout.is_ok() {
+                fb_println!("       SMMU: no display SMR match; global bypass may apply");
+            }
+        }
         #[cfg(all(feature = "dpu_shadow_probe", not(feature = "dpu_commit_probe")))]
         {
             fb_println!("[ .. ] Shadow test: identical source address only");

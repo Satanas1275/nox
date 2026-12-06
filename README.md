@@ -89,8 +89,16 @@ This is an early kernel, **not a complete operating system yet**.
   completely idle, it writes VIG0's bit 0 (or DMA0's bit 11), waits 50 ms and
   checks that the flush cleared and the source address stayed unchanged. It
   never writes `CTL_START`, LM/CTL/INTF/DSC flush bits, a different address,
-  geometry, format, clocks, timing or reset. This is a minimal physical commit
-  experiment, not a completed DPU driver or hardware-accelerated rendering.
+  geometry, format, clocks, timing or reset. On Topaz, the physical VIG0 flush
+  bit changed from 1 to 0 after 50 ms and the source stayed at `0x5c000000`.
+  This validates a minimal commit, not page flipping or accelerated rendering.
+- `NOX_SMMU_PROBE=1` adds a read-only ARM SMMU v2 inventory for display streams
+  `0x420` and `0x421`. It bounds the stream-group scan using ID registers and
+  reads only context banks selected by matching translated streams. The physical
+  probe found SID `0x420` in group 4, selecting context bank 3 with `SCTLR.M=0`
+  and `TTBR0=0`; global faults were clear and the other display stream had no
+  match. This is evidence for an identity/bypass path, not yet proof that a
+  particular heap allocation is readable by the DPU. No SMMU register is written.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
@@ -123,7 +131,8 @@ Run all host and QEMU checks without accessing a physical phone:
 ```
 
 This runs 14 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
-selection/flush-planning tests, 11 FocalTech decoder tests, and 11 shell
+selection/flush-planning tests, six SMMU layout/stream tests, 11 FocalTech
+decoder tests, and 11 shell
 gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF
 layouts, creates the production Topaz image, and checks four graphical shell
@@ -274,12 +283,14 @@ source-only identical-frame commit are separate opt-ins:
 NOX_DPU_PROBE=1 ./build.sh sm6225 release
 NOX_DPU_SHADOW_PROBE=1 ./build.sh sm6225 release
 NOX_DPU_COMMIT_PROBE=1 ./build.sh sm6225 release
+NOX_SMMU_PROBE=1 ./build.sh sm6225 release
 ```
 
-All three halt after displaying their results. The second performs one
+All four halt after displaying their results. The second performs one
 identical-address write only after all source guards pass. The third adds one
 selected-pipe `CTL_FLUSH` only after a correct readback and an idle flush
-register. None changes the displayed buffer or enables hardware-accelerated
+register. The SMMU inventory only reads display stream mappings and selected
+context banks. None changes the displayed buffer or enables hardware-accelerated
 rendering.
 
 ## microSD root filesystem
