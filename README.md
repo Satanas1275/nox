@@ -99,6 +99,18 @@ This is an early kernel, **not a complete operating system yet**.
   and `TTBR0=0`; global faults were clear and the other display stream had no
   match. This is evidence for an identity/bypass path, not yet proof that a
   particular heap allocation is readable by the DPU. No SMMU register is written.
+- `NOX_HEAP_FB_PROBE=1` combines the DPU and SMMU guards with a reversible
+  five-second heap framebuffer experiment. It requires exactly one translated
+  SID `0x420` mapping whose context has stage-1 translation disabled and stage-2
+  bypass, no active SMMU fault, exactly the known ABL VIG0 geometry, and an idle
+  flush register. Only then does it allocate 16 MiB, draw a deterministic
+  1080x2400 stripe pattern, clean it to the point of coherency, change VIG0's
+  source address and flush VIG0. It then restores `0x5c000000` through the same
+  source-only path and rereads the SMMU. No SMMU, format, geometry, mixer,
+  interface, clock, timing, reset or `CTL_START` write is present. The heap is
+  deliberately retained while the diagnostic halts. This image has not yet had
+  a physical visual confirmation; register readback alone cannot prove that the
+  panel displayed the heap pattern.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
@@ -131,8 +143,8 @@ Run all host and QEMU checks without accessing a physical phone:
 ```
 
 This runs 14 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
-selection/flush-planning tests, six SMMU layout/stream tests, 11 FocalTech
-decoder tests, and 11 shell
+selection/flush-planning tests, six SMMU layout/stream tests, five reversible
+heap-framebuffer guard tests, 11 FocalTech decoder tests, and 11 shell
 gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF
 layouts, creates the production Topaz image, and checks four graphical shell
@@ -284,14 +296,16 @@ NOX_DPU_PROBE=1 ./build.sh sm6225 release
 NOX_DPU_SHADOW_PROBE=1 ./build.sh sm6225 release
 NOX_DPU_COMMIT_PROBE=1 ./build.sh sm6225 release
 NOX_SMMU_PROBE=1 ./build.sh sm6225 release
+NOX_HEAP_FB_PROBE=1 ./build.sh sm6225 release
 ```
 
-All four halt after displaying their results. The second performs one
+All five halt after displaying their results. The second performs one
 identical-address write only after all source guards pass. The third adds one
 selected-pipe `CTL_FLUSH` only after a correct readback and an idle flush
 register. The SMMU inventory only reads display stream mappings and selected
-context banks. None changes the displayed buffer or enables hardware-accelerated
-rendering.
+context banks. The heap diagnostic alone temporarily selects a different VIG0
+source after all identity-path guards pass, then restores ABL. None enables
+hardware-accelerated rendering or tear-free page flipping.
 
 ## microSD root filesystem
 

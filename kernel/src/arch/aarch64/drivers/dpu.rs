@@ -115,7 +115,7 @@ impl PipeSnapshot {
         self.operation_mode & 1 == 0
     }
 
-    const fn source(&self) -> dpu_plan::Source {
+    pub const fn source(&self) -> dpu_plan::Source {
         dpu_plan::Source {
             address: self.address,
             stride: self.stride,

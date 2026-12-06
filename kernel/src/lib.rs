@@ -211,9 +211,10 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             dpu.interface_line_count
         );
         #[cfg(feature = "smmu_probe")]
+        let smmu = arch::aarch64::drivers::smmu::probe();
+        #[cfg(feature = "smmu_probe")]
         {
             fb_println!("[ .. ] Reading display SMMU streams; no writes");
-            let smmu = arch::aarch64::drivers::smmu::probe();
             fb_println!(
                 "       SMMU: ctrl={:#x} id0={:#x} id1={:#x} id2={:#x} id7={:#x}",
                 smmu.control,
@@ -287,7 +288,67 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                 fb_println!("       SMMU: no display SMR match; global bypass may apply");
             }
         }
-        #[cfg(all(feature = "dpu_shadow_probe", not(feature = "dpu_commit_probe")))]
+        #[cfg(feature = "heap_fb_probe")]
+        {
+            fb_println!("[ .. ] Guarded heap framebuffer; VIG0 only, auto-restore");
+            fb_println!("       Expected for 5s: 8 stripes, black lines, white corners");
+            match arch::aarch64::drivers::heap_fb::run(&dpu, &smmu) {
+                Ok(report) => {
+                    fb_println!(
+                        "       HEAP={:#x}: readback={:#x} flush={}/{:#x}/{:#x}",
+                        report.heap_address,
+                        report.heap.address_readback,
+                        report.heap.flush_attempted,
+                        report.heap.flush_immediate,
+                        report.heap.flush_after_50ms
+                    );
+                    fb_println!(
+                        "       RESTORE: readback={:#x} flush={}/{:#x}/{:#x} wait={}ms",
+                        report.restore.address_readback,
+                        report.restore.flush_attempted,
+                        report.restore.flush_immediate,
+                        report.restore.flush_after_50ms,
+                        report.restore.idle_wait_ms
+                    );
+                    fb_println!(
+                        "       SMMU after: global={:#x} matches={}",
+                        report.smmu_after.global_fault,
+                        report.smmu_after.match_count
+                    );
+                    for stream in report.smmu_after.matches.iter().filter(|stream| stream.present) {
+                        fb_println!(
+                            "       SID={:#x} after: fsr={:#x} far={:#x}",
+                            stream.sid,
+                            stream.context.fault_status,
+                            stream.context.fault_address
+                        );
+                    }
+                    if report.heap_succeeded() && report.restored() && report.no_new_display_fault() {
+                        fb_console::set_color(fb_console::GREEN);
+                        fb_println!("[DONE] Heap commit and ABL restore passed register checks");
+                        fb_println!("       Visual heap pattern still requires user confirmation");
+                    } else {
+                        fb_console::set_color(fb_console::RED);
+                        fb_println!(
+                            "[WARN] Heap={} restore={} no-new-fault={}; inspect values above",
+                            report.heap_succeeded(),
+                            report.restored(),
+                            report.no_new_display_fault()
+                        );
+                    }
+                    fb_console::set_color(fb_console::WHITE);
+                }
+                Err(error) => {
+                    fb_console::set_color(fb_console::RED);
+                    fb_println!("[SKIP] Heap framebuffer: {:?}; no source-address write", error);
+                    fb_console::set_color(fb_console::WHITE);
+                }
+            }
+        }
+        #[cfg(all(
+            feature = "dpu_shadow_probe",
+            not(any(feature = "dpu_commit_probe", feature = "heap_fb_probe"))
+        ))]
         {
             fb_println!("[ .. ] Shadow test: identical source address only");
             match arch::aarch64::drivers::dpu::verify_shadow_address(&dpu) {
@@ -315,7 +376,7 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                 }
             }
         }
-        #[cfg(feature = "dpu_commit_probe")]
+        #[cfg(all(feature = "dpu_commit_probe", not(feature = "heap_fb_probe")))]
         {
             fb_println!("[ .. ] Identical commit: selected source flush only");
             match arch::aarch64::drivers::dpu::commit_identical_frame(&dpu) {

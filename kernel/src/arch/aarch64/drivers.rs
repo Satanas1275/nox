@@ -11,6 +11,10 @@ mod dpu_plan;
 pub mod smmu;
 #[cfg(feature = "smmu_probe")]
 mod smmu_plan;
+#[cfg(feature = "heap_fb_probe")]
+pub mod heap_fb;
+#[cfg(feature = "heap_fb_probe")]
+mod heap_fb_plan;
 pub mod ufs;
 pub mod sdhci;
 #[cfg(feature = "sm6225")]

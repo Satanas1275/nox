@@ -35,21 +35,24 @@ if [[ "$PROFILE" == "release" ]]; then
     CARGO_ARGS+=(--release)
     INIT_ARGS+=(--release)
 fi
-if [[ "${NOX_DPU_PROBE:-0}" == "1" || "${NOX_DPU_SHADOW_PROBE:-0}" == "1" || "${NOX_DPU_COMMIT_PROBE:-0}" == "1" || "${NOX_SMMU_PROBE:-0}" == "1" ]]; then
+if [[ "${NOX_DPU_PROBE:-0}" == "1" || "${NOX_DPU_SHADOW_PROBE:-0}" == "1" || "${NOX_DPU_COMMIT_PROBE:-0}" == "1" || "${NOX_SMMU_PROBE:-0}" == "1" || "${NOX_HEAP_FB_PROBE:-0}" == "1" ]]; then
     if [[ "$TARGET" != "sm6225" ]]; then
         echo "error: DPU probes are only valid for the physical sm6225 target" >&2
         exit 2
     fi
     CARGO_ARGS+=(--features dpu_probe)
 fi
-if [[ "${NOX_DPU_SHADOW_PROBE:-0}" == "1" || "${NOX_DPU_COMMIT_PROBE:-0}" == "1" ]]; then
+if [[ "${NOX_DPU_SHADOW_PROBE:-0}" == "1" || "${NOX_DPU_COMMIT_PROBE:-0}" == "1" || "${NOX_HEAP_FB_PROBE:-0}" == "1" ]]; then
     CARGO_ARGS+=(--features dpu_shadow_probe)
 fi
 if [[ "${NOX_DPU_COMMIT_PROBE:-0}" == "1" ]]; then
     CARGO_ARGS+=(--features dpu_commit_probe)
 fi
-if [[ "${NOX_SMMU_PROBE:-0}" == "1" ]]; then
+if [[ "${NOX_SMMU_PROBE:-0}" == "1" || "${NOX_HEAP_FB_PROBE:-0}" == "1" ]]; then
     CARGO_ARGS+=(--features smmu_probe)
+fi
+if [[ "${NOX_HEAP_FB_PROBE:-0}" == "1" ]]; then
+    CARGO_ARGS+=(--features heap_fb_probe)
 fi
 
 echo "[0/5] Building freestanding userspace init..."

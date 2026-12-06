@@ -25,6 +25,11 @@ rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/smmu_plan.rs \
   -o build-output/nox-smmu-plan-tests
 build-output/nox-smmu-plan-tests
 
+printf '\n== Reversible heap-framebuffer guard tests ==\n'
+rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/heap_fb_plan.rs \
+  -o build-output/nox-heap-fb-plan-tests
+build-output/nox-heap-fb-plan-tests
+
 printf '\n== FocalTech protocol tests ==\n'
 rustc --edition=2024 --test kernel/src/input/focaltech.rs \
   -o build-output/nox-focaltech-tests

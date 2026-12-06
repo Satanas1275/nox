@@ -33,6 +33,8 @@ dpu_shadow_probe = ["dpu_probe"]
 dpu_commit_probe = ["dpu_shadow_probe"]
 # Read-only inventory of the DPU's two ARM SMMU stream mappings and contexts.
 smmu_probe = ["dpu_probe"]
+# Guarded five-second VIG0 heap framebuffer test with automatic ABL restoration.
+heap_fb_probe = ["smmu_probe", "dpu_shadow_probe"]
 
 [profile.dev]
 panic = "abort"
