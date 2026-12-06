@@ -13,8 +13,12 @@ pub mod smmu;
 mod smmu_plan;
 #[cfg(feature = "heap_fb_probe")]
 pub mod heap_fb;
-#[cfg(any(feature = "heap_fb_probe", feature = "dpu_flip"))]
+#[cfg(any(feature = "heap_fb_probe", feature = "dpu_flip", feature = "overlay_probe"))]
 mod heap_fb_plan;
+#[cfg(feature = "overlay_probe")]
+pub mod overlay;
+#[cfg(feature = "overlay_probe")]
+mod overlay_plan;
 #[cfg(feature = "dpu_flip")]
 pub mod flip;
 #[cfg(feature = "dpu_flip")]

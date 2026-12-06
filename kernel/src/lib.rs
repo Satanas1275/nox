@@ -17,6 +17,17 @@
 
 extern crate alloc;
 
+#[cfg(all(
+    feature = "overlay_probe",
+    any(
+        feature = "dpu_shadow_probe",
+        feature = "dpu_commit_probe",
+        feature = "heap_fb_probe",
+        feature = "dpu_flip"
+    )
+))]
+compile_error!("overlay_probe is exclusive with other DPU write diagnostics");
+
 pub mod arch;
 pub mod mm;
 pub mod scheduler;
@@ -144,12 +155,13 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             dpu.vig0.unpack
         );
         fb_println!(
-            "       VIG0: xy={:#x}/{:#x} op={:#x} ubwc={:#x} fetch={:#x}",
+            "       VIG0: xy={:#x}/{:#x} op={:#x} ubwc={:#x} fetch={:#x} mrect={:#x}",
             dpu.vig0.source_xy,
             dpu.vig0.output_xy,
             dpu.vig0.operation_mode,
             dpu.vig0.ubwc_control,
-            dpu.vig0.fetch_config
+            dpu.vig0.fetch_config,
+            dpu.vig0.multirect_mode
         );
         fb_println!(
             "       DMA0: src={:#x} out={:#x} xy={:#x}/{:#x}",
@@ -159,12 +171,13 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             dpu.dma0.output_xy
         );
         fb_println!(
-            "       DMA0: fmt={:#x} unpack={:#x} op={:#x} ubwc={:#x} fetch={:#x}",
+            "       DMA0: fmt={:#x} unpack={:#x} op={:#x} ubwc={:#x} fetch={:#x} mrect={:#x}",
             dpu.dma0.format,
             dpu.dma0.unpack,
             dpu.dma0.operation_mode,
             dpu.dma0.ubwc_control,
-            dpu.dma0.fetch_config
+            dpu.dma0.fetch_config,
+            dpu.dma0.multirect_mode
         );
         fb_println!(
             "       CLK: ctrl0={:#x} ctrl1={:#x}",
@@ -381,9 +394,97 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                 }
             }
         }
+        #[cfg(feature = "overlay_probe")]
+        {
+            fb_println!("[ .. ] Guarded DMA0 overlay; VIG0/clocks/timing unchanged");
+            fb_println!("       Expected for 5s: centered 320px tile, 4 colors, white border");
+            match arch::aarch64::drivers::overlay::run(&dpu, &smmu) {
+                Ok(report) => {
+                    fb_println!(
+                        "       APPLY @{:#x}: plane={} addr={:#x} layer={:#x} pipe={:#x}",
+                        report.heap_address,
+                        report.apply.plane_readback_valid,
+                        report.apply.address_readback,
+                        report.apply.layer_readback,
+                        report.apply.pipe_active_readback
+                    );
+                    fb_println!(
+                        "       APPLY: blend={:#x} alpha={:#x} flush={}/{:#x}/{:#x}",
+                        report.apply.blend_readback,
+                        report.apply.alpha_readback,
+                        report.apply.flush_attempted,
+                        report.apply.flush_immediate,
+                        report.apply.flush_after_50ms
+                    );
+                    fb_println!(
+                        "       APPLY: frames={}->{} visible-window={}ms",
+                        report.apply.frame_before,
+                        report.apply.frame_after,
+                        report.visible_window_ms
+                    );
+                    fb_println!(
+                        "       RESTORE: plane={} addr={:#x} layer={:#x} pipe={:#x}",
+                        report.restore.plane_readback_valid,
+                        report.restore.address_readback,
+                        report.restore.layer_readback,
+                        report.restore.pipe_active_readback
+                    );
+                    fb_println!(
+                        "       RESTORE: blend={:#x} alpha={:#x} flush={}/{:#x}/{:#x}",
+                        report.restore.blend_readback,
+                        report.restore.alpha_readback,
+                        report.restore.flush_attempted,
+                        report.restore.flush_immediate,
+                        report.restore.flush_after_50ms
+                    );
+                    fb_println!(
+                        "       RESTORE: frames={}->{} idle-wait={}ms",
+                        report.restore.frame_before,
+                        report.restore.frame_after,
+                        report.restore.idle_wait_ms
+                    );
+                    fb_println!(
+                        "       SMMU after: global={:#x} matches={}",
+                        report.smmu_after.global_fault,
+                        report.smmu_after.match_count
+                    );
+                    for stream in report.smmu_after.matches.iter().filter(|stream| stream.present) {
+                        fb_println!(
+                            "       SID={:#x} after: fsr={:#x} far={:#x}",
+                            stream.sid,
+                            stream.context.fault_status,
+                            stream.context.fault_address
+                        );
+                    }
+                    if report.applied() && report.restored() && report.no_new_display_fault() {
+                        fb_console::set_color(fb_console::GREEN);
+                        fb_println!("[DONE] DMA0/LM0 commit and ABL restore passed register checks");
+                        fb_println!("       Visual hardware composition still requires user confirmation");
+                    } else {
+                        fb_console::set_color(fb_console::RED);
+                        fb_println!(
+                            "[WARN] Overlay={} restore={} no-new-fault={}; inspect values above",
+                            report.applied(),
+                            report.restored(),
+                            report.no_new_display_fault()
+                        );
+                    }
+                    fb_console::set_color(fb_console::WHITE);
+                }
+                Err(error) => {
+                    fb_console::set_color(fb_console::RED);
+                    fb_println!("[SKIP] DMA0 overlay: {:?}; no composition write", error);
+                    fb_console::set_color(fb_console::WHITE);
+                }
+            }
+        }
         #[cfg(all(
             feature = "dpu_shadow_probe",
-            not(any(feature = "dpu_commit_probe", feature = "heap_fb_probe"))
+            not(any(
+                feature = "dpu_commit_probe",
+                feature = "heap_fb_probe",
+                feature = "overlay_probe"
+            ))
         ))]
         {
             fb_println!("[ .. ] Shadow test: identical source address only");
@@ -412,7 +513,10 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                 }
             }
         }
-        #[cfg(all(feature = "dpu_commit_probe", not(feature = "heap_fb_probe")))]
+        #[cfg(all(
+            feature = "dpu_commit_probe",
+            not(any(feature = "heap_fb_probe", feature = "overlay_probe"))
+        ))]
         {
             fb_println!("[ .. ] Identical commit: selected source flush only");
             match arch::aarch64::drivers::dpu::commit_identical_frame(&dpu) {
@@ -451,7 +555,7 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                 }
             }
         }
-        #[cfg(not(feature = "dpu_shadow_probe"))]
+        #[cfg(not(any(feature = "dpu_shadow_probe", feature = "overlay_probe")))]
         {
             fb_console::set_color(fb_console::GREEN);
             fb_println!("[DONE] DPU probe complete; all registers unchanged");

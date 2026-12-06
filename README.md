@@ -146,6 +146,24 @@ This is an early kernel, **not a complete operating system yet**.
   support, or a proven tear-free page-flip implementation. Physical multitouch
   was not separately reported by this validation. It cannot be combined
   with the halting `NOX_HEAP_FB_PROBE=1` diagnostic.
+- `NOX_OVERLAY_PROBE=1 ./build.sh sm6225 release` builds a separate bounded,
+  best-effort-reversible DMA0 composition diagnostic; it has not yet been run on
+  the physical panel. In addition to the VIG0/SMMU guards, it requires an idle
+  and inactive linear DMA0 with multirect disabled, active VIG0/DMA0 clock bits,
+  and the exact expected ABL CTL/LM0 routing. Its allocation may not overlap any
+  part of the ABL framebuffer.
+  It reserves 512 KiB and draws a centered 320x320 opaque XRGB test tile. The
+  only pipeline writes are DMA0 geometry/address/format registers, LM0 stage-0
+  blend registers, CTL layer/pipe-active routing, and one DMA0+LM0+CTL flush.
+  The newer `FETCH_PIPE_ACTIVE` register remains read-only on DPU 6.10. Every
+  changed register is read back before the flush; a successful frame advance
+  permits a five-second visible window, followed by a bounded best-effort
+  restoration attempt through the same checked path and a final SMMU fault
+  inventory. Restoration is not guaranteed if the hardware stays busy or rejects
+  a write. VIG0, clocks, timing, reset, SMMU and `CTL_START` are never written,
+  and the allocation is retained while the diagnostic halts. This is a hardware
+  composition experiment, not shell integration, a general 2D accelerator, or
+  physical proof of the overlay until its on-device visual result is reported.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
@@ -180,8 +198,8 @@ Run all host and QEMU checks without accessing a physical phone:
 
 This runs 14 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
 selection/flush-planning tests, six SMMU layout/stream tests, five reversible
-heap-framebuffer guard tests, three DPU flip-alias tests, 11 FocalTech decoder
-tests, and 11 shell
+heap-framebuffer guard tests, three DPU flip-alias tests, 11 DMA0 overlay
+planning/guard tests, 11 FocalTech decoder tests, and 11 shell
 gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF
 layouts, creates the production Topaz image, and checks four graphical shell
@@ -334,15 +352,18 @@ NOX_DPU_SHADOW_PROBE=1 ./build.sh sm6225 release
 NOX_DPU_COMMIT_PROBE=1 ./build.sh sm6225 release
 NOX_SMMU_PROBE=1 ./build.sh sm6225 release
 NOX_HEAP_FB_PROBE=1 ./build.sh sm6225 release
+NOX_OVERLAY_PROBE=1 ./build.sh sm6225 release
 ```
 
-All five halt after displaying their results. The second performs one
+All six halt after displaying their results. The second performs one
 identical-address write only after all source guards pass. The third adds one
 selected-pipe `CTL_FLUSH` only after a correct readback and an idle flush
 register. The SMMU inventory only reads display stream mappings and selected
 context banks. The heap diagnostic alone temporarily selects a different VIG0
-source after all identity-path guards pass, then restores ABL. None enables
-hardware-accelerated rendering or tear-free page flipping.
+source after all identity-path guards pass, then restores ABL. The final overlay
+probe is exclusive with the other write diagnostics and adds the temporary DMA0
+composition described above. None enables a general hardware renderer or
+tear-free page flipping.
 
 ## microSD root filesystem
 

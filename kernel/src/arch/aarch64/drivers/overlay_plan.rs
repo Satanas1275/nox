@@ -14,11 +14,14 @@ pub const OVERLAY_STRIDE: u32 = OVERLAY_WIDTH as u32 * 4;
 pub const OVERLAY_BYTES: usize = OVERLAY_STRIDE as usize * OVERLAY_HEIGHT as usize;
 pub const ALLOCATION_ORDER: usize = 7;
 pub const ALLOCATION_BYTES: usize = 4096 << ALLOCATION_ORDER;
+pub const ABL_FRAMEBUFFER_BASE: u64 = 0x5c00_0000;
+pub const ABL_FRAMEBUFFER_BYTES: u64 =
+    PANEL_WIDTH as u64 * PANEL_HEIGHT as u64 * 4;
 
 pub const CLOCK_VIG0: u32 = 1 << 0;
 pub const CLOCK_DMA0: u32 = 1 << 8;
-pub const FETCH_VIG0: u32 = 1 << 16;
-pub const FETCH_DMA0: u32 = 1 << 0;
+pub const PIPE_ACTIVE_VIG0: u32 = 1 << 16;
+pub const PIPE_ACTIVE_DMA0: u32 = 1 << 0;
 pub const CTL_BORDER_OUT: u32 = 1 << 24;
 pub const VIG0_BASE_STAGE: u32 = 1 << 0;
 pub const DMA0_STAGE0: u32 = 2 << 18;
@@ -51,6 +54,7 @@ pub struct PipeState {
     pub output_xy: u32,
     pub operation_mode: u32,
     pub ubwc_control: u32,
+    pub multirect_mode: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -72,6 +76,7 @@ pub enum GuardError {
     Dma0ClockOff(u32),
     Vig0ClockOff(u32),
     Dma0NotInactive,
+    Dma0Multirect(u32),
     UnexpectedLayer(u32),
     UnexpectedLayerExtension(u32),
     UnexpectedLayerActive(u32),
@@ -109,7 +114,7 @@ pub struct OverlayPlan {
     pub unpack: u32,
     pub operation_mode: u32,
     pub ctl_layer0: u32,
-    pub ctl_fetch_pipe_active: u32,
+    pub ctl_pipe_active: u32,
     pub blend_operation: u32,
     pub constant_alpha: u32,
     pub flush_mask: u32,
@@ -144,6 +149,9 @@ pub const fn validate_abl_compositor(state: &CompositorState) -> Result<(), Guar
     {
         return Err(GuardError::Dma0NotInactive);
     }
+    if state.dma0.multirect_mode != 0 {
+        return Err(GuardError::Dma0Multirect(state.dma0.multirect_mode));
+    }
     if state.ctl_layer0 != EXPECTED_ABL_LAYER {
         return Err(GuardError::UnexpectedLayer(state.ctl_layer0));
     }
@@ -153,10 +161,11 @@ pub const fn validate_abl_compositor(state: &CompositorState) -> Result<(), Guar
     if state.ctl_layer_active != 1 {
         return Err(GuardError::UnexpectedLayerActive(state.ctl_layer_active));
     }
-    if state.ctl_fetch_pipe_active != FETCH_VIG0 {
+    // DPU 6.10 has no set_active_fetch_pipes op; keep FETCH read-only.
+    if state.ctl_fetch_pipe_active != 0 {
         return Err(GuardError::UnexpectedFetchActive(state.ctl_fetch_pipe_active));
     }
-    if state.ctl_pipe_active != 0 {
+    if state.ctl_pipe_active != PIPE_ACTIVE_VIG0 {
         return Err(GuardError::UnexpectedPipeActive(state.ctl_pipe_active));
     }
     if state.layer_output_size != pack_size(PANEL_WIDTH, PANEL_HEIGHT) {
@@ -188,10 +197,13 @@ pub const fn plan_overlay(
     if needed > allocation_bytes || allocation_bytes > ALLOCATION_BYTES {
         return Err(RectangleError::Allocation);
     }
+    let allocation_start = address as u64;
+    let allocation_end = allocation_start + allocation_bytes as u64;
+    let abl_end = ABL_FRAMEBUFFER_BASE + ABL_FRAMEBUFFER_BYTES;
     if address == 0
         || address & 0xfff != 0
-        || address == 0x5c00_0000
-        || address as usize + allocation_bytes > u32::MAX as usize + 1
+        || allocation_end > u32::MAX as u64 + 1
+        || (allocation_start < abl_end && ABL_FRAMEBUFFER_BASE < allocation_end)
     {
         return Err(RectangleError::Address);
     }
@@ -207,7 +219,7 @@ pub const fn plan_overlay(
         unpack: XRGB8888_UNPACK,
         operation_mode: LINEAR_OPMODE,
         ctl_layer0: state.ctl_layer0 | DMA0_STAGE0,
-        ctl_fetch_pipe_active: state.ctl_fetch_pipe_active | FETCH_DMA0,
+        ctl_pipe_active: state.ctl_pipe_active | PIPE_ACTIVE_DMA0,
         blend_operation: OPAQUE_BLEND_OPERATION,
         constant_alpha: OPAQUE_CONSTANT_ALPHA,
         flush_mask: FLUSH_DMA0_LM0_CTL,
@@ -248,6 +260,7 @@ mod tests {
                     output_xy: 0,
                     operation_mode: 0,
                     ubwc_control: 0,
+                    multirect_mode: 0,
                 }
             },
             clock_control0: CLOCK_VIG0 | CLOCK_DMA0,
@@ -255,8 +268,8 @@ mod tests {
             ctl_layer0: EXPECTED_ABL_LAYER,
             ctl_layer0_ext: 0,
             ctl_layer_active: 1,
-            ctl_fetch_pipe_active: FETCH_VIG0,
-            ctl_pipe_active: 0,
+            ctl_fetch_pipe_active: 0,
+            ctl_pipe_active: PIPE_ACTIVE_VIG0,
             layer_output_size: pack_size(PANEL_WIDTH, PANEL_HEIGHT),
         }
     }
@@ -281,7 +294,7 @@ mod tests {
     fn derives_only_the_expected_ctl_and_flush_changes() {
         let plan = plan_overlay(&valid_state(), RECTANGLE, 0x7100_0000, ALLOCATION_BYTES).unwrap();
         assert_eq!(plan.ctl_layer0, 0x0108_0001);
-        assert_eq!(plan.ctl_fetch_pipe_active, 0x0001_0001);
+        assert_eq!(plan.ctl_pipe_active, 0x0001_0001);
         assert_eq!(plan.flush_mask, 0x0002_0840);
         assert_eq!(plan.source_size, pack_size(320, 320));
         assert_eq!(plan.output_size, plan.source_size);
@@ -316,11 +329,27 @@ mod tests {
     }
 
     #[test]
+    fn rejects_dma0_multirect_state() {
+        for mode in [1, 2, 3, 4, 7] {
+            let state = CompositorState {
+                dma0: PipeState { multirect_mode: mode, ..valid_state().dma0 },
+                ..valid_state()
+            };
+            assert_eq!(
+                validate_abl_compositor(&state),
+                Err(GuardError::Dma0Multirect(mode))
+            );
+        }
+    }
+
+    #[test]
     fn rejects_unexpected_mixer_and_ctl_routing() {
         let layer = CompositorState { ctl_layer0: 0, ..valid_state() };
         assert_eq!(validate_abl_compositor(&layer), Err(GuardError::UnexpectedLayer(0)));
-        let fetch = CompositorState { ctl_fetch_pipe_active: 0, ..valid_state() };
-        assert_eq!(validate_abl_compositor(&fetch), Err(GuardError::UnexpectedFetchActive(0)));
+        let fetch = CompositorState { ctl_fetch_pipe_active: 1, ..valid_state() };
+        assert_eq!(validate_abl_compositor(&fetch), Err(GuardError::UnexpectedFetchActive(1)));
+        let pipes = CompositorState { ctl_pipe_active: 0, ..valid_state() };
+        assert_eq!(validate_abl_compositor(&pipes), Err(GuardError::UnexpectedPipeActive(0)));
         let size = CompositorState { layer_output_size: 0, ..valid_state() };
         assert_eq!(validate_abl_compositor(&size), Err(GuardError::UnexpectedMixerSize(0)));
     }
@@ -355,6 +384,54 @@ mod tests {
             plan_overlay(&valid_state(), RECTANGLE, 0x7100_0000, OVERLAY_BYTES - 1),
             Err(RectangleError::Allocation)
         );
+    }
+
+    #[test]
+    fn rejects_every_partial_abl_framebuffer_overlap() {
+        let abl_start = ABL_FRAMEBUFFER_BASE as u32;
+        let abl_end = (ABL_FRAMEBUFFER_BASE + ABL_FRAMEBUFFER_BYTES) as u32;
+        let abl_last_page = abl_end & !0xfff;
+        let abl_end_page = (abl_end + 0xfff) & !0xfff;
+        assert_eq!(ABL_FRAMEBUFFER_BYTES, 10_368_000);
+        for address in [
+            abl_start - ALLOCATION_BYTES as u32 + 0x1000,
+            abl_start - 0x1000,
+            abl_start,
+            abl_start + 0x1000,
+            abl_last_page - ALLOCATION_BYTES as u32 + 0x1000,
+            abl_last_page,
+        ] {
+            assert_eq!(
+                plan_overlay(&valid_state(), RECTANGLE, address, ALLOCATION_BYTES),
+                Err(RectangleError::Address)
+            );
+        }
+        assert!(plan_overlay(
+            &valid_state(),
+            RECTANGLE,
+            abl_start - ALLOCATION_BYTES as u32,
+            ALLOCATION_BYTES
+        )
+        .is_ok());
+        assert_eq!(abl_end & 0xfff, 0x400);
+        assert!(plan_overlay(&valid_state(), RECTANGLE, abl_end_page, ALLOCATION_BYTES).is_ok());
+    }
+
+    #[test]
+    fn rejects_address_space_overflow() {
+        for address in [u32::MAX & !0xfff, u32::MAX - ALLOCATION_BYTES as u32 + 0x1001] {
+            assert_eq!(
+                plan_overlay(&valid_state(), RECTANGLE, address, ALLOCATION_BYTES),
+                Err(RectangleError::Address)
+            );
+        }
+        assert!(plan_overlay(
+            &valid_state(),
+            RECTANGLE,
+            u32::MAX - ALLOCATION_BYTES as u32 + 1,
+            ALLOCATION_BYTES
+        )
+        .is_ok());
     }
 
     #[test]

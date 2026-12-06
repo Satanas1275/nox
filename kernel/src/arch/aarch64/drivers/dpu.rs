@@ -44,6 +44,7 @@ pub mod regs {
     pub const SSPP_SRC_OP_MODE: u64 = 0x038;
     pub const SSPP_UBWC_STATIC_CTRL: u64 = 0x044;
     pub const SSPP_FETCH_CONFIG: u64 = 0x048;
+    pub const SSPP_MULTIRECT_OPMODE: u64 = 0x170;
 
     pub const LM0: u64 = 0x44000;
     pub const LM_OP_MODE: u64 = 0x000;
@@ -94,6 +95,7 @@ pub struct PipeSnapshot {
     pub operation_mode: u32,
     pub ubwc_control: u32,
     pub fetch_config: u32,
+    pub multirect_mode: u32,
 }
 
 impl PipeSnapshot {
@@ -110,6 +112,7 @@ impl PipeSnapshot {
             operation_mode: read32(base + regs::SSPP_SRC_OP_MODE),
             ubwc_control: read32(base + regs::SSPP_UBWC_STATIC_CTRL),
             fetch_config: read32(base + regs::SSPP_FETCH_CONFIG),
+            multirect_mode: read32(base + regs::SSPP_MULTIRECT_OPMODE),
         }
     }
 

@@ -37,6 +37,8 @@ smmu_probe = ["dpu_probe"]
 heap_fb_probe = ["smmu_probe", "dpu_shadow_probe"]
 # Experimental EL0 double buffering through VIG0 source-only page flips.
 dpu_flip = ["smmu_probe", "dpu_shadow_probe"]
+# Guarded five-second DMA0/LM0 composition test with bounded ABL restoration.
+overlay_probe = ["smmu_probe"]
 
 [profile.dev]
 panic = "abort"

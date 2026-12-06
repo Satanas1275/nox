@@ -39,7 +39,13 @@ if [[ "${NOX_HEAP_FB_PROBE:-0}" == "1" && "${NOX_DPU_FLIP:-0}" == "1" ]]; then
     echo "error: choose either the halting heap probe or the EL0 flip shell" >&2
     exit 2
 fi
-if [[ "${NOX_DPU_PROBE:-0}" == "1" || "${NOX_DPU_SHADOW_PROBE:-0}" == "1" || "${NOX_DPU_COMMIT_PROBE:-0}" == "1" || "${NOX_SMMU_PROBE:-0}" == "1" || "${NOX_HEAP_FB_PROBE:-0}" == "1" || "${NOX_DPU_FLIP:-0}" == "1" ]]; then
+if [[ "${NOX_OVERLAY_PROBE:-0}" == "1" ]]; then
+    if [[ "${NOX_DPU_SHADOW_PROBE:-0}" == "1" || "${NOX_DPU_COMMIT_PROBE:-0}" == "1" || "${NOX_HEAP_FB_PROBE:-0}" == "1" || "${NOX_DPU_FLIP:-0}" == "1" ]]; then
+        echo "error: the overlay probe is exclusive with other DPU write diagnostics" >&2
+        exit 2
+    fi
+fi
+if [[ "${NOX_DPU_PROBE:-0}" == "1" || "${NOX_DPU_SHADOW_PROBE:-0}" == "1" || "${NOX_DPU_COMMIT_PROBE:-0}" == "1" || "${NOX_SMMU_PROBE:-0}" == "1" || "${NOX_HEAP_FB_PROBE:-0}" == "1" || "${NOX_DPU_FLIP:-0}" == "1" || "${NOX_OVERLAY_PROBE:-0}" == "1" ]]; then
     if [[ "$TARGET" != "sm6225" ]]; then
         echo "error: DPU probes are only valid for the physical sm6225 target" >&2
         exit 2
@@ -52,8 +58,11 @@ fi
 if [[ "${NOX_DPU_COMMIT_PROBE:-0}" == "1" ]]; then
     CARGO_ARGS+=(--features dpu_commit_probe)
 fi
-if [[ "${NOX_SMMU_PROBE:-0}" == "1" || "${NOX_HEAP_FB_PROBE:-0}" == "1" || "${NOX_DPU_FLIP:-0}" == "1" ]]; then
+if [[ "${NOX_SMMU_PROBE:-0}" == "1" || "${NOX_HEAP_FB_PROBE:-0}" == "1" || "${NOX_DPU_FLIP:-0}" == "1" || "${NOX_OVERLAY_PROBE:-0}" == "1" ]]; then
     CARGO_ARGS+=(--features smmu_probe)
+fi
+if [[ "${NOX_OVERLAY_PROBE:-0}" == "1" ]]; then
+    CARGO_ARGS+=(--features overlay_probe)
 fi
 if [[ "${NOX_HEAP_FB_PROBE:-0}" == "1" ]]; then
     CARGO_ARGS+=(--features heap_fb_probe)
