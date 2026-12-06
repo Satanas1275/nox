@@ -69,7 +69,9 @@ This is an early kernel, **not a complete operating system yet**.
 - A read-only SM6225 DPU 6.10 inventory records the live MDSS/MDP revisions,
   VIG0/DMA0 source pipes, layer mixer, ping-pong and interface timing left by
   ABL. It deliberately performs no reset or MMIO writes; this is preparation
-  for pipeline takeover, not active hardware acceleration.
+  for pipeline takeover, not active hardware acceleration. The physical probe is
+  opt-in with `NOX_DPU_PROBE=1 ./build.sh sm6225 release` while its firmware
+  compatibility is being checked. Normal Topaz builds never read these registers.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are

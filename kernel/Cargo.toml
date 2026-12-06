@@ -25,6 +25,8 @@ qemu_virt = []
 sm6225 = ["qemu_virt"]
 # Developer-only QEMU framebuffer test: skip absent SDHCI hardware.
 gfx_test = ["sm6225"]
+# Opt-in physical inventory: some firmware/display states may not permit these reads.
+dpu_probe = []
 
 [profile.dev]
 panic = "abort"

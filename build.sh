@@ -35,6 +35,13 @@ if [[ "$PROFILE" == "release" ]]; then
     CARGO_ARGS+=(--release)
     INIT_ARGS+=(--release)
 fi
+if [[ "${NOX_DPU_PROBE:-0}" == "1" ]]; then
+    if [[ "$TARGET" != "sm6225" ]]; then
+        echo "error: NOX_DPU_PROBE=1 is only valid for the physical sm6225 target" >&2
+        exit 2
+    fi
+    CARGO_ARGS+=(--features dpu_probe)
+fi
 
 echo "[0/5] Building freestanding userspace init..."
 cargo "${INIT_ARGS[@]}"
