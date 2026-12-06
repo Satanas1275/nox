@@ -70,8 +70,11 @@ sudo umount /mnt/nox-root
 Un ancien init reste compatible avec ce kernel, mais ignore le second alias et
 continue la copie plein écran : il ne permet donc pas de valider le flip. Le
 nouvel init conserve aussi l'ancien chemin pour les builds normaux et le repli
-si les gardes DPU/SMMU refusent l'initialisation. Le double buffering normal du
-shell n'a pas encore été testé physiquement ; le test se fera uniquement avec
+si les gardes DPU/SMMU refusent l'initialisation. Le propriétaire du Topaz a
+ensuite confirmé physiquement le statut de flip dans la page Display, plusieurs
+navigations carte/Back, le défilement et le tactile avec le nouvel init. Ce sont
+des résultats visuels rapportés, pas des captures automatiques de registres ; le
+multipoint physique n'a pas été confirmé séparément. Le test a utilisé uniquement
 `fastboot boot`, sans flash.
 
 Démonter la carte avant de la retirer :

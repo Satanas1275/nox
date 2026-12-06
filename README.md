@@ -72,7 +72,8 @@ This is an early kernel, **not a complete operating system yet**.
   inflating the SD file. The copy is **not vsync-synchronized** and is not
   tear-free page flipping. An opt-in physical Topaz experiment can instead map
   a guarded heap back buffer and alternate the VIG0 source between it and ABL;
-  see `NOX_DPU_FLIP=1` below. That path has not yet been tested on the phone.
+  see `NOX_DPU_FLIP=1` below. The user has confirmed this path on Topaz with
+  repeated shell navigation, scrolling, and touch interactions.
 - Kernel and init use Rust's `aarch64-unknown-none-softfloat` target. The build
   rejects NEON vector instructions until exception frames preserve FP/SIMD state;
   this also prevents release-only vectorized stores during early heap setup.
@@ -134,19 +135,22 @@ This is an early kernel, **not a complete operating system yet**.
   the old BSS/copy path is used. A failed commit disables further flips after a
   bounded restoration attempt. This build requires the new `/sbin/init` from the
   same build on microSD; an older init ignores the second alias and uses the copy
-  fallback. On Topaz, this flip-enabled kernel was physically booted with the
-  previous microSD init: the user confirmed that the shell and touch responded
-  normally through the copy fallback. The actual shell flip path remains
-  **implemented but not physically validated**, and neither tearing behavior nor
-  W^X has been separately verified
+  fallback. On Topaz, this flip-enabled kernel was first booted with the previous
+  microSD init, confirming the shell and touch through the copy fallback. After
+  installing the flip-aware init, the user confirmed the Display page's flip
+  status and successful repeated card/Back navigation, scrolling, and touch
+  interactions through the actual double-buffered path. These are user-reported
+  visual results rather than automated register captures. Tearing behavior and
+  W^X have not been separately verified
   on this physical variant. It is not DPU composition, 2D acceleration, Adreno
-  support, or a proven tear-free page-flip implementation. It cannot be combined
+  support, or a proven tear-free page-flip implementation. Physical multitouch
+  was not separately reported by this validation. It cannot be combined
   with the halting `NOX_HEAP_FB_PROBE=1` diagnostic.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
-CPU-rendered into the ABL framebuffer or, in the unvalidated opt-in flip build,
-a guarded heap back buffer while retaining ABL's display pipeline: there is no
+CPU-rendered into the ABL framebuffer or, in the opt-in flip build, a guarded
+heap back buffer while retaining ABL's display pipeline: there is no
 active DPU hardware compositor, 2D accelerator, or Adreno 3D driver. Wi-Fi, Bluetooth,
 modem/mobile data, GPS, motion, and ambient-light sensing are not implemented. Multiple processes,
 preemptive scheduling, and a full application environment are not implemented.
