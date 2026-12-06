@@ -26,6 +26,10 @@ This is an early kernel, **not a complete operating system yet**.
 - ABL accepts the generated Android boot image through `fastboot boot`.
 - An earlier hardware build displayed the eight early-boot framebuffer squares.
 - The relocated framebuffer-console image boots on the connected Topaz.
+- A guarded physical DPU test displayed a full-screen heap framebuffer outside
+  ABL's reservation for five seconds, then visibly restored the ABL diagnostic
+  screen. The SMMU remained read-only and the identity/bypass guards were
+  enforced before the VIG0 source write.
 - The user has confirmed physical microSD/ext4 loading of `/sbin/init`, the EL0
   graphical home screen, and working single-contact FocalTech touch on Topaz.
   The SDHCI driver configures GPIO88 card detect and SDCC2 clocks and preserves
@@ -108,9 +112,12 @@ This is an early kernel, **not a complete operating system yet**.
   source address and flush VIG0. It then restores `0x5c000000` through the same
   source-only path and rereads the SMMU. No SMMU, format, geometry, mixer,
   interface, clock, timing, reset or `CTL_START` write is present. The heap is
-  deliberately retained while the diagnostic halts. This image has not yet had
-  a physical visual confirmation; register readback alone cannot prove that the
-  panel displayed the heap pattern.
+  deliberately retained while the diagnostic halts. On Topaz, the user visually
+  confirmed the colored/black/white heap pattern for approximately five seconds,
+  followed by the restored ABL diagnostic log with no reported error. This
+  validates a temporary source switch and restoration, not accelerated rendering
+  or tear-free page flipping; register readback alone was not treated as visual
+  proof.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
