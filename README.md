@@ -72,7 +72,9 @@ This is an early kernel, **not a complete operating system yet**.
   ABL. It deliberately performs no reset or MMIO writes; this is preparation
   for pipeline takeover, not active hardware acceleration. The physical probe is
   opt-in with `NOX_DPU_PROBE=1 ./build.sh sm6225 release` while its firmware
-  compatibility is being checked. Normal Topaz builds never read these registers.
+  compatibility is being checked. This diagnostic displays the complete snapshot
+  and halts before touch/SD initialization so the values remain visible. Normal
+  Topaz builds never read these registers.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are

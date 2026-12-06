@@ -96,6 +96,7 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
         {
         // ABL owns the live panel/DSI pipeline. Inspect it without a reset so a
         // future DPU commit can reuse the working timing and source format.
+        fb_println!("[ .. ] Reading DPU registers; no writes or reset");
         let dpu = arch::aarch64::drivers::dpu::probe();
         fb_println!(
             "       DPU: MDSS={:#x} MDP={:#x} VBIF={:#x}",
@@ -119,6 +120,87 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             dpu.dma0.height(),
             dpu.dma0.is_linear()
         );
+        fb_println!(
+            "       VIG0: src={:#x} out={:#x} fmt={:#x} unpack={:#x}",
+            dpu.vig0.source_size,
+            dpu.vig0.output_size,
+            dpu.vig0.format,
+            dpu.vig0.unpack
+        );
+        fb_println!(
+            "       VIG0: op={:#x} ubwc={:#x}; DMA0: src={:#x} out={:#x}",
+            dpu.vig0.operation_mode,
+            dpu.vig0.ubwc_control,
+            dpu.dma0.source_size,
+            dpu.dma0.output_size
+        );
+        fb_println!(
+            "       DMA0: fmt={:#x} unpack={:#x} op={:#x} ubwc={:#x}",
+            dpu.dma0.format,
+            dpu.dma0.unpack,
+            dpu.dma0.operation_mode,
+            dpu.dma0.ubwc_control
+        );
+        fb_println!(
+            "       CLK: ctrl0={:#x} ctrl1={:#x}",
+            dpu.clock_control0,
+            dpu.clock_control1
+        );
+        fb_println!(
+            "       CTL: top={:#x} start={:#x} flush={:#x}",
+            dpu.ctl_top,
+            dpu.ctl_start,
+            dpu.ctl_flush
+        );
+        fb_println!(
+            "       CTL: layer0={:#x} active={:#x} pipes={:#x}",
+            dpu.ctl_layer0,
+            dpu.ctl_layer_active,
+            dpu.ctl_fetch_pipe_active
+        );
+        fb_println!(
+            "       CTL: intf={:#x} master={:#x}",
+            dpu.ctl_interface_active,
+            dpu.ctl_interface_master
+        );
+        fb_println!(
+            "       LM0: out={:#x} blend={:#x} alpha={:#x}",
+            dpu.layer_output_size,
+            dpu.layer_blend0_operation,
+            dpu.layer_blend0_constant_alpha
+        );
+        fb_println!(
+            "       PP0: tear={:#x} sync={:#x} dsc={:#x} refresh={:#x}",
+            dpu.pingpong_tear_check,
+            dpu.pingpong_sync_config_vsync,
+            dpu.pingpong_dsc_mode,
+            dpu.pingpong_autorefresh
+        );
+        fb_println!(
+            "       INTF1: cfg={:#x} enable={:#x} hsync={:#x}",
+            dpu.interface_config,
+            dpu.interface_timing_enable,
+            dpu.interface_hsync_control
+        );
+        fb_println!(
+            "       INTF1: vsync={:#x} pulse={:#x} lines={:#x}",
+            dpu.interface_vsync_period,
+            dpu.interface_vsync_pulse_width,
+            dpu.interface_frame_line_count_enable
+        );
+        fb_println!(
+            "       INTF1: hact={:#x} vstart={:#x} vend={:#x}",
+            dpu.interface_active_hctl,
+            dpu.interface_active_vertical_start,
+            dpu.interface_active_vertical_end
+        );
+        fb_console::set_color(fb_console::GREEN);
+        fb_println!("[DONE] DPU probe complete; all registers unchanged");
+        fb_println!("       Diagnostic halts before touch and microSD");
+        fb_console::set_color(fb_console::WHITE);
+        loop {
+            unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };
+        }
         }
 
         fb_println!("[ .. ] Probing FocalTech touch on GENI SE2");
