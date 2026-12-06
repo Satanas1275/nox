@@ -36,7 +36,8 @@ This is an early kernel, **not a complete operating system yet**.
 
 - Allocation-free framebuffer text console using ABL's simple-framebuffer.
 - Page-granular physical buddy heap reserved by the linker.
-- Polling SDHCI single-sector PIO reads for `mmc@4784000`.
+- Polling SDHCI single-sector PIO reads for `mmc@4784000`, with ARM64 physical-
+  counter deadlines rather than optimization-dependent iteration timeouts.
 - Read-only ext4 loader: MBR partition discovery, 32/64-bit group descriptors,
   extents, direct and indirect blocks.
 - ELF64/AArch64 parser and physical segment loading, with checked header/table

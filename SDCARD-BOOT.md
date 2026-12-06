@@ -105,6 +105,13 @@ avant leur lecture. Ce port suit U-Boot, et non le chemin d'horloge directe de
 Linux. La conservation des broches SDC2 a permis le démarrage microSD physique
 confirmé par l'utilisateur.
 
+Tous les polls utilisent le compteur physique ARM64 (`CNTPCT_EL0`) et non un
+nombre d'itérations : 100 ms pour le reset, les clocks et les inhibitions de
+commande, 1 s pour les réponses, la disponibilité de la carte et les lectures.
+Ainsi, l'optimisation release ne raccourcit plus les délais matériels. Les
+diagnostics distinguent reset, inhibition, ACMD41, réponse de commande, FIFO et
+fin de transfert.
+
 Les régulateurs L22A/L5A/L7A restent sous contrôle RPM et doivent encore être
 programmés par Nox pour un démarrage à froid autonome ; cette étape suppose que
 le bootloader les a laissés actifs. Bien que le pilote U-Boot demande VMMC/VQMMC,

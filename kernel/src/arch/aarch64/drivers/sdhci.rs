@@ -90,7 +90,15 @@ const CMD16: u16 = 16;
 const CMD17: u16 = 17;
 const CMD55: u16 = 55;
 const ACMD41: u16 = 41;
-const TIMEOUT: usize = 1_000_000;
+
+// Match U-Boot's real-time limits. Iteration-count timeouts made release builds
+// give up before the physical card was ready, while slower debug builds worked.
+const RESET_TIMEOUT_US: u64 = 100_000;
+const CLOCK_TIMEOUT_US: u64 = 100_000;
+const COMMAND_INHIBIT_TIMEOUT_US: u64 = 100_000;
+const COMMAND_STATUS_TIMEOUT_US: u64 = 1_000_000;
+const DATA_TIMEOUT_US: u64 = 1_000_000;
+const CARD_READY_TIMEOUT_US: u64 = 1_000_000;
 
 #[inline]
 fn read8(address: u64) -> u8 {
@@ -112,20 +120,37 @@ fn write16(address: u64, value: u16) {
     unsafe { core::ptr::write_volatile(address as *mut u16, value) }
 }
 
-fn wait_us(us: u64) {
-    let frequency: u64;
-    let start: u64;
-    unsafe {
-        core::arch::asm!("mrs {0}, cntfrq_el0", out(reg) frequency, options(nostack));
-        core::arch::asm!("mrs {0}, cntpct_el0", out(reg) start, options(nostack));
-    }
-    let ticks = us.saturating_mul(frequency.max(1)) / 1_000_000;
-    loop {
-        let now: u64;
-        unsafe { core::arch::asm!("mrs {0}, cntpct_el0", out(reg) now, options(nostack)) };
-        if now.wrapping_sub(start) >= ticks {
-            break;
+struct Deadline {
+    start: u64,
+    ticks: u64,
+}
+
+impl Deadline {
+    fn after_us(us: u64) -> Self {
+        let frequency: u64;
+        let start: u64;
+        unsafe {
+            core::arch::asm!("mrs {0}, cntfrq_el0", out(reg) frequency, options(nostack));
+            core::arch::asm!("mrs {0}, cntpct_el0", out(reg) start, options(nostack));
         }
+        Self {
+            start,
+            ticks: us.saturating_mul(frequency.max(1)) / 1_000_000,
+        }
+    }
+
+    fn expired(&self) -> bool {
+        let now: u64;
+        unsafe {
+            core::arch::asm!("mrs {0}, cntpct_el0", out(reg) now, options(nostack));
+        }
+        now.wrapping_sub(self.start) >= self.ticks
+    }
+}
+
+fn wait_us(us: u64) {
+    let deadline = Deadline::after_us(us);
+    while !deadline.expired() {
         core::hint::spin_loop();
     }
 }
@@ -153,14 +178,12 @@ fn configure_gcc() -> Result<(), SdError> {
     // 200 MHz core. Generic SDHCI subsequently derives the 400 kHz bus clock.
     if read32(GCC_GPLL0_STATUS) & (1 << 31) == 0 {
         write32(GCC_GPLL0_ENABLE_VOTE, read32(GCC_GPLL0_ENABLE_VOTE) | 1);
-        for _ in 0..TIMEOUT {
-            if read32(GCC_GPLL0_STATUS) & (1 << 31) != 0 {
-                break;
+        let deadline = Deadline::after_us(CLOCK_TIMEOUT_US);
+        while read32(GCC_GPLL0_STATUS) & (1 << 31) == 0 {
+            if deadline.expired() {
+                return Err(SdError::ClockTimeout);
             }
             core::hint::spin_loop();
-        }
-        if read32(GCC_GPLL0_STATUS) & (1 << 31) == 0 {
-            return Err(SdError::ClockTimeout);
         }
     }
     write32(GCC_SDCC2_APPS_CMD_RCGR + 8, 0);
@@ -172,7 +195,8 @@ fn configure_gcc() -> Result<(), SdError> {
         | (1 << 8);
     write32(GCC_SDCC2_APPS_CMD_RCGR + 4, config);
     write32(GCC_SDCC2_APPS_CMD_RCGR, read32(GCC_SDCC2_APPS_CMD_RCGR) | 1);
-    for _ in 0..TIMEOUT {
+    let deadline = Deadline::after_us(CLOCK_TIMEOUT_US);
+    loop {
         if read32(GCC_SDCC2_APPS_CMD_RCGR) & 1 == 0 {
             write32(GCC_SDCC2_AHB_CBCR, read32(GCC_SDCC2_AHB_CBCR) | 1);
             write32(GCC_SDCC2_APPS_CBCR, read32(GCC_SDCC2_APPS_CBCR) | 1);
@@ -185,9 +209,11 @@ fn configure_gcc() -> Result<(), SdError> {
             );
             return Ok(());
         }
+        if deadline.expired() {
+            return Err(SdError::ClockTimeout);
+        }
         core::hint::spin_loop();
     }
-    Err(SdError::ClockTimeout)
 }
 
 pub struct SdhciController {
@@ -268,19 +294,20 @@ impl SdhciController {
 
     fn reset(&self) -> Result<(), SdError> {
         write8(self.base + SDHCI_SOFTWARE_RESET, RESET_ALL);
-        for _ in 0..TIMEOUT {
-            if read8(self.base + SDHCI_SOFTWARE_RESET) & RESET_ALL == 0 {
-                return Ok(());
+        let deadline = Deadline::after_us(RESET_TIMEOUT_US);
+        while read8(self.base + SDHCI_SOFTWARE_RESET) & RESET_ALL != 0 {
+            if deadline.expired() {
+                sd_log!(
+                    "       SD: reset timeout reset={:#x} int={:#x} present={:#x}",
+                    read8(self.base + SDHCI_SOFTWARE_RESET),
+                    read32(self.base + SDHCI_INT_STATUS),
+                    read32(self.base + SDHCI_PRESENT_STATE)
+                );
+                return Err(SdError::ResetTimeout);
             }
             core::hint::spin_loop();
         }
-        sd_log!(
-            "       SD: reset timeout reset={:#x} int={:#x} present={:#x}",
-            read8(self.base + SDHCI_SOFTWARE_RESET),
-            read32(self.base + SDHCI_INT_STATUS),
-            read32(self.base + SDHCI_PRESENT_STATE)
-        );
-        Err(SdError::ResetTimeout)
+        Ok(())
     }
 
     fn enable_clock(&self, frequency: u32) -> Result<(), SdError> {
@@ -315,7 +342,8 @@ impl SdhciController {
             self.base + SDHCI_CLOCK_CONTROL,
             clock_control | CLOCK_INTERNAL_EN,
         );
-        for _ in 0..TIMEOUT {
+        let deadline = Deadline::after_us(CLOCK_TIMEOUT_US);
+        loop {
             if read16(self.base + SDHCI_CLOCK_CONTROL) & CLOCK_INTERNAL_STABLE != 0 {
                 let clock = clock_control | CLOCK_INTERNAL_EN | CLOCK_SD_EN;
                 write16(self.base + SDHCI_CLOCK_CONTROL, clock);
@@ -326,9 +354,11 @@ impl SdhciController {
                 );
                 return Ok(());
             }
+            if deadline.expired() {
+                return Err(SdError::ClockTimeout);
+            }
             core::hint::spin_loop();
         }
-        Err(SdError::ClockTimeout)
     }
 
     fn card_init(&mut self) -> Result<(), SdError> {
@@ -337,7 +367,8 @@ impl SdhciController {
 
         let mut ready = false;
         let mut last_ocr = 0;
-        for _ in 0..1000 {
+        let deadline = Deadline::after_us(CARD_READY_TIMEOUT_US);
+        loop {
             self.send_command(
                 CMD55,
                 self.rca << 16,
@@ -345,14 +376,15 @@ impl SdhciController {
             )?;
             let response = self.send_command(ACMD41, 0x40ff_8000, RESPONSE_48)?;
             last_ocr = response[0];
-            if response[0] & (1 << 31) == 0 {
-                wait_us(1_000);
-            }
             if response[0] & (1 << 31) != 0 {
                 self.high_capacity = response[0] & (1 << 30) != 0;
                 ready = true;
                 break;
             }
+            if deadline.expired() {
+                break;
+            }
+            wait_us(1_000);
         }
         if !ready {
             sd_log!(
@@ -385,26 +417,25 @@ impl SdhciController {
     }
 
     fn send_command(&self, command: u16, argument: u32, flags: u16) -> Result<[u32; 4], SdError> {
-        for _ in 0..TIMEOUT {
-            if read32(self.base + SDHCI_PRESENT_STATE) & PRESENT_CMD_INHIBIT == 0 {
-                break;
+        let inhibit_deadline = Deadline::after_us(COMMAND_INHIBIT_TIMEOUT_US);
+        while read32(self.base + SDHCI_PRESENT_STATE) & PRESENT_CMD_INHIBIT != 0 {
+            if inhibit_deadline.expired() {
+                sd_log!(
+                    "       SD: CMD{} inhibit timeout int={:#x} present={:#x}",
+                    command,
+                    read32(self.base + SDHCI_INT_STATUS),
+                    read32(self.base + SDHCI_PRESENT_STATE)
+                );
+                return Err(SdError::CommandInhibitTimeout);
             }
             core::hint::spin_loop();
-        }
-        if read32(self.base + SDHCI_PRESENT_STATE) & PRESENT_CMD_INHIBIT != 0 {
-            sd_log!(
-                "       SD: CMD{} inhibit timeout int={:#x} present={:#x}",
-                command,
-                read32(self.base + SDHCI_INT_STATUS),
-                read32(self.base + SDHCI_PRESENT_STATE)
-            );
-            return Err(SdError::CommandInhibitTimeout);
         }
 
         write32(self.base + SDHCI_ARGUMENT, argument);
         write16(self.base + SDHCI_COMMAND, (command << 8) | flags);
 
-        for _ in 0..TIMEOUT {
+        let status_deadline = Deadline::after_us(COMMAND_STATUS_TIMEOUT_US);
+        loop {
             let status = read32(self.base + SDHCI_INT_STATUS);
             // This controller can omit the command-complete interrupt for an
             // R1b response; U-Boot accepts DAT lines becoming idle instead.
@@ -432,6 +463,9 @@ impl SdhciController {
                 wait_us(1_000);
                 return Ok(response);
             }
+            if status_deadline.expired() {
+                break;
+            }
             core::hint::spin_loop();
         }
         sd_log!(
@@ -448,26 +482,21 @@ impl SdhciController {
         if !self.initialized {
             return Err(SdError::NotInitialized);
         }
-        for _ in 0..TIMEOUT {
-            if read32(self.base + SDHCI_PRESENT_STATE)
-                & (PRESENT_CMD_INHIBIT | PRESENT_DATA_INHIBIT)
-                == 0
-            {
-                break;
-            }
-            core::hint::spin_loop();
-        }
-        if read32(self.base + SDHCI_PRESENT_STATE)
+        let inhibit_deadline = Deadline::after_us(COMMAND_INHIBIT_TIMEOUT_US);
+        while read32(self.base + SDHCI_PRESENT_STATE)
             & (PRESENT_CMD_INHIBIT | PRESENT_DATA_INHIBIT)
             != 0
         {
-            sd_log!(
-                "       SD: sector {} inhibit timeout int={:#x} present={:#x}",
-                block,
-                read32(self.base + SDHCI_INT_STATUS),
-                read32(self.base + SDHCI_PRESENT_STATE)
-            );
-            return Err(SdError::ReadTimeout);
+            if inhibit_deadline.expired() {
+                sd_log!(
+                    "       SD: sector {} inhibit timeout int={:#x} present={:#x}",
+                    block,
+                    read32(self.base + SDHCI_INT_STATUS),
+                    read32(self.base + SDHCI_PRESENT_STATE)
+                );
+                return Err(SdError::ReadTimeout);
+            }
+            core::hint::spin_loop();
         }
 
         write16(self.base + SDHCI_BLOCK_SIZE, 512);
@@ -488,12 +517,16 @@ impl SdhciController {
 
         // Drain the FIFO before waiting for transfer-complete: the controller
         // may not finish the transfer while its PIO buffer is still full.
-        for _ in 0..TIMEOUT {
+        let fifo_deadline = Deadline::after_us(DATA_TIMEOUT_US);
+        loop {
             let status = read32(self.base + SDHCI_INT_STATUS);
             if status & INT_ERROR != 0 {
                 return Err(SdError::DataFailed);
             }
             if status & INT_BUFFER_READ_READY != 0 {
+                break;
+            }
+            if fifo_deadline.expired() {
                 break;
             }
             core::hint::spin_loop();
@@ -512,7 +545,8 @@ impl SdhciController {
             word.copy_from_slice(&data);
         }
 
-        for _ in 0..TIMEOUT {
+        let completion_deadline = Deadline::after_us(DATA_TIMEOUT_US);
+        loop {
             let status = read32(self.base + SDHCI_INT_STATUS);
             if status & INT_ERROR != 0 {
                 return Err(SdError::DataFailed);
@@ -523,6 +557,9 @@ impl SdhciController {
                     INT_BUFFER_READ_READY | INT_DATA_END,
                 );
                 return Ok(());
+            }
+            if completion_deadline.expired() {
+                break;
             }
             core::hint::spin_loop();
         }
