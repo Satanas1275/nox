@@ -3,14 +3,16 @@
 //! ABL has already initialized the panel, DSI link, clocks and display timing
 //! when Nox starts. The first step toward hardware composition is therefore to
 //! inspect that live pipeline without resetting it. Normal builds and the basic
-//! inventory contain no MMIO writes. A separate, stronger diagnostic opt-in can
-//! rewrite only an identical, fully validated source address; it never commits
-//! a frame or takes over the pipeline.
+//! inventory contain no MMIO writes. Stronger diagnostic opt-ins can rewrite
+//! only an identical, fully validated source address and then flush just that
+//! source pipe. They never change the framebuffer, timing or CTL_START state.
 
 use super::super::registers::mmio::read32;
 #[cfg(feature = "dpu_shadow_probe")]
 use super::super::registers::mmio::write32;
 use super::super::registers::sm6225::{DPU_BASE, DPU_VBIF_BASE, MDSS_BASE};
+#[cfg(feature = "dpu_commit_probe")]
+use super::super::timer;
 use super::dpu_plan;
 
 /// Register offsets for the single-display DPU 6.10 configuration on SM6225.
@@ -55,10 +57,17 @@ pub mod regs {
     pub const INTF_ACTIVE_V_END_F0: u64 = 0x034;
     pub const INTF_ACTIVE_HCTL: u64 = 0x040;
     pub const INTF_FRAME_LINE_COUNT_EN: u64 = 0x0a8;
+    pub const INTF_FRAME_COUNT: u64 = 0x0ac;
+    pub const INTF_LINE_COUNT: u64 = 0x0b0;
 
     pub const PINGPONG0: u64 = 0x70000;
     pub const PP_TEAR_CHECK_EN: u64 = 0x000;
     pub const PP_SYNC_CONFIG_VSYNC: u64 = 0x004;
+    pub const PP_SYNC_CONFIG_HEIGHT: u64 = 0x008;
+    pub const PP_VSYNC_INIT_VAL: u64 = 0x010;
+    pub const PP_INT_COUNT_VAL: u64 = 0x014;
+    pub const PP_OUT_LINE_COUNT: u64 = 0x028;
+    pub const PP_LINE_COUNT: u64 = 0x02c;
     pub const PP_DSC_MODE: u64 = 0x0a0;
     pub const PP_AUTOREFRESH_CONFIG: u64 = 0x030;
 
@@ -139,6 +148,11 @@ pub struct Snapshot {
     pub pingpong_sync_config_vsync: u32,
     pub pingpong_dsc_mode: u32,
     pub pingpong_autorefresh: u32,
+    pub pingpong_sync_height: u32,
+    pub pingpong_vsync_initial: u32,
+    pub pingpong_interrupt_count: u32,
+    pub pingpong_output_line_count: u32,
+    pub pingpong_line_count: u32,
     pub interface_config: u32,
     pub interface_timing_enable: u32,
     pub interface_hsync_control: u32,
@@ -148,6 +162,8 @@ pub struct Snapshot {
     pub interface_active_vertical_start: u32,
     pub interface_active_vertical_end: u32,
     pub interface_frame_line_count_enable: u32,
+    pub interface_frame_count: u32,
+    pub interface_line_count: u32,
     pub vig0: PipeSnapshot,
     pub dma0: PipeSnapshot,
 }
@@ -176,6 +192,11 @@ pub fn probe() -> Snapshot {
         pingpong_sync_config_vsync: read32(DPU_BASE + regs::PINGPONG0 + regs::PP_SYNC_CONFIG_VSYNC),
         pingpong_dsc_mode: read32(DPU_BASE + regs::PINGPONG0 + regs::PP_DSC_MODE),
         pingpong_autorefresh: read32(DPU_BASE + regs::PINGPONG0 + regs::PP_AUTOREFRESH_CONFIG),
+        pingpong_sync_height: read32(DPU_BASE + regs::PINGPONG0 + regs::PP_SYNC_CONFIG_HEIGHT),
+        pingpong_vsync_initial: read32(DPU_BASE + regs::PINGPONG0 + regs::PP_VSYNC_INIT_VAL),
+        pingpong_interrupt_count: read32(DPU_BASE + regs::PINGPONG0 + regs::PP_INT_COUNT_VAL),
+        pingpong_output_line_count: read32(DPU_BASE + regs::PINGPONG0 + regs::PP_OUT_LINE_COUNT),
+        pingpong_line_count: read32(DPU_BASE + regs::PINGPONG0 + regs::PP_LINE_COUNT),
         interface_config: read32(DPU_BASE + regs::INTF1 + regs::INTF_CONFIG),
         interface_timing_enable: read32(DPU_BASE + regs::INTF1 + regs::INTF_TIMING_ENGINE_EN),
         interface_hsync_control: read32(DPU_BASE + regs::INTF1 + regs::INTF_HSYNC_CTL),
@@ -191,6 +212,8 @@ pub fn probe() -> Snapshot {
         interface_frame_line_count_enable: read32(
             DPU_BASE + regs::INTF1 + regs::INTF_FRAME_LINE_COUNT_EN,
         ),
+        interface_frame_count: read32(DPU_BASE + regs::INTF1 + regs::INTF_FRAME_COUNT),
+        interface_line_count: read32(DPU_BASE + regs::INTF1 + regs::INTF_LINE_COUNT),
         vig0: PipeSnapshot::read(DPU_BASE + regs::VIG0),
         dma0: PipeSnapshot::read(DPU_BASE + regs::DMA0),
     }
@@ -215,6 +238,60 @@ pub fn verify_shadow_address(
     write32(register, before);
     let after = read32(register);
     Ok((pipe, before, after))
+}
+
+#[cfg(feature = "dpu_commit_probe")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommitError {
+    Selection(dpu_plan::SelectionError),
+    Validation(dpu_plan::CommitError),
+}
+
+#[cfg(feature = "dpu_commit_probe")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommitReport {
+    pub pipe: dpu_plan::Pipe,
+    pub address: u32,
+    pub flush_mask: u32,
+    pub flush_immediate: u32,
+    pub flush_after_50ms: u32,
+    pub source_after: u32,
+}
+
+/// Commit an identical source address through the source pipe's flush bit.
+///
+/// This is the first diagnostic that can cross a real DPU frame boundary. It
+/// does not change the address, geometry, pixel format, mixer, interface,
+/// DSC, clocks, timing, reset or CTL_START. A failed shadow readback or any
+/// already pending DPU flush prevents the CTL write.
+#[cfg(feature = "dpu_commit_probe")]
+pub fn commit_identical_frame(snapshot: &Snapshot) -> Result<CommitReport, CommitError> {
+    let (pipe, before, after) =
+        verify_shadow_address(snapshot).map_err(CommitError::Selection)?;
+    let flush_register = DPU_BASE + regs::CTL0 + regs::CTL_FLUSH;
+    let pending = read32(flush_register);
+    let flush_mask = dpu_plan::validate_source_commit(pipe, before, after, pending)
+        .map_err(CommitError::Validation)?;
+
+    unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
+    write32(flush_register, flush_mask);
+    unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
+    let flush_immediate = read32(flush_register);
+    timer::busy_wait_ms(50);
+    let flush_after_50ms = read32(flush_register);
+    let source_after = read32(match pipe {
+        dpu_plan::Pipe::Vig0 => DPU_BASE + regs::VIG0,
+        dpu_plan::Pipe::Dma0 => DPU_BASE + regs::DMA0,
+    } + regs::SSPP_SRC0_ADDR);
+
+    Ok(CommitReport {
+        pipe,
+        address: after,
+        flush_mask,
+        flush_immediate,
+        flush_after_50ms,
+        source_after,
+    })
 }
 
 /// Retained for the generic driver dispatcher. Initialization is intentionally

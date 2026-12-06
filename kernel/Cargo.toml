@@ -29,6 +29,8 @@ gfx_test = ["sm6225"]
 dpu_probe = []
 # Stronger opt-in: rewrite only an identical, fully validated ABL source address.
 dpu_shadow_probe = ["dpu_probe"]
+# Commit only that identical source through its own CTL_FLUSH bit; no CTL_START.
+dpu_commit_probe = ["dpu_shadow_probe"]
 
 [profile.dev]
 panic = "abort"

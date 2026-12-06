@@ -15,7 +15,7 @@ rustc --edition=2024 --test kernel/src/fs/host_tests.rs \
   -o build-output/nox-ext4-tests
 build-output/nox-ext4-tests
 
-printf '\n== DPU shadow-selection tests ==\n'
+printf '\n== DPU selection and flush-planning tests ==\n'
 rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/dpu_plan.rs \
   -o build-output/nox-dpu-plan-tests
 build-output/nox-dpu-plan-tests

@@ -52,6 +52,39 @@ pub const fn select_framebuffer_pipe(
     }
 }
 
+/// CTL_FLUSH assignments used by DPU v5+ (including DPU 6.10 on SM6225).
+/// INTF, DSC and other blocks have separate flush registers and are not part
+/// of this minimal source-only diagnostic.
+pub const fn source_flush_mask(pipe: Pipe) -> u32 {
+    match pipe {
+        Pipe::Vig0 => 1 << 0,
+        Pipe::Dma0 => 1 << 11,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommitError {
+    SourceChanged { before: u32, after: u32 },
+    FlushPending(u32),
+}
+
+/// Validate the live values between the shadow write and the source-only flush.
+/// Any outstanding flush, including one for another block, aborts the probe.
+pub const fn validate_source_commit(
+    pipe: Pipe,
+    before: u32,
+    after: u32,
+    pending_flush: u32,
+) -> Result<u32, CommitError> {
+    if before != ABL_FRAMEBUFFER_ADDRESS || after != before {
+        return Err(CommitError::SourceChanged { before, after });
+    }
+    if pending_flush != 0 {
+        return Err(CommitError::FlushPending(pending_flush));
+    }
+    Ok(source_flush_mask(pipe))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,5 +172,59 @@ mod tests {
             ..matching()
         };
         assert!(source.is_exact_abl_framebuffer());
+    }
+
+    #[test]
+    fn source_flush_masks_touch_only_the_selected_pipe() {
+        assert_eq!(source_flush_mask(Pipe::Vig0), 0x0000_0001);
+        assert_eq!(source_flush_mask(Pipe::Dma0), 0x0000_0800);
+        assert_ne!(source_flush_mask(Pipe::Vig0), source_flush_mask(Pipe::Dma0));
+        // CTL_START and the CTL/LM0 flush bits must stay out of this probe.
+        for pipe in [Pipe::Vig0, Pipe::Dma0] {
+            assert_eq!(source_flush_mask(pipe) & ((1 << 6) | (1 << 17)), 0);
+        }
+    }
+
+    #[test]
+    fn commit_requires_an_unchanged_abl_address_and_an_idle_flush_register() {
+        assert_eq!(
+            validate_source_commit(
+                Pipe::Vig0,
+                ABL_FRAMEBUFFER_ADDRESS,
+                ABL_FRAMEBUFFER_ADDRESS,
+                0,
+            ),
+            Ok(1)
+        );
+        assert_eq!(
+            validate_source_commit(Pipe::Vig0, 0x1234, 0x1234, 0),
+            Err(CommitError::SourceChanged {
+                before: 0x1234,
+                after: 0x1234,
+            })
+        );
+        assert_eq!(
+            validate_source_commit(
+                Pipe::Vig0,
+                ABL_FRAMEBUFFER_ADDRESS,
+                ABL_FRAMEBUFFER_ADDRESS + 4,
+                0,
+            ),
+            Err(CommitError::SourceChanged {
+                before: ABL_FRAMEBUFFER_ADDRESS,
+                after: ABL_FRAMEBUFFER_ADDRESS + 4,
+            })
+        );
+        for pending in [1, 1 << 11, 1 << 31] {
+            assert_eq!(
+                validate_source_commit(
+                    Pipe::Vig0,
+                    ABL_FRAMEBUFFER_ADDRESS,
+                    ABL_FRAMEBUFFER_ADDRESS,
+                    pending,
+                ),
+                Err(CommitError::FlushPending(pending))
+            );
+        }
     }
 }

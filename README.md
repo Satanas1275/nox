@@ -81,8 +81,16 @@ This is an early kernel, **not a complete operating system yet**.
   address, 1080x2400 source/output geometry, 4320-byte stride and linear mode
   exactly match ABL's framebuffer. It rewrites the same source address and reads
   it back, without any CTL flush, format, clock, timing or reset write. Missing
-  or ambiguous matches skip all MMIO writes. This tests shadow-register access,
-  not hardware composition, DMA or page flipping.
+  or ambiguous matches skip all MMIO writes. The physical VIG0 readback was
+  `0x5c000000`, as expected. This tests shadow-register access, not hardware
+  composition, DMA or page flipping.
+- `NOX_DPU_COMMIT_PROBE=1` extends that diagnostic with one source-only flush.
+  After a successful identical-address readback and only while `CTL_FLUSH` is
+  completely idle, it writes VIG0's bit 0 (or DMA0's bit 11), waits 50 ms and
+  checks that the flush cleared and the source address stayed unchanged. It
+  never writes `CTL_START`, LM/CTL/INTF/DSC flush bits, a different address,
+  geometry, format, clocks, timing or reset. This is a minimal physical commit
+  experiment, not a completed DPU driver or hardware-accelerated rendering.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
@@ -114,8 +122,8 @@ Run all host and QEMU checks without accessing a physical phone:
 ./tools/check.sh
 ```
 
-This runs 14 ELF parser tests, 14 ext4 parser/driver tests, six DPU
-shadow-selection tests, 11 FocalTech decoder tests, and 11 shell
+This runs 14 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
+selection/flush-planning tests, 11 FocalTech decoder tests, and 11 shell
 gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF
 layouts, creates the production Topaz image, and checks four graphical shell
@@ -259,17 +267,20 @@ experimental. Add `release` instead of `debug` for an optimized build. Physical
 Topaz images are linked at `0x70080000`, the address where this ABL places the
 payload; Rust vtables and other absolute pointers require that exact base.
 
-The read-only DPU inventory and the stronger identical-address shadow diagnostic
-are separate opt-ins:
+The read-only DPU inventory, identical-address shadow diagnostic and
+source-only identical-frame commit are separate opt-ins:
 
 ```bash
 NOX_DPU_PROBE=1 ./build.sh sm6225 release
 NOX_DPU_SHADOW_PROBE=1 ./build.sh sm6225 release
+NOX_DPU_COMMIT_PROBE=1 ./build.sh sm6225 release
 ```
 
-Both halt after displaying their results. The second command performs one
-identical-address write only after all source guards pass; neither command is a
-DPU takeover and neither enables hardware acceleration.
+All three halt after displaying their results. The second performs one
+identical-address write only after all source guards pass. The third adds one
+selected-pipe `CTL_FLUSH` only after a correct readback and an idle flush
+register. None changes the displayed buffer or enables hardware-accelerated
+rendering.
 
 ## microSD root filesystem
 

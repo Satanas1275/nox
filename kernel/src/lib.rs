@@ -177,6 +177,17 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             dpu.pingpong_autorefresh
         );
         fb_println!(
+            "       PP0: height={:#x} init={:#x} int={:#x}",
+            dpu.pingpong_sync_height,
+            dpu.pingpong_vsync_initial,
+            dpu.pingpong_interrupt_count
+        );
+        fb_println!(
+            "       PP0: output-line={} write-line={}",
+            dpu.pingpong_output_line_count,
+            dpu.pingpong_line_count
+        );
+        fb_println!(
             "       INTF1: cfg={:#x} enable={:#x} hsync={:#x}",
             dpu.interface_config,
             dpu.interface_timing_enable,
@@ -194,7 +205,12 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             dpu.interface_active_vertical_start,
             dpu.interface_active_vertical_end
         );
-        #[cfg(feature = "dpu_shadow_probe")]
+        fb_println!(
+            "       INTF1: frames={} current-line={}",
+            dpu.interface_frame_count,
+            dpu.interface_line_count
+        );
+        #[cfg(all(feature = "dpu_shadow_probe", not(feature = "dpu_commit_probe")))]
         {
             fb_println!("[ .. ] Shadow test: identical source address only");
             match arch::aarch64::drivers::dpu::verify_shadow_address(&dpu) {
@@ -219,6 +235,45 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                 }
                 Err(error) => {
                     fb_println!("[SKIP] Shadow test: {:?}; no MMIO writes", error);
+                }
+            }
+        }
+        #[cfg(feature = "dpu_commit_probe")]
+        {
+            fb_println!("[ .. ] Identical commit: selected source flush only");
+            match arch::aarch64::drivers::dpu::commit_identical_frame(&dpu) {
+                Ok(report) => {
+                    fb_println!(
+                        "       {:?}: mask={:#x} flush now={:#x} after50ms={:#x}",
+                        report.pipe,
+                        report.flush_mask,
+                        report.flush_immediate,
+                        report.flush_after_50ms
+                    );
+                    if report.flush_after_50ms & report.flush_mask == 0
+                        && report.source_after == report.address
+                    {
+                        fb_console::set_color(fb_console::GREEN);
+                        fb_println!(
+                            "[DONE] {:?} identical commit; addr={:#x}; no CTL_START",
+                            report.pipe,
+                            report.source_after
+                        );
+                    } else {
+                        fb_console::set_color(fb_console::RED);
+                        fb_println!(
+                            "[WARN] {:?} commit: addr={:#x} flush={:#x}",
+                            report.pipe,
+                            report.source_after,
+                            report.flush_after_50ms
+                        );
+                    }
+                    fb_console::set_color(fb_console::WHITE);
+                }
+                Err(error) => {
+                    fb_console::set_color(fb_console::RED);
+                    fb_println!("[SKIP] Identical commit: {:?}; no CTL flush", error);
+                    fb_console::set_color(fb_console::WHITE);
                 }
             }
         }
