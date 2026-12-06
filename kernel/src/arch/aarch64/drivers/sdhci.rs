@@ -274,7 +274,13 @@ impl SdhciController {
             }
             core::hint::spin_loop();
         }
-        Err(SdError::Timeout)
+        sd_log!(
+            "       SD: reset timeout reset={:#x} int={:#x} present={:#x}",
+            read8(self.base + SDHCI_SOFTWARE_RESET),
+            read32(self.base + SDHCI_INT_STATUS),
+            read32(self.base + SDHCI_PRESENT_STATE)
+        );
+        Err(SdError::ResetTimeout)
     }
 
     fn enable_clock(&self, frequency: u32) -> Result<(), SdError> {
@@ -330,6 +336,7 @@ impl SdhciController {
         self.send_command(CMD8, 0x1aa, RESPONSE_48 | CMD_CRC_ENABLE | CMD_INDEX_CHECK)?;
 
         let mut ready = false;
+        let mut last_ocr = 0;
         for _ in 0..1000 {
             self.send_command(
                 CMD55,
@@ -337,6 +344,7 @@ impl SdhciController {
                 RESPONSE_48 | CMD_CRC_ENABLE | CMD_INDEX_CHECK,
             )?;
             let response = self.send_command(ACMD41, 0x40ff_8000, RESPONSE_48)?;
+            last_ocr = response[0];
             if response[0] & (1 << 31) == 0 {
                 wait_us(1_000);
             }
@@ -347,7 +355,13 @@ impl SdhciController {
             }
         }
         if !ready {
-            return Err(SdError::Timeout);
+            sd_log!(
+                "       SD: ACMD41 not ready OCR={:#x} int={:#x} present={:#x}",
+                last_ocr,
+                read32(self.base + SDHCI_INT_STATUS),
+                read32(self.base + SDHCI_PRESENT_STATE)
+            );
+            return Err(SdError::CardReadyTimeout);
         }
 
         self.send_command(CMD2, 0, RESPONSE_136 | CMD_CRC_ENABLE)?;
@@ -378,7 +392,13 @@ impl SdhciController {
             core::hint::spin_loop();
         }
         if read32(self.base + SDHCI_PRESENT_STATE) & PRESENT_CMD_INHIBIT != 0 {
-            return Err(SdError::Timeout);
+            sd_log!(
+                "       SD: CMD{} inhibit timeout int={:#x} present={:#x}",
+                command,
+                read32(self.base + SDHCI_INT_STATUS),
+                read32(self.base + SDHCI_PRESENT_STATE)
+            );
+            return Err(SdError::CommandInhibitTimeout);
         }
 
         write32(self.base + SDHCI_ARGUMENT, argument);
@@ -441,7 +461,13 @@ impl SdhciController {
             & (PRESENT_CMD_INHIBIT | PRESENT_DATA_INHIBIT)
             != 0
         {
-            return Err(SdError::Timeout);
+            sd_log!(
+                "       SD: sector {} inhibit timeout int={:#x} present={:#x}",
+                block,
+                read32(self.base + SDHCI_INT_STATUS),
+                read32(self.base + SDHCI_PRESENT_STATE)
+            );
+            return Err(SdError::ReadTimeout);
         }
 
         write16(self.base + SDHCI_BLOCK_SIZE, 512);
@@ -473,7 +499,13 @@ impl SdhciController {
             core::hint::spin_loop();
         }
         if read32(self.base + SDHCI_INT_STATUS) & INT_BUFFER_READ_READY == 0 {
-            return Err(SdError::Timeout);
+            sd_log!(
+                "       SD: sector {} FIFO timeout int={:#x} present={:#x}",
+                block,
+                read32(self.base + SDHCI_INT_STATUS),
+                read32(self.base + SDHCI_PRESENT_STATE)
+            );
+            return Err(SdError::ReadTimeout);
         }
         for word in buffer.chunks_exact_mut(4) {
             let data = read32(self.base + SDHCI_BUFFER).to_le_bytes();
@@ -494,7 +526,13 @@ impl SdhciController {
             }
             core::hint::spin_loop();
         }
-        Err(SdError::Timeout)
+        sd_log!(
+            "       SD: sector {} completion timeout int={:#x} present={:#x}",
+            block,
+            read32(self.base + SDHCI_INT_STATUS),
+            read32(self.base + SDHCI_PRESENT_STATE)
+        );
+        Err(SdError::ReadTimeout)
     }
 }
 
@@ -502,6 +540,10 @@ impl SdhciController {
 pub enum SdError {
     NoCard,
     Timeout,
+    ResetTimeout,
+    CommandInhibitTimeout,
+    CardReadyTimeout,
+    ReadTimeout,
     ClockTimeout,
     InvalidCard,
     CommandFailed,
