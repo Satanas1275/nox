@@ -21,12 +21,14 @@ pub mod regs {
 
     pub const CTL0: u64 = 0x01000;
     pub const CTL_LAYER0: u64 = 0x000;
+    pub const CTL_LAYER0_EXT: u64 = 0x040;
     pub const CTL_TOP: u64 = 0x014;
     pub const CTL_FLUSH: u64 = 0x018;
     pub const CTL_START: u64 = 0x01c;
     pub const CTL_INTF_ACTIVE: u64 = 0x0f4;
     pub const CTL_FETCH_PIPE_ACTIVE: u64 = 0x0fc;
     pub const CTL_LAYER_ACTIVE: u64 = 0x130;
+    pub const CTL_PIPE_ACTIVE: u64 = 0x12c;
     pub const CTL_INTF_MASTER: u64 = 0x134;
 
     pub const VIG0: u64 = 0x04000;
@@ -41,9 +43,13 @@ pub mod regs {
     pub const SSPP_SRC_UNPACK_PATTERN: u64 = 0x034;
     pub const SSPP_SRC_OP_MODE: u64 = 0x038;
     pub const SSPP_UBWC_STATIC_CTRL: u64 = 0x044;
+    pub const SSPP_FETCH_CONFIG: u64 = 0x048;
 
     pub const LM0: u64 = 0x44000;
+    pub const LM_OP_MODE: u64 = 0x000;
     pub const LM_OUT_SIZE: u64 = 0x004;
+    pub const LM_BORDER_COLOR0: u64 = 0x008;
+    pub const LM_BORDER_COLOR1: u64 = 0x010;
     pub const LM_BLEND0_OP: u64 = 0x020;
     pub const LM_BLEND0_CONST_ALPHA: u64 = 0x024;
 
@@ -80,11 +86,14 @@ pub struct PipeSnapshot {
     pub address: u32,
     pub stride: u32,
     pub source_size: u32,
+    pub source_xy: u32,
     pub output_size: u32,
+    pub output_xy: u32,
     pub format: u32,
     pub unpack: u32,
     pub operation_mode: u32,
     pub ubwc_control: u32,
+    pub fetch_config: u32,
 }
 
 impl PipeSnapshot {
@@ -93,11 +102,14 @@ impl PipeSnapshot {
             address: read32(base + regs::SSPP_SRC0_ADDR),
             stride: read32(base + regs::SSPP_SRC_YSTRIDE0),
             source_size: read32(base + regs::SSPP_SRC_SIZE),
+            source_xy: read32(base + regs::SSPP_SRC_XY),
             output_size: read32(base + regs::SSPP_OUT_SIZE),
+            output_xy: read32(base + regs::SSPP_OUT_XY),
             format: read32(base + regs::SSPP_SRC_FORMAT),
             unpack: read32(base + regs::SSPP_SRC_UNPACK_PATTERN),
             operation_mode: read32(base + regs::SSPP_SRC_OP_MODE),
             ubwc_control: read32(base + regs::SSPP_UBWC_STATIC_CTRL),
+            fetch_config: read32(base + regs::SSPP_FETCH_CONFIG),
         }
     }
 
@@ -137,11 +149,16 @@ pub struct Snapshot {
     pub ctl_start: u32,
     pub ctl_flush: u32,
     pub ctl_layer0: u32,
+    pub ctl_layer0_ext: u32,
     pub ctl_layer_active: u32,
     pub ctl_fetch_pipe_active: u32,
+    pub ctl_pipe_active: u32,
     pub ctl_interface_active: u32,
     pub ctl_interface_master: u32,
+    pub layer_operation_mode: u32,
     pub layer_output_size: u32,
+    pub layer_border_color0: u32,
+    pub layer_border_color1: u32,
     pub layer_blend0_operation: u32,
     pub layer_blend0_constant_alpha: u32,
     pub pingpong_tear_check: u32,
@@ -181,11 +198,16 @@ pub fn probe() -> Snapshot {
         ctl_start: read32(DPU_BASE + regs::CTL0 + regs::CTL_START),
         ctl_flush: read32(DPU_BASE + regs::CTL0 + regs::CTL_FLUSH),
         ctl_layer0: read32(DPU_BASE + regs::CTL0 + regs::CTL_LAYER0),
+        ctl_layer0_ext: read32(DPU_BASE + regs::CTL0 + regs::CTL_LAYER0_EXT),
         ctl_layer_active: read32(DPU_BASE + regs::CTL0 + regs::CTL_LAYER_ACTIVE),
         ctl_fetch_pipe_active: read32(DPU_BASE + regs::CTL0 + regs::CTL_FETCH_PIPE_ACTIVE),
+        ctl_pipe_active: read32(DPU_BASE + regs::CTL0 + regs::CTL_PIPE_ACTIVE),
         ctl_interface_active: read32(DPU_BASE + regs::CTL0 + regs::CTL_INTF_ACTIVE),
         ctl_interface_master: read32(DPU_BASE + regs::CTL0 + regs::CTL_INTF_MASTER),
+        layer_operation_mode: read32(DPU_BASE + regs::LM0 + regs::LM_OP_MODE),
         layer_output_size: read32(DPU_BASE + regs::LM0 + regs::LM_OUT_SIZE),
+        layer_border_color0: read32(DPU_BASE + regs::LM0 + regs::LM_BORDER_COLOR0),
+        layer_border_color1: read32(DPU_BASE + regs::LM0 + regs::LM_BORDER_COLOR1),
         layer_blend0_operation: read32(DPU_BASE + regs::LM0 + regs::LM_BLEND0_OP),
         layer_blend0_constant_alpha: read32(DPU_BASE + regs::LM0 + regs::LM_BLEND0_CONST_ALPHA),
         pingpong_tear_check: read32(DPU_BASE + regs::PINGPONG0 + regs::PP_TEAR_CHECK_EN),

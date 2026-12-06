@@ -144,18 +144,27 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             dpu.vig0.unpack
         );
         fb_println!(
-            "       VIG0: op={:#x} ubwc={:#x}; DMA0: src={:#x} out={:#x}",
+            "       VIG0: xy={:#x}/{:#x} op={:#x} ubwc={:#x} fetch={:#x}",
+            dpu.vig0.source_xy,
+            dpu.vig0.output_xy,
             dpu.vig0.operation_mode,
             dpu.vig0.ubwc_control,
-            dpu.dma0.source_size,
-            dpu.dma0.output_size
+            dpu.vig0.fetch_config
         );
         fb_println!(
-            "       DMA0: fmt={:#x} unpack={:#x} op={:#x} ubwc={:#x}",
+            "       DMA0: src={:#x} out={:#x} xy={:#x}/{:#x}",
+            dpu.dma0.source_size,
+            dpu.dma0.output_size,
+            dpu.dma0.source_xy,
+            dpu.dma0.output_xy
+        );
+        fb_println!(
+            "       DMA0: fmt={:#x} unpack={:#x} op={:#x} ubwc={:#x} fetch={:#x}",
             dpu.dma0.format,
             dpu.dma0.unpack,
             dpu.dma0.operation_mode,
-            dpu.dma0.ubwc_control
+            dpu.dma0.ubwc_control,
+            dpu.dma0.fetch_config
         );
         fb_println!(
             "       CLK: ctrl0={:#x} ctrl1={:#x}",
@@ -169,10 +178,15 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             dpu.ctl_flush
         );
         fb_println!(
-            "       CTL: layer0={:#x} active={:#x} pipes={:#x}",
+            "       CTL: layer0={:#x} ext={:#x} active={:#x}",
             dpu.ctl_layer0,
-            dpu.ctl_layer_active,
-            dpu.ctl_fetch_pipe_active
+            dpu.ctl_layer0_ext,
+            dpu.ctl_layer_active
+        );
+        fb_println!(
+            "       CTL: fetch={:#x} pipe-active={:#x}",
+            dpu.ctl_fetch_pipe_active,
+            dpu.ctl_pipe_active
         );
         fb_println!(
             "       CTL: intf={:#x} master={:#x}",
@@ -180,10 +194,16 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             dpu.ctl_interface_master
         );
         fb_println!(
-            "       LM0: out={:#x} blend={:#x} alpha={:#x}",
+            "       LM0: op={:#x} out={:#x} blend={:#x} alpha={:#x}",
+            dpu.layer_operation_mode,
             dpu.layer_output_size,
             dpu.layer_blend0_operation,
             dpu.layer_blend0_constant_alpha
+        );
+        fb_println!(
+            "       LM0: border0={:#x} border1={:#x}",
+            dpu.layer_border_color0,
+            dpu.layer_border_color1
         );
         fb_println!(
             "       PP0: tear={:#x} sync={:#x} dsc={:#x} refresh={:#x}",

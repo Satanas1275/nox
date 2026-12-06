@@ -35,6 +35,11 @@ rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/flip_plan.rs \
   -o build-output/nox-flip-plan-tests
 build-output/nox-flip-plan-tests
 
+printf '\n== Reversible DMA0 overlay planning tests ==\n'
+rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/overlay_plan.rs \
+  -o build-output/nox-overlay-plan-tests
+build-output/nox-overlay-plan-tests
+
 printf '\n== FocalTech protocol tests ==\n'
 rustc --edition=2024 --test kernel/src/input/focaltech.rs \
   -o build-output/nox-focaltech-tests

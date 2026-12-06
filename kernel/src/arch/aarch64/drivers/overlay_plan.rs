@@ -1,0 +1,375 @@
+//! Pure planning and guards for the reversible SM6225 DMA0 overlay probe.
+//!
+//! ABL keeps ownership of clocks, timing, the interface and the VIG0 base
+//! layer. This module only derives a bounded linear XRGB DMA0 plane and the
+//! minimum LM0/CTL changes needed to place it above that base layer.
+
+pub const PANEL_WIDTH: u16 = 1080;
+pub const PANEL_HEIGHT: u16 = 2400;
+pub const OVERLAY_WIDTH: u16 = 320;
+pub const OVERLAY_HEIGHT: u16 = 320;
+pub const OVERLAY_X: u16 = 380;
+pub const OVERLAY_Y: u16 = 1040;
+pub const OVERLAY_STRIDE: u32 = OVERLAY_WIDTH as u32 * 4;
+pub const OVERLAY_BYTES: usize = OVERLAY_STRIDE as usize * OVERLAY_HEIGHT as usize;
+pub const ALLOCATION_ORDER: usize = 7;
+pub const ALLOCATION_BYTES: usize = 4096 << ALLOCATION_ORDER;
+
+pub const CLOCK_VIG0: u32 = 1 << 0;
+pub const CLOCK_DMA0: u32 = 1 << 8;
+pub const FETCH_VIG0: u32 = 1 << 16;
+pub const FETCH_DMA0: u32 = 1 << 0;
+pub const CTL_BORDER_OUT: u32 = 1 << 24;
+pub const VIG0_BASE_STAGE: u32 = 1 << 0;
+pub const DMA0_STAGE0: u32 = 2 << 18;
+pub const EXPECTED_ABL_LAYER: u32 = CTL_BORDER_OUT | VIG0_BASE_STAGE;
+pub const FLUSH_DMA0_LM0_CTL: u32 = (1 << 11) | (1 << 6) | (1 << 17);
+
+// dpu_hw_sspp_setup_format(): four 8-bit components, four unpacked elements,
+// tight packing and four bytes per pixel. XRGB leaves SRCC3_EN clear.
+pub const XRGB8888_FORMAT: u32 = (3 << 6)
+    | (3 << 4)
+    | (3 << 2)
+    | 3
+    | ((4 - 1) << 12)
+    | (1 << 17)
+    | ((4 - 1) << 9);
+pub const XRGB8888_UNPACK: u32 = (3 << 24) | (2 << 16) | (1 << 8);
+pub const LINEAR_OPMODE: u32 = 1 << 31; // MDSS_MDP_OP_PE_OVERRIDE, no UBWC.
+
+// DRM_MODE_BLEND_PIXEL_NONE / !format->alpha_enable on DPU < v12.
+pub const OPAQUE_BLEND_OPERATION: u32 = 1 << 8; // FG const + BG const.
+pub const OPAQUE_CONSTANT_ALPHA: u32 = 0x00ff_0000; // FG=0xffff, BG=0.
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PipeState {
+    pub address: u32,
+    pub stride: u32,
+    pub source_size: u32,
+    pub source_xy: u32,
+    pub output_size: u32,
+    pub output_xy: u32,
+    pub operation_mode: u32,
+    pub ubwc_control: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CompositorState {
+    pub dma0: PipeState,
+    pub clock_control0: u32,
+    pub ctl_flush: u32,
+    pub ctl_layer0: u32,
+    pub ctl_layer0_ext: u32,
+    pub ctl_layer_active: u32,
+    pub ctl_fetch_pipe_active: u32,
+    pub ctl_pipe_active: u32,
+    pub layer_output_size: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GuardError {
+    FlushPending(u32),
+    Dma0ClockOff(u32),
+    Vig0ClockOff(u32),
+    Dma0NotInactive,
+    UnexpectedLayer(u32),
+    UnexpectedLayerExtension(u32),
+    UnexpectedLayerActive(u32),
+    UnexpectedFetchActive(u32),
+    UnexpectedPipeActive(u32),
+    UnexpectedMixerSize(u32),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RectangleError {
+    Empty,
+    OutOfBounds,
+    Stride,
+    Allocation,
+    Address,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Rectangle {
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OverlayPlan {
+    pub address: u32,
+    pub stride: u32,
+    pub source_size: u32,
+    pub source_xy: u32,
+    pub output_size: u32,
+    pub output_xy: u32,
+    pub format: u32,
+    pub unpack: u32,
+    pub operation_mode: u32,
+    pub ctl_layer0: u32,
+    pub ctl_fetch_pipe_active: u32,
+    pub blend_operation: u32,
+    pub constant_alpha: u32,
+    pub flush_mask: u32,
+}
+
+pub const fn pack_size(width: u16, height: u16) -> u32 {
+    ((height as u32) << 16) | width as u32
+}
+
+pub const fn pack_xy(x: u16, y: u16) -> u32 {
+    ((y as u32) << 16) | x as u32
+}
+
+pub const fn validate_abl_compositor(state: &CompositorState) -> Result<(), GuardError> {
+    if state.ctl_flush != 0 {
+        return Err(GuardError::FlushPending(state.ctl_flush));
+    }
+    if state.clock_control0 & CLOCK_DMA0 == 0 {
+        return Err(GuardError::Dma0ClockOff(state.clock_control0));
+    }
+    if state.clock_control0 & CLOCK_VIG0 == 0 {
+        return Err(GuardError::Vig0ClockOff(state.clock_control0));
+    }
+    if state.dma0.address != 0
+        || state.dma0.stride & 0xffff != 0
+        || state.dma0.source_size != 0
+        || state.dma0.source_xy != 0
+        || state.dma0.output_size != 0
+        || state.dma0.output_xy != 0
+        || state.dma0.operation_mode & 1 != 0
+        || state.dma0.ubwc_control != 0
+    {
+        return Err(GuardError::Dma0NotInactive);
+    }
+    if state.ctl_layer0 != EXPECTED_ABL_LAYER {
+        return Err(GuardError::UnexpectedLayer(state.ctl_layer0));
+    }
+    if state.ctl_layer0_ext != 0 {
+        return Err(GuardError::UnexpectedLayerExtension(state.ctl_layer0_ext));
+    }
+    if state.ctl_layer_active != 1 {
+        return Err(GuardError::UnexpectedLayerActive(state.ctl_layer_active));
+    }
+    if state.ctl_fetch_pipe_active != FETCH_VIG0 {
+        return Err(GuardError::UnexpectedFetchActive(state.ctl_fetch_pipe_active));
+    }
+    if state.ctl_pipe_active != 0 {
+        return Err(GuardError::UnexpectedPipeActive(state.ctl_pipe_active));
+    }
+    if state.layer_output_size != pack_size(PANEL_WIDTH, PANEL_HEIGHT) {
+        return Err(GuardError::UnexpectedMixerSize(state.layer_output_size));
+    }
+    Ok(())
+}
+
+pub const fn plan_overlay(
+    state: &CompositorState,
+    rectangle: Rectangle,
+    address: u32,
+    allocation_bytes: usize,
+) -> Result<OverlayPlan, RectangleError> {
+    if rectangle.width == 0 || rectangle.height == 0 {
+        return Err(RectangleError::Empty);
+    }
+    if rectangle.x > PANEL_WIDTH
+        || rectangle.y > PANEL_HEIGHT
+        || rectangle.width > PANEL_WIDTH - rectangle.x
+        || rectangle.height > PANEL_HEIGHT - rectangle.y
+    {
+        return Err(RectangleError::OutOfBounds);
+    }
+    if OVERLAY_STRIDE < rectangle.width as u32 * 4 || OVERLAY_STRIDE & 63 != 0 {
+        return Err(RectangleError::Stride);
+    }
+    let needed = OVERLAY_STRIDE as usize * rectangle.height as usize;
+    if needed > allocation_bytes || allocation_bytes > ALLOCATION_BYTES {
+        return Err(RectangleError::Allocation);
+    }
+    if address == 0
+        || address & 0xfff != 0
+        || address == 0x5c00_0000
+        || address as usize + allocation_bytes > u32::MAX as usize + 1
+    {
+        return Err(RectangleError::Address);
+    }
+    // The caller must validate_abl_compositor immediately before using this plan.
+    Ok(OverlayPlan {
+        address,
+        stride: OVERLAY_STRIDE,
+        source_size: pack_size(rectangle.width, rectangle.height),
+        source_xy: 0,
+        output_size: pack_size(rectangle.width, rectangle.height),
+        output_xy: pack_xy(rectangle.x, rectangle.y),
+        format: XRGB8888_FORMAT,
+        unpack: XRGB8888_UNPACK,
+        operation_mode: LINEAR_OPMODE,
+        ctl_layer0: state.ctl_layer0 | DMA0_STAGE0,
+        ctl_fetch_pipe_active: state.ctl_fetch_pipe_active | FETCH_DMA0,
+        blend_operation: OPAQUE_BLEND_OPERATION,
+        constant_alpha: OPAQUE_CONSTANT_ALPHA,
+        flush_mask: FLUSH_DMA0_LM0_CTL,
+    })
+}
+
+/// Opaque high-contrast test tile. Its four corners and central quadrants make
+/// clipping, channel order and source/destination geometry visible at once.
+pub const fn test_pixel(x: usize, y: usize) -> u32 {
+    if x >= OVERLAY_WIDTH as usize || y >= OVERLAY_HEIGHT as usize {
+        return 0;
+    }
+    if x < 16 || y < 16 || x + 16 >= OVERLAY_WIDTH as usize || y + 16 >= OVERLAY_HEIGHT as usize {
+        return 0xffff_ffff;
+    }
+    match ((x * 2 / OVERLAY_WIDTH as usize), (y * 2 / OVERLAY_HEIGHT as usize)) {
+        (0, 0) => 0xffff_4040,
+        (1, 0) => 0xff40_d070,
+        (0, 1) => 0xff40_c0ff,
+        _ => 0xffb0_60ff,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn valid_state() -> CompositorState {
+        CompositorState {
+            dma0: PipeState {
+                operation_mode: LINEAR_OPMODE,
+                ..PipeState {
+                    address: 0,
+                    stride: 0,
+                    source_size: 0,
+                    source_xy: 0,
+                    output_size: 0,
+                    output_xy: 0,
+                    operation_mode: 0,
+                    ubwc_control: 0,
+                }
+            },
+            clock_control0: CLOCK_VIG0 | CLOCK_DMA0,
+            ctl_flush: 0,
+            ctl_layer0: EXPECTED_ABL_LAYER,
+            ctl_layer0_ext: 0,
+            ctl_layer_active: 1,
+            ctl_fetch_pipe_active: FETCH_VIG0,
+            ctl_pipe_active: 0,
+            layer_output_size: pack_size(PANEL_WIDTH, PANEL_HEIGHT),
+        }
+    }
+
+    const RECTANGLE: Rectangle = Rectangle {
+        x: OVERLAY_X,
+        y: OVERLAY_Y,
+        width: OVERLAY_WIDTH,
+        height: OVERLAY_HEIGHT,
+    };
+
+    #[test]
+    fn derives_reference_xrgb_and_blend_constants() {
+        assert_eq!(XRGB8888_FORMAT, 0x0002_36ff);
+        assert_eq!(XRGB8888_UNPACK, 0x0302_0100);
+        assert_eq!(LINEAR_OPMODE, 0x8000_0000);
+        assert_eq!(OPAQUE_BLEND_OPERATION, 0x0000_0100);
+        assert_eq!(OPAQUE_CONSTANT_ALPHA, 0x00ff_0000);
+    }
+
+    #[test]
+    fn derives_only_the_expected_ctl_and_flush_changes() {
+        let plan = plan_overlay(&valid_state(), RECTANGLE, 0x7100_0000, ALLOCATION_BYTES).unwrap();
+        assert_eq!(plan.ctl_layer0, 0x0108_0001);
+        assert_eq!(plan.ctl_fetch_pipe_active, 0x0001_0001);
+        assert_eq!(plan.flush_mask, 0x0002_0840);
+        assert_eq!(plan.source_size, pack_size(320, 320));
+        assert_eq!(plan.output_size, plan.source_size);
+        assert_eq!(plan.source_xy, 0);
+        assert_eq!(plan.output_xy, pack_xy(380, 1040));
+        assert_eq!(plan.stride, 1280);
+        assert_eq!(plan.stride & 63, 0);
+    }
+
+    #[test]
+    fn rejects_busy_or_unclocked_hardware() {
+        let busy = CompositorState { ctl_flush: 1 << 11, ..valid_state() };
+        assert_eq!(validate_abl_compositor(&busy), Err(GuardError::FlushPending(1 << 11)));
+        let no_dma = CompositorState { clock_control0: CLOCK_VIG0, ..valid_state() };
+        assert_eq!(validate_abl_compositor(&no_dma), Err(GuardError::Dma0ClockOff(CLOCK_VIG0)));
+        let no_vig = CompositorState { clock_control0: CLOCK_DMA0, ..valid_state() };
+        assert_eq!(validate_abl_compositor(&no_vig), Err(GuardError::Vig0ClockOff(CLOCK_DMA0)));
+    }
+
+    #[test]
+    fn rejects_an_active_or_compressed_dma0() {
+        let active = CompositorState {
+            dma0: PipeState { address: 0x7100_0000, ..valid_state().dma0 },
+            ..valid_state()
+        };
+        assert_eq!(validate_abl_compositor(&active), Err(GuardError::Dma0NotInactive));
+        let compressed = CompositorState {
+            dma0: PipeState { operation_mode: 1, ..valid_state().dma0 },
+            ..valid_state()
+        };
+        assert_eq!(validate_abl_compositor(&compressed), Err(GuardError::Dma0NotInactive));
+    }
+
+    #[test]
+    fn rejects_unexpected_mixer_and_ctl_routing() {
+        let layer = CompositorState { ctl_layer0: 0, ..valid_state() };
+        assert_eq!(validate_abl_compositor(&layer), Err(GuardError::UnexpectedLayer(0)));
+        let fetch = CompositorState { ctl_fetch_pipe_active: 0, ..valid_state() };
+        assert_eq!(validate_abl_compositor(&fetch), Err(GuardError::UnexpectedFetchActive(0)));
+        let size = CompositorState { layer_output_size: 0, ..valid_state() };
+        assert_eq!(validate_abl_compositor(&size), Err(GuardError::UnexpectedMixerSize(0)));
+    }
+
+    #[test]
+    fn bounds_rectangles_to_the_panel() {
+        for rectangle in [
+            Rectangle { width: 0, ..RECTANGLE },
+            Rectangle { height: 0, ..RECTANGLE },
+            Rectangle { x: 1080, width: 1, ..RECTANGLE },
+            Rectangle { x: 1079, width: 2, ..RECTANGLE },
+            Rectangle { y: 2399, height: 2, ..RECTANGLE },
+        ] {
+            assert!(plan_overlay(&valid_state(), rectangle, 0x7100_0000, ALLOCATION_BYTES).is_err());
+        }
+        let corner = Rectangle { x: 760, y: 2080, width: 320, height: 320 };
+        assert!(plan_overlay(&valid_state(), corner, 0x7100_0000, ALLOCATION_BYTES).is_ok());
+    }
+
+    #[test]
+    fn rejects_unaligned_addresses_and_short_allocations() {
+        assert_eq!(OVERLAY_BYTES, 409_600);
+        assert_eq!(ALLOCATION_BYTES, 524_288);
+        assert!(OVERLAY_BYTES <= ALLOCATION_BYTES);
+        for address in [0, 0x7100_0001] {
+            assert_eq!(
+                plan_overlay(&valid_state(), RECTANGLE, address, ALLOCATION_BYTES),
+                Err(RectangleError::Address)
+            );
+        }
+        assert_eq!(
+            plan_overlay(&valid_state(), RECTANGLE, 0x7100_0000, OVERLAY_BYTES - 1),
+            Err(RectangleError::Allocation)
+        );
+    }
+
+    #[test]
+    fn pattern_is_opaque_and_distinguishes_channels_and_corners() {
+        assert_eq!(test_pixel(0, 0), 0xffff_ffff);
+        assert_eq!(test_pixel(319, 319), 0xffff_ffff);
+        assert_eq!(test_pixel(80, 80), 0xffff_4040);
+        assert_eq!(test_pixel(240, 80), 0xff40_d070);
+        assert_eq!(test_pixel(80, 240), 0xff40_c0ff);
+        assert_eq!(test_pixel(240, 240), 0xffb0_60ff);
+        assert_eq!(test_pixel(320, 0), 0);
+        for y in [0, 80, 240, 319] {
+            for x in [0, 80, 240, 319] {
+                assert_eq!(test_pixel(x, y) >> 24, 0xff);
+            }
+        }
+    }
+}
