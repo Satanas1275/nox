@@ -149,7 +149,7 @@ impl ElfBinary {
         }
 
         // Parse program headers
-        let mut segments = Vec::new();
+        let mut segments: Vec<ElfSegment> = Vec::new();
         let phdr_offset = header.e_phoff as usize;
         let phdr_size = header.e_phentsize as usize;
         let phdr_count = header.e_phnum as usize;
@@ -174,11 +174,34 @@ impl ElfBinary {
             // allocation sized by p_memsz.
             if phdr.p_type == PhdrType::Load as u32 {
                 // User code never needs a writable and executable mapping.
+                // p_align is either unspecified (0/1) or a power of two, and
+                // file/memory offsets must be congruent modulo that alignment.
+                let invalid_alignment = phdr.p_align > 1
+                    && (!phdr.p_align.is_power_of_two()
+                        || phdr.p_vaddr & (phdr.p_align - 1)
+                            != phdr.p_offset & (phdr.p_align - 1));
                 if phdr.p_flags & 0x3 == 0x3
                     || phdr.p_filesz > phdr.p_memsz
                     || phdr.p_vaddr.checked_add(phdr.p_memsz).is_none()
+                    || invalid_alignment
                 {
                     return Err(ElfError::InvalidSegment);
+                }
+                if phdr.p_memsz != 0 {
+                    let first_page = phdr.p_vaddr & !4095;
+                    let last_page = (phdr.p_vaddr + phdr.p_memsz - 1) & !4095;
+                    for other in &segments {
+                        if other.memsz == 0 {
+                            continue;
+                        }
+                        let other_first = other.vaddr & !4095;
+                        let other_last = (other.vaddr + other.memsz - 1) & !4095;
+                        // A 4 KiB mapping has one permission set. Even disjoint
+                        // byte ranges cannot safely share it across ELF segments.
+                        if first_page <= other_last && other_first <= last_page {
+                            return Err(ElfError::OverlappingSegments);
+                        }
+                    }
                 }
                 let file_end = phdr
                     .p_offset
@@ -197,6 +220,15 @@ impl ElfBinary {
                     data: segment_data,
                 });
             }
+        }
+
+        let has_entry = segments.iter().any(|segment| {
+            segment.flags & 1 != 0
+                && header.e_entry >= segment.vaddr
+                && header.e_entry < segment.vaddr + segment.memsz
+        });
+        if !has_entry {
+            return Err(ElfError::NoEntryPoint);
         }
 
         Ok(ElfBinary {
@@ -287,6 +319,8 @@ pub enum ElfError {
     InvalidHeader,
     InvalidPhdr,
     InvalidSegment,
+    OverlappingSegments,
+    NoEntryPoint,
     OutOfMemory,
 }
 
@@ -351,7 +385,7 @@ mod tests {
         put64(data, 80, 0x0040_0000);
         put64(data, 96, file_size);
         put64(data, 104, memory_size);
-        put64(data, 112, 4096);
+        put64(data, 112, 1);
     }
 
     #[test]
@@ -441,5 +475,80 @@ mod tests {
         let mut data = image();
         load_segment(&mut data, 132, 8, 8);
         assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidSegment);
+    }
+
+    #[test]
+    fn validates_load_segment_alignment_and_file_memory_congruence() {
+        let mut data = image();
+        load_segment(&mut data, 120, 4, 8);
+        put64(&mut data, 112, 4096);
+        assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidSegment);
+
+        let mut data = image();
+        load_segment(&mut data, 120, 4, 8);
+        put64(&mut data, 112, 3);
+        assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidSegment);
+
+        let mut data = vec![0u8; 8192];
+        data[..136].copy_from_slice(&image());
+        load_segment(&mut data, 4096, 4, 8);
+        put64(&mut data, 112, 4096);
+        assert!(ElfBinary::parse(&data).is_ok());
+    }
+
+    #[test]
+    fn rejects_two_load_segments_sharing_a_permissions_page() {
+        let mut data = vec![0u8; 256];
+        data[..136].copy_from_slice(&image());
+        put16(&mut data, 56, 2);
+        load_segment(&mut data, 192, 4, 4);
+
+        let second = 120;
+        put32(&mut data, second, PhdrType::Load as u32);
+        put32(&mut data, second + 4, 6);
+        put64(&mut data, second + 8, 196);
+        put64(&mut data, second + 16, 0x0040_0800);
+        put64(&mut data, second + 32, 4);
+        put64(&mut data, second + 40, 4);
+        put64(&mut data, second + 48, 1);
+        assert_eq!(
+            ElfBinary::parse(&data).unwrap_err(),
+            ElfError::OverlappingSegments
+        );
+    }
+
+    #[test]
+    fn accepts_segments_on_distinct_pages() {
+        let mut data = vec![0u8; 256];
+        data[..136].copy_from_slice(&image());
+        put16(&mut data, 56, 2);
+        load_segment(&mut data, 192, 4, 4);
+
+        let second = 120;
+        put32(&mut data, second, PhdrType::Load as u32);
+        put32(&mut data, second + 4, 6);
+        put64(&mut data, second + 8, 196);
+        put64(&mut data, second + 16, 0x0040_1000);
+        put64(&mut data, second + 32, 4);
+        put64(&mut data, second + 40, 4);
+        put64(&mut data, second + 48, 1);
+        assert!(ElfBinary::parse(&data).is_ok());
+    }
+
+    #[test]
+    fn rejects_an_entry_outside_executable_memory() {
+        let mut data = image();
+        load_segment(&mut data, 120, 4, 8);
+        put64(&mut data, 24, 0x0040_1000);
+        assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::NoEntryPoint);
+
+        let mut data = image();
+        load_segment(&mut data, 120, 4, 8);
+        put32(&mut data, 68, 6);
+        assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::NoEntryPoint);
+
+        let mut data = image();
+        put16(&mut data, 56, 0);
+        assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::NoEntryPoint);
     }
 }

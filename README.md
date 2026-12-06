@@ -42,7 +42,9 @@ This is an early kernel, **not a complete operating system yet**.
   extents, direct and indirect blocks.
 - ELF64/AArch64 parser and physical segment loading, with checked header/table
   arithmetic, executable-header/version validation, W^X segment enforcement,
-  bounded file ranges, `filesz <= memsz`, and zeroed BSS tails.
+  alignment/congruence checks, rejection of segments sharing a permissions page,
+  executable-entry validation, bounded file ranges, `filesz <= memsz`, and zeroed
+  BSS tails.
 - Bounded FocalTech FT5452 polling over GENI I2C SE2, including GCC clock votes,
   TLMM reset/AVDD setup, chip-ID probing, ten-slot report parsing, and tracking
   IDs. Physical single-contact polling works; physical multitouch is not yet
@@ -112,7 +114,7 @@ Run all host and QEMU checks without accessing a physical phone:
 ./tools/check.sh
 ```
 
-This runs 10 ELF parser tests, 14 ext4 parser/driver tests, six DPU
+This runs 14 ELF parser tests, 14 ext4 parser/driver tests, six DPU
 shadow-selection tests, 11 FocalTech decoder tests, and 11 shell
 gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF
@@ -172,8 +174,9 @@ confirmation.
 
 The architecture-independent parser has host tests for valid load segments,
 truncated or inconsistent headers, invalid types, versions and entry sizes,
-writable+executable segments, file and virtual-address overflows, out-of-file
-segments, and `filesz` larger than `memsz`:
+writable+executable segments, invalid alignment/congruence, page-overlapping
+segments, missing or non-executable entry points, file and virtual-address
+overflows, out-of-file segments, and `filesz` larger than `memsz`:
 
 ```bash
 rustc --edition=2024 --test kernel/src/elf.rs -o build-output/nox-elf-tests
