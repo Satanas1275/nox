@@ -149,21 +149,26 @@ This is an early kernel, **not a complete operating system yet**.
 - `NOX_OVERLAY_PROBE=1 ./build.sh sm6225 release` builds a separate bounded,
   best-effort-reversible DMA0 composition diagnostic; it has not yet been run on
   the physical panel. In addition to the VIG0/SMMU guards, it requires an idle
-  and inactive linear DMA0 with multirect disabled, active VIG0/DMA0 clock bits,
-  and the exact expected ABL CTL/LM0 routing. Its allocation may not overlap any
-  part of the ABL framebuffer.
+  and inactive linear DMA0 with multirect disabled and the exact measured ABL
+  clock, UBWC and CTL/LM0 state. The measured VIG0 route is stage 0, encoded as
+  `2 << 0` in `CTL_LAYER0`; DMA0 is added at stage 1 with `3 << 18`. The
+  allocation may not overlap any part of the ABL framebuffer.
   It reserves 512 KiB and draws a centered 320x320 opaque XRGB test tile. The
-  only pipeline writes are DMA0 geometry/address/format registers, LM0 stage-0
-  blend registers, CTL layer/pipe-active routing, and one DMA0+LM0+CTL flush.
-  The newer `FETCH_PIPE_ACTIVE` register remains read-only on DPU 6.10. Every
-  changed register is read back before the flush; a successful frame advance
-  permits a five-second visible window, followed by a bounded best-effort
-  restoration attempt through the same checked path and a final SMMU fault
-  inventory. Restoration is not guaranteed if the hardware stays busy or rejects
-  a write. VIG0, clocks, timing, reset, SMMU and `CTL_START` are never written,
-  and the allocation is retained while the diagnostic halts. This is a hardware
-  composition experiment, not shell integration, a general 2D accelerator, or
-  physical proof of the overlay until its on-device visual result is reported.
+  only pipeline writes are DMA0 geometry/address/format registers, LM0 stage-1
+  blend registers (`0x38`/`0x3c`), `CTL_LAYER0` routing, and one DMA0+LM0+CTL
+  flush. VIG0's stage-0 blend registers are not changed. DPU 6.10 uses
+  `setup_blendstage`, so `CTL_FETCH_PIPE_ACTIVE`, `CTL_PIPE_ACTIVE` and
+  `CTL_LAYER_ACTIVE` are checked for their measured zero values but never
+  written. The MDP clock registers contain force-on controls rather than clock
+  status and likewise remain strictly read-only. Every changed register is read
+  back before the flush; a successful frame advance permits a five-second
+  visible window, followed by a bounded best-effort restoration attempt through
+  the same checked path and a final SMMU fault inventory. Restoration is not
+  guaranteed if the hardware stays busy or rejects a write. VIG0, clocks,
+  timing, reset, SMMU and `CTL_START` are never written, and the allocation is
+  retained while the diagnostic halts. This is a hardware composition
+  experiment, not shell integration, a general 2D accelerator, or physical proof
+  of the overlay until its on-device visual result is reported.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are

@@ -2,7 +2,7 @@
 //!
 //! ABL's VIG0 source, clocks, timing, interface, SMMU and CTL_START are never
 //! written. The probe adds one bounded linear XRGB DMA0 rectangle at LM0 stage
-//! 0, flushes DMA0/LM0/CTL, then attempts to restore every register it changed.
+//! 1, above VIG0 stage 0, then attempts to restore every register it changed.
 //! Restoration is bounded and best-effort; the heap allocation is deliberately
 //! retained because the diagnostic halts afterwards, even if restoration fails.
 
@@ -28,7 +28,6 @@ pub struct Commit {
     pub plane_readback_valid: bool,
     pub address_readback: u32,
     pub layer_readback: u32,
-    pub pipe_active_readback: u32,
     pub blend_readback: u32,
     pub alpha_readback: u32,
     pub pending_before_flush: u32,
@@ -45,7 +44,6 @@ impl Commit {
             && self.plane_readback_valid
             && self.address_readback == expected.address
             && self.layer_readback == expected.ctl_layer0
-            && self.pipe_active_readback == expected.ctl_pipe_active
             && self.blend_readback == expected.blend_operation
             && self.alpha_readback == expected.constant_alpha
             && self.pending_before_flush == 0
@@ -147,6 +145,7 @@ fn describe_compositor(snapshot: &dpu::Snapshot) -> overlay_plan::CompositorStat
             multirect_mode: snapshot.dma0.multirect_mode,
         },
         clock_control0: snapshot.clock_control0,
+        clock_control1: snapshot.clock_control1,
         ctl_flush: snapshot.ctl_flush,
         ctl_layer0: snapshot.ctl_layer0,
         ctl_layer0_ext: snapshot.ctl_layer0_ext,
@@ -169,9 +168,8 @@ fn restoration_plan(snapshot: &dpu::Snapshot) -> overlay_plan::OverlayPlan {
         unpack: snapshot.dma0.unpack,
         operation_mode: snapshot.dma0.operation_mode,
         ctl_layer0: snapshot.ctl_layer0,
-        ctl_pipe_active: snapshot.ctl_pipe_active,
-        blend_operation: snapshot.layer_blend0_operation,
-        constant_alpha: snapshot.layer_blend0_constant_alpha,
+        blend_operation: snapshot.layer_blend1_operation,
+        constant_alpha: snapshot.layer_blend1_constant_alpha,
         flush_mask: overlay_plan::FLUSH_DMA0_LM0_CTL,
     }
 }
@@ -232,12 +230,11 @@ fn write_registers(plan: &overlay_plan::OverlayPlan) {
     write32(dma0 + dpu::regs::SSPP_SRC_UNPACK_PATTERN, plan.unpack);
     write32(dma0 + dpu::regs::SSPP_SRC_OP_MODE, plan.operation_mode);
     write32(dma0 + dpu::regs::SSPP_SRC0_ADDR, plan.address);
-    write32(lm0 + dpu::regs::LM_BLEND0_OP, plan.blend_operation);
-    write32(lm0 + dpu::regs::LM_BLEND0_CONST_ALPHA, plan.constant_alpha);
-    // Routing and active-pipe selection are last, before the single CTL flush.
-    // DPU 6.10 does not program the newer CTL_FETCH_PIPE_ACTIVE register.
+    write32(lm0 + dpu::regs::LM_BLEND1_OP, plan.blend_operation);
+    write32(lm0 + dpu::regs::LM_BLEND1_CONST_ALPHA, plan.constant_alpha);
+    // DMA0 routes to stage 1. DPU 6.10 uses setup_blendstage, not the newer
+    // active-LM, active-fetch or active-pipe registers; those stay read-only.
     write32(ctl0 + dpu::regs::CTL_LAYER0, plan.ctl_layer0);
-    write32(ctl0 + dpu::regs::CTL_PIPE_ACTIVE, plan.ctl_pipe_active);
     unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
 }
 
@@ -269,13 +266,11 @@ fn commit(plan: &overlay_plan::OverlayPlan, wait_for_idle: bool) -> Commit {
         && read32(dma0 + dpu::regs::SSPP_SRC_OP_MODE) == plan.operation_mode;
     report.address_readback = read32(dma0 + dpu::regs::SSPP_SRC0_ADDR);
     report.layer_readback = read32(ctl0 + dpu::regs::CTL_LAYER0);
-    report.pipe_active_readback = read32(ctl0 + dpu::regs::CTL_PIPE_ACTIVE);
-    report.blend_readback = read32(lm0 + dpu::regs::LM_BLEND0_OP);
-    report.alpha_readback = read32(lm0 + dpu::regs::LM_BLEND0_CONST_ALPHA);
+    report.blend_readback = read32(lm0 + dpu::regs::LM_BLEND1_OP);
+    report.alpha_readback = read32(lm0 + dpu::regs::LM_BLEND1_CONST_ALPHA);
     if !report.plane_readback_valid
         || report.address_readback != plan.address
         || report.layer_readback != plan.ctl_layer0
-        || report.pipe_active_readback != plan.ctl_pipe_active
         || report.blend_readback != plan.blend_operation
         || report.alpha_readback != plan.constant_alpha
     {
@@ -305,7 +300,8 @@ pub fn run(dpu: &dpu::Snapshot, smmu: &smmu::Snapshot) -> Result<Report, StartEr
     overlay_plan::validate_abl_compositor(&describe_compositor(dpu))
         .map_err(StartError::Compositor)?;
 
-    let allocation = heap::alloc_pages(overlay_plan::ALLOCATION_ORDER).ok_or(StartError::OutOfMemory)?;
+    let allocation =
+        heap::alloc_pages(overlay_plan::ALLOCATION_ORDER).ok_or(StartError::OutOfMemory)?;
     let heap_address = u32::try_from(allocation)
         .map_err(|_| StartError::Rectangle(overlay_plan::RectangleError::Address))?;
     let rectangle = overlay_plan::Rectangle {

@@ -53,6 +53,8 @@ pub mod regs {
     pub const LM_BORDER_COLOR1: u64 = 0x010;
     pub const LM_BLEND0_OP: u64 = 0x020;
     pub const LM_BLEND0_CONST_ALPHA: u64 = 0x024;
+    pub const LM_BLEND1_OP: u64 = 0x038;
+    pub const LM_BLEND1_CONST_ALPHA: u64 = 0x03c;
 
     pub const INTF1: u64 = 0x6a800;
     pub const INTF_TIMING_ENGINE_EN: u64 = 0x000;
@@ -164,6 +166,8 @@ pub struct Snapshot {
     pub layer_border_color1: u32,
     pub layer_blend0_operation: u32,
     pub layer_blend0_constant_alpha: u32,
+    pub layer_blend1_operation: u32,
+    pub layer_blend1_constant_alpha: u32,
     pub pingpong_tear_check: u32,
     pub pingpong_sync_config_vsync: u32,
     pub pingpong_dsc_mode: u32,
@@ -213,6 +217,8 @@ pub fn probe() -> Snapshot {
         layer_border_color1: read32(DPU_BASE + regs::LM0 + regs::LM_BORDER_COLOR1),
         layer_blend0_operation: read32(DPU_BASE + regs::LM0 + regs::LM_BLEND0_OP),
         layer_blend0_constant_alpha: read32(DPU_BASE + regs::LM0 + regs::LM_BLEND0_CONST_ALPHA),
+        layer_blend1_operation: read32(DPU_BASE + regs::LM0 + regs::LM_BLEND1_OP),
+        layer_blend1_constant_alpha: read32(DPU_BASE + regs::LM0 + regs::LM_BLEND1_CONST_ALPHA),
         pingpong_tear_check: read32(DPU_BASE + regs::PINGPONG0 + regs::PP_TEAR_CHECK_EN),
         pingpong_sync_config_vsync: read32(DPU_BASE + regs::PINGPONG0 + regs::PP_SYNC_CONFIG_VSYNC),
         pingpong_dsc_mode: read32(DPU_BASE + regs::PINGPONG0 + regs::PP_DSC_MODE),

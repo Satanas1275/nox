@@ -207,11 +207,16 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             dpu.ctl_interface_master
         );
         fb_println!(
-            "       LM0: op={:#x} out={:#x} blend={:#x} alpha={:#x}",
+            "       LM0: op={:#x} out={:#x} blend0={:#x} alpha0={:#x}",
             dpu.layer_operation_mode,
             dpu.layer_output_size,
             dpu.layer_blend0_operation,
             dpu.layer_blend0_constant_alpha
+        );
+        fb_println!(
+            "       LM0: blend1={:#x} alpha1={:#x}",
+            dpu.layer_blend1_operation,
+            dpu.layer_blend1_constant_alpha
         );
         fb_println!(
             "       LM0: border0={:#x} border1={:#x}",
@@ -401,12 +406,11 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             match arch::aarch64::drivers::overlay::run(&dpu, &smmu) {
                 Ok(report) => {
                     fb_println!(
-                        "       APPLY @{:#x}: plane={} addr={:#x} layer={:#x} pipe={:#x}",
+                        "       APPLY @{:#x}: plane={} addr={:#x} layer={:#x}",
                         report.heap_address,
                         report.apply.plane_readback_valid,
                         report.apply.address_readback,
-                        report.apply.layer_readback,
-                        report.apply.pipe_active_readback
+                        report.apply.layer_readback
                     );
                     fb_println!(
                         "       APPLY: blend={:#x} alpha={:#x} flush={}/{:#x}/{:#x}",
@@ -423,11 +427,10 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                         report.visible_window_ms
                     );
                     fb_println!(
-                        "       RESTORE: plane={} addr={:#x} layer={:#x} pipe={:#x}",
+                        "       RESTORE: plane={} addr={:#x} layer={:#x}",
                         report.restore.plane_readback_valid,
                         report.restore.address_readback,
-                        report.restore.layer_readback,
-                        report.restore.pipe_active_readback
+                        report.restore.layer_readback
                     );
                     fb_println!(
                         "       RESTORE: blend={:#x} alpha={:#x} flush={}/{:#x}/{:#x}",
