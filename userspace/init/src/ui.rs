@@ -3,6 +3,8 @@
 const USER_FRAMEBUFFER_BASE: usize = 0x0200_0000;
 const USER_FRAMEBUFFER_SIZE: usize = 0x00f0_0000;
 const USER_FLIP_FRAMEBUFFER_BASE: usize = 0x0300_0000;
+const USER_CURSOR_BASE: usize = 0x0400_0000;
+const CURSOR_SIZE: usize = 64;
 const RENDER_BUFFER_PIXELS: usize = 1080 * 2400;
 // A NOBITS BSS allocation keeps this buffer out of boot.img and the SD file.
 // The ELF loader zeroes it and process::start maps it below the EL0 stack.
@@ -10,6 +12,7 @@ static mut RENDER_BUFFER: [u32; RENDER_BUFFER_PIXELS] = [0; RENDER_BUFFER_PIXELS
 const SYS_FB_INFO: u64 = 3;
 const SYS_FB_PRESENT: u64 = 4;
 const SYS_TOUCH_READ: u64 = 6;
+const SYS_CURSOR_PRESENT: u64 = 7;
 pub use crate::shell::{Contact, Shell, TouchReport, MAX_CONTACTS};
 const TOUCH_REPORT_WORDS: usize = 1 + 3 * MAX_CONTACTS;
 
@@ -31,6 +34,8 @@ pub struct Framebuffer {
     height: usize,
     stride: usize,
     flipping: bool,
+    cursor_available: bool,
+    cursor_active: bool,
     clip_top: usize,
     clip_bottom: usize,
 }
@@ -45,6 +50,8 @@ impl Framebuffer {
         let size: u64;
         let flip_base: u64;
         let flip_enabled: u64;
+        let cursor_base: u64;
+        let cursor_enabled: u64;
         unsafe {
             core::arch::asm!(
                 "svc #0",
@@ -55,6 +62,8 @@ impl Framebuffer {
                 lateout("x3") size,
                 lateout("x4") flip_base,
                 lateout("x5") flip_enabled,
+                lateout("x6") cursor_base,
+                lateout("x7") cursor_enabled,
                 options(nostack),
             );
         }
@@ -80,6 +89,8 @@ impl Framebuffer {
         if flip_enabled != 0 && !flipping {
             return None;
         }
+        let cursor_available =
+            cursor_enabled == 1 && cursor_base == USER_CURSOR_BASE as u64;
         Some(Self {
             back_buffer: if flipping {
                 USER_FLIP_FRAMEBUFFER_BASE as *mut u32
@@ -92,6 +103,8 @@ impl Framebuffer {
             height,
             stride,
             flipping,
+            cursor_available,
+            cursor_active: false,
             clip_top: 0,
             clip_bottom: height,
         })
@@ -99,6 +112,76 @@ impl Framebuffer {
 
     pub fn uses_dpu_flips(&self) -> bool {
         self.flipping
+    }
+
+    pub fn uses_dpu_overlay(&self) -> bool {
+        self.cursor_available
+    }
+
+    /// Update the independent DMA0 plane before composing the CPU base frame.
+    /// The return value tells the view whether to omit the primary CPU circles.
+    pub fn update_cursor(&mut self, shell: &Shell) -> bool {
+        if !self.cursor_available {
+            return false;
+        }
+        let Some(contact) = shell.current_primary() else {
+            if self.cursor_active {
+                let result = Self::cursor_present(0, 0);
+                self.cursor_active = false;
+                if result != 0 {
+                    self.cursor_available = false;
+                }
+            }
+            return false;
+        };
+
+        self.draw_cursor(contact.id);
+        let left = (contact.x as usize)
+            .saturating_sub(CURSOR_SIZE / 2)
+            .min(self.width.saturating_sub(CURSOR_SIZE));
+        let top = (contact.y as usize)
+            .saturating_sub(CURSOR_SIZE / 2)
+            .min(self.height.saturating_sub(CURSOR_SIZE));
+        let packed = left as u64 | ((top as u64) << 16);
+        let result = Self::cursor_present(USER_CURSOR_BASE as u64, packed);
+        self.cursor_active = result == 0;
+        if result != 0 {
+            self.cursor_available = false;
+        }
+        self.cursor_active
+    }
+
+    fn cursor_present(alias: u64, packed_xy: u64) -> i64 {
+        let mut result: i64;
+        unsafe {
+            core::arch::asm!(
+                "svc #0",
+                in("x8") SYS_CURSOR_PRESENT,
+                inlateout("x0") alias as i64 => result,
+                in("x1") packed_xy,
+                options(nostack),
+            );
+        }
+        result
+    }
+
+    fn draw_cursor(&self, id: u8) {
+        let color = if id % 2 == 0 { CYAN } else { TOUCH_SUCCESS };
+        let pixels = USER_CURSOR_BASE as *mut u32;
+        for y in 0..CURSOR_SIZE {
+            for x in 0..CURSOR_SIZE {
+                let dx = x as i32 - CURSOR_SIZE as i32 / 2;
+                let dy = y as i32 - CURSOR_SIZE as i32 / 2;
+                let distance = dx * dx + dy * dy;
+                // Fully transparent outside, opaque premultiplied ARGB inside.
+                let pixel = if distance <= 29 * 29 {
+                    if distance <= 11 * 11 { WHITE } else { color }
+                } else {
+                    0
+                };
+                unsafe { core::ptr::write(pixels.add(y * CURSOR_SIZE + x), pixel) };
+            }
+        }
     }
 
     pub fn set_clip(&mut self, top: usize, bottom: usize) {

@@ -39,6 +39,8 @@ heap_fb_probe = ["smmu_probe", "dpu_shadow_probe"]
 dpu_flip = ["smmu_probe", "dpu_shadow_probe"]
 # Guarded five-second DMA0/LM0 composition test with bounded ABL restoration.
 overlay_probe = ["smmu_probe"]
+# Experimental EL0 ARGB touch cursor composed by DMA0 above the VIG0 shell.
+dpu_overlay = ["dpu_flip"]
 
 [profile.dev]
 panic = "abort"

@@ -97,6 +97,25 @@ pub const fn validate_dpu(description: &DpuDescription) -> Result<(), GuardError
     Ok(())
 }
 
+/// Validate the same VIG0 geometry while the shell alternates between ABL and
+/// its one managed heap buffer. No other source address is accepted.
+pub const fn validate_flipping_dpu(
+    description: &DpuDescription,
+    heap_address: u32,
+) -> Result<(), GuardError> {
+    if description.address != ABL_FRAMEBUFFER_ADDRESS
+        && (heap_address == 0
+            || heap_address == ABL_FRAMEBUFFER_ADDRESS
+            || description.address != heap_address)
+    {
+        return Err(GuardError::DpuSource);
+    }
+    let mut normalized = *description;
+    normalized.address = ABL_FRAMEBUFFER_ADDRESS;
+    normalized.vig0_matches = true;
+    validate_dpu(&normalized)
+}
+
 /// S2CR selects a context bank, CBAR selects stage-1 translation with stage-2
 /// bypass, and SCTLR.M=0 disables stage-1 translation. Only that exact identity
 /// path permits treating a CPU physical heap address as the DPU source address.
@@ -259,6 +278,28 @@ mod tests {
             ..valid_dpu()
         };
         assert_eq!(validate_dpu(&ambiguous), Err(GuardError::AmbiguousDpuPipes));
+    }
+
+    #[test]
+    fn flipping_guard_accepts_only_abl_or_the_managed_heap_source() {
+        let heap = 0x7100_0000;
+        let flipped = DpuDescription {
+            address: heap,
+            vig0_matches: false,
+            ..valid_dpu()
+        };
+        assert_eq!(validate_flipping_dpu(&flipped, heap), Ok(()));
+        assert_eq!(validate_flipping_dpu(&valid_dpu(), heap), Ok(()));
+        for (description, managed) in [
+            (DpuDescription { address: 0x7200_0000, ..flipped }, heap),
+            (flipped, 0),
+            (flipped, ABL_FRAMEBUFFER_ADDRESS),
+            (DpuDescription { address: 0, vig0_matches: false, ..valid_dpu() }, 0),
+        ] {
+            assert_eq!(validate_flipping_dpu(&description, managed), Err(GuardError::DpuSource));
+        }
+        let changed = DpuDescription { stride: 4096, ..flipped };
+        assert_eq!(validate_flipping_dpu(&changed, heap), Err(GuardError::DpuSource));
     }
 
     #[test]

@@ -174,13 +174,32 @@ This is an early kernel, **not a complete operating system yet**.
   advanced frames and the SMMU fault state remained unchanged. These are separate
   user-reported visual and register-captured results for one temporary overlay,
   not shell integration, a general 2D accelerator, or an Adreno driver.
+- `NOX_DPU_OVERLAY=1 ./build.sh sm6225 release` enables the experimental shell
+  cursor compositor and implies `NOX_DPU_FLIP`. The kernel reserves a fixed 16
+  KiB, 64x64 ARGB surface, maps it read/write and non-executable at EL0 alias
+  `0x04000000`, and reports it through `SYS_FB_INFO`. `SYS_CURSOR_PRESENT`
+  accepts only that alias or zero to hide the plane, plus a bounds-checked packed
+  top-left position; EL0 cannot supply a physical address. DMA0 uses linear
+  ARGB8888 (`0x237ff`), premultiplied stage-1 blending (`0x600`) and the validated
+  `0x20840` flush mask. The first visible request rechecks the live DPU state,
+  accepting only ABL or Nox's managed flip buffer as VIG0's source. Subsequent
+  moves write only `SSPP_OUT_XY` before the checked flush; release restores the
+  captured inactive DMA0/LM0/routing state. A failed request disables the cursor
+  after a bounded best-effort restoration and the shell redraws the primary
+  contact in the CPU framebuffer. The shell and cursor pixels are still
+  CPU-rendered, the other contacts and trail remain in VIG0, and VIG0/DMA0
+  commits are separate rather than atomic or proven tear-free. The matching new
+  `/sbin/init` is required on microSD. Host tests and QEMU debug/release checks
+  pass; physical ARGB blending, movement, release and fallback have not yet been
+  validated on Topaz.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
 CPU-rendered into the ABL framebuffer or, in the opt-in flip build, a guarded
 heap back buffer while retaining ABL's display pipeline. A one-shot DMA0-over-VIG0
-composition diagnostic is physically validated, but there is no active shell
-hardware compositor, general 2D accelerator, or Adreno 3D driver. Wi-Fi, Bluetooth,
+composition diagnostic is physically validated. The opt-in persistent DMA0 touch
+cursor is implemented and host/QEMU-tested but still awaits physical validation;
+there is no general 2D accelerator or Adreno 3D driver. Wi-Fi, Bluetooth,
 modem/mobile data, GPS, motion, and ambient-light sensing are not implemented. Multiple processes,
 preemptive scheduling, and a full application environment are not implemented.
 
@@ -208,8 +227,8 @@ Run all host and QEMU checks without accessing a physical phone:
 ```
 
 This runs 14 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
-selection/flush-planning tests, six SMMU layout/stream tests, five reversible
-heap-framebuffer guard tests, three DPU flip-alias tests, 11 DMA0 overlay
+selection/flush-planning tests, six SMMU layout/stream tests, six reversible
+heap-framebuffer guard tests, three DPU flip-alias tests, 14 DMA0 overlay/cursor
 planning/guard tests, 11 FocalTech decoder tests, and 11 shell
 gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF
@@ -375,6 +394,14 @@ source after all identity-path guards pass, then restores ABL. The final overlay
 probe is exclusive with the other write diagnostics and adds the temporary DMA0
 composition described above. None enables a general hardware renderer or
 tear-free page flipping.
+
+The persistent shell cursor is a separate non-halting opt-in and requires the
+matching `/sbin/init` from the same build on the microSD root filesystem:
+
+```bash
+NOX_DPU_OVERLAY=1 ./build.sh sm6225 release
+fastboot boot build-output/nox-boot.img
+```
 
 ## microSD root filesystem
 

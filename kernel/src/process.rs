@@ -21,6 +21,9 @@ const USER_FRAMEBUFFER_SIZE: u64 = 0x00f0_0000;
 const USER_FRAMEBUFFER_END: u64 = USER_FRAMEBUFFER_BASE + USER_FRAMEBUFFER_SIZE;
 const USER_FLIP_FRAMEBUFFER_BASE: u64 = 0x0300_0000;
 const USER_FLIP_FRAMEBUFFER_END: u64 = USER_FLIP_FRAMEBUFFER_BASE + USER_FRAMEBUFFER_SIZE;
+const USER_CURSOR_BASE: u64 = 0x0400_0000;
+const USER_CURSOR_SIZE: u64 = 0x4000;
+const USER_CURSOR_END: u64 = USER_CURSOR_BASE + USER_CURSOR_SIZE;
 #[cfg(feature = "sm6225")]
 const TOPAZ_FRAMEBUFFER_BASE: u64 = 0x5c00_0000;
 
@@ -48,6 +51,7 @@ const SYS_FB_INFO: u64 = 3;
 const SYS_FB_PRESENT: u64 = 4;
 const SYS_TOUCH_POLL: u64 = 5;
 const SYS_TOUCH_READ: u64 = 6;
+const SYS_CURSOR_PRESENT: u64 = 7;
 const TOUCH_REPORT_WORDS: u64 = 1 + 3 * 10;
 const TOUCH_REPORT_SIZE: usize = TOUCH_REPORT_WORDS as usize * 8;
 
@@ -231,9 +235,10 @@ impl AddressSpace {
             virtual_address >= USER_FRAMEBUFFER_BASE && virtual_address < USER_FRAMEBUFFER_END;
         let flip_framebuffer_page = virtual_address >= USER_FLIP_FRAMEBUFFER_BASE
             && virtual_address < USER_FLIP_FRAMEBUFFER_END;
+        let cursor_page = virtual_address >= USER_CURSOR_BASE && virtual_address < USER_CURSOR_END;
         if virtual_address % PAGE_SIZE != 0
             || physical_address % PAGE_SIZE != 0
-            || (!ordinary_user_page && !framebuffer_page && !flip_framebuffer_page)
+            || (!ordinary_user_page && !framebuffer_page && !flip_framebuffer_page && !cursor_page)
         {
             return Err(ProcessError::InvalidAddress);
         }
@@ -401,6 +406,17 @@ pub fn start(loaded: &LoadedElf) -> Result<(), ProcessError> {
             )?;
         }
     }
+    #[cfg(feature = "dpu_overlay")]
+    if let Some(physical) = crate::arch::aarch64::drivers::shell_overlay::user_buffer() {
+        for offset in (0..USER_CURSOR_SIZE).step_by(PAGE_SIZE as usize) {
+            space.map_user_page(
+                USER_CURSOR_BASE + offset,
+                physical as u64 + offset,
+                true,
+                false,
+            )?;
+        }
+    }
 
     space.enable();
     unsafe { enter_el0(loaded.entry_point, USER_STACK_TOP) }
@@ -470,10 +486,17 @@ pub unsafe extern "C" fn rust_user_syscall(frame: *mut UserTrapFrame) {
                 frame.registers[3] = 1080 * 2400 * 4;
                 frame.registers[4] = 0;
                 frame.registers[5] = 0;
+                frame.registers[6] = 0;
+                frame.registers[7] = 0;
                 #[cfg(feature = "dpu_flip")]
                 if crate::arch::aarch64::drivers::flip::user_buffer().is_some() {
                     frame.registers[4] = USER_FLIP_FRAMEBUFFER_BASE;
                     frame.registers[5] = 1;
+                }
+                #[cfg(feature = "dpu_overlay")]
+                if crate::arch::aarch64::drivers::shell_overlay::user_buffer().is_some() {
+                    frame.registers[6] = USER_CURSOR_BASE;
+                    frame.registers[7] = 1;
                 }
             }
             #[cfg(not(feature = "sm6225"))]
@@ -481,6 +504,8 @@ pub unsafe extern "C" fn rust_user_syscall(frame: *mut UserTrapFrame) {
                 frame.registers[0] = (-38i64) as u64;
                 frame.registers[4] = 0;
                 frame.registers[5] = 0;
+                frame.registers[6] = 0;
+                frame.registers[7] = 0;
             }
         }
         SYS_FB_PRESENT => {
@@ -505,6 +530,22 @@ pub unsafe extern "C" fn rust_user_syscall(frame: *mut UserTrapFrame) {
                 }
             }
             #[cfg(not(feature = "sm6225"))]
+            {
+                frame.registers[0] = (-38i64) as u64;
+            }
+        }
+        SYS_CURSOR_PRESENT => {
+            #[cfg(feature = "dpu_overlay")]
+            {
+                frame.registers[0] = match crate::arch::aarch64::drivers::shell_overlay::present(
+                    frame.registers[0],
+                    frame.registers[1],
+                ) {
+                    Ok(()) => 0,
+                    Err(error) => error as u64,
+                };
+            }
+            #[cfg(not(feature = "dpu_overlay"))]
             {
                 frame.registers[0] = (-38i64) as u64;
             }

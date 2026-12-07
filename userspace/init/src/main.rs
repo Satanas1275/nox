@@ -67,11 +67,15 @@ fn check_user_pointer_rejection(read_only: &[u8]) -> bool {
         write(b"NOX-INIT: address overflow probe failed\n");
         return false;
     }
-    if syscall2(SYS_TOUCH_READ, read_only.as_ptr() as u64, 248) != EFAULT {
+    // String literals have byte alignment. The touch ABI rejects a misaligned
+    // buffer with EINVAL before it checks page permissions, so align down into
+    // the same read-only mapping for the permission probe itself.
+    let aligned_read_only = (read_only.as_ptr() as u64) & !7;
+    if syscall2(SYS_TOUCH_READ, aligned_read_only, 248) != EFAULT {
         write(b"NOX-INIT: read-only touch probe failed\n");
         return false;
     }
-    if syscall2(SYS_TOUCH_READ, read_only.as_ptr() as u64 + 1, 248) != EINVAL {
+    if syscall2(SYS_TOUCH_READ, aligned_read_only + 1, 248) != EINVAL {
         write(b"NOX-INIT: alignment probe failed\n");
         return false;
     }

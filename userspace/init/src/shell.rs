@@ -132,7 +132,6 @@ impl Shell {
         }
     }
 
-    #[cfg(test)]
     pub fn current_primary(&self) -> Option<Contact> {
         self.primary.and_then(|id| self.report.find(id))
     }

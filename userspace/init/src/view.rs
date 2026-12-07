@@ -76,7 +76,7 @@ struct Detail {
     rows: [DetailRow; 3],
 }
 
-fn detail(page: Page, dpu_flips: bool) -> Detail {
+fn detail(page: Page, dpu_flips: bool, dpu_overlay: bool) -> Detail {
     match page {
         Page::System => Detail {
             title: b"SYSTEM",
@@ -102,7 +102,13 @@ fn detail(page: Page, dpu_flips: bool) -> Detail {
         },
         Page::Display => Detail {
             title: b"DISPLAY",
-            subtitle: if dpu_flips { b"CPU RENDER + DPU PAGE FLIPS" } else { b"DIRECT SOFTWARE FRAMEBUFFER" },
+            subtitle: if dpu_overlay {
+                b"CPU BASE + DMA0 CURSOR"
+            } else if dpu_flips {
+                b"CPU RENDER + DPU PAGE FLIPS"
+            } else {
+                b"DIRECT SOFTWARE FRAMEBUFFER"
+            },
             accent: CYAN,
             rows: [
                 DetailRow {
@@ -117,7 +123,13 @@ fn detail(page: Page, dpu_flips: bool) -> Detail {
                 },
                 DetailRow {
                     title: b"ACCELERATION",
-                    line1: if dpu_flips { b"DPU FLIPS / NO 2D OR 3D" } else { b"CPU COPY / NO 2D OR 3D" },
+                    line1: if dpu_overlay {
+                        b"DPU FLIPS + DMA0 CURSOR"
+                    } else if dpu_flips {
+                        b"DPU FLIPS / NO 2D OR 3D"
+                    } else {
+                        b"CPU COPY / NO 2D OR 3D"
+                    },
                     line2: b"ADRENO DRIVER NOT IMPLEMENTED",
                 },
             ],
@@ -215,6 +227,7 @@ fn detail(page: Page, dpu_flips: bool) -> Detail {
 }
 
 pub fn draw(fb: &mut Framebuffer, shell: &Shell) {
+    let hardware_primary = fb.update_cursor(shell);
     fb.reset_clip();
     fb.background();
     fb.circle_at(1000, 250, 250, 0xff10_2635);
@@ -226,7 +239,7 @@ pub fn draw(fb: &mut Framebuffer, shell: &Shell) {
     }
     fb.reset_clip();
     draw_trail(fb, shell);
-    draw_contacts(fb, shell);
+    draw_contacts(fb, shell, hardware_primary);
     fb.present();
 }
 
@@ -244,13 +257,18 @@ fn draw_home(fb: &mut Framebuffer, shell: &Shell) {
     let pressed = shell.pressed_home_card();
     for (index, card) in HOME_CARDS.iter().enumerate() {
         let y = HOME_CARD_TOP + (index as i32 * HOME_CARD_STRIDE) - shell.scroll;
+        let footer: &[u8] = if index == 1 && fb.uses_dpu_overlay() {
+            b"CPU BASE + DMA0 CURSOR / NO 3D"
+        } else {
+            card.footer
+        };
         fb.card_at(
             y as isize,
             card.accent,
             card.number,
             card.title,
             card.subtitle,
-            card.footer,
+            footer,
             pressed == Some(index),
         );
     }
@@ -264,7 +282,7 @@ fn draw_home(fb: &mut Framebuffer, shell: &Shell) {
 }
 
 fn draw_detail(fb: &mut Framebuffer, shell: &Shell) {
-    let detail = detail(shell.page, fb.uses_dpu_flips());
+    let detail = detail(shell.page, fb.uses_dpu_flips(), fb.uses_dpu_overlay());
     fb.rounded_rect(64, 64, 300, 96, 24, PANEL);
     fb.text(104, 96, 3, b"BACK", detail.accent);
     fb.rect_at(64, 210, 240, 8, detail.accent);
@@ -341,12 +359,15 @@ fn draw_trail(fb: &Framebuffer, shell: &Shell) {
     }
 }
 
-fn draw_contacts(fb: &Framebuffer, shell: &Shell) {
+fn draw_contacts(fb: &Framebuffer, shell: &Shell, hardware_primary: bool) {
+    let primary = shell.current_primary().map(|contact| contact.id);
     for index in 0..shell.report.count {
         let current = shell.report.contact(index);
         let color = contact_color(current.id);
-        fb.circle_at(current.x as usize, current.y as isize, 22, color);
-        fb.circle_at(current.x as usize, current.y as isize, 9, WHITE);
+        if !hardware_primary || primary != Some(current.id) {
+            fb.circle_at(current.x as usize, current.y as isize, 22, color);
+            fb.circle_at(current.x as usize, current.y as isize, 9, WHITE);
+        }
         fb.text_at(current.x as usize + 28, current.y as isize + 20, 2, b"ID:", color);
         fb.number_at(
             current.x as usize + 88,

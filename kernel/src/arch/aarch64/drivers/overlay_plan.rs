@@ -1,8 +1,8 @@
-//! Pure planning and guards for the reversible SM6225 DMA0 overlay probe.
+//! Pure planning and guards for SM6225 DMA0-over-VIG0 composition.
 //!
 //! ABL keeps ownership of clocks, timing, the interface and the VIG0 stage-0
-//! layer. This module only derives a bounded linear XRGB DMA0 plane at stage 1
-//! and the minimum LM0/CTL changes needed to place it above VIG0.
+//! layer. This module derives bounded linear DMA0 planes at stage 1 and the
+//! minimum LM0/CTL changes needed to place them above VIG0.
 
 pub const PANEL_WIDTH: u16 = 1080;
 pub const PANEL_HEIGHT: u16 = 2400;
@@ -14,6 +14,13 @@ pub const OVERLAY_STRIDE: u32 = OVERLAY_WIDTH as u32 * 4;
 pub const OVERLAY_BYTES: usize = OVERLAY_STRIDE as usize * OVERLAY_HEIGHT as usize;
 pub const ALLOCATION_ORDER: usize = 7;
 pub const ALLOCATION_BYTES: usize = 4096 << ALLOCATION_ORDER;
+pub const USER_CURSOR_BASE: u64 = 0x0400_0000;
+pub const CURSOR_WIDTH: u16 = 64;
+pub const CURSOR_HEIGHT: u16 = 64;
+pub const CURSOR_STRIDE: u32 = CURSOR_WIDTH as u32 * 4;
+pub const CURSOR_BYTES: usize = CURSOR_STRIDE as usize * CURSOR_HEIGHT as usize;
+pub const CURSOR_ALLOCATION_ORDER: usize = 2;
+pub const CURSOR_ALLOCATION_BYTES: usize = 4096 << CURSOR_ALLOCATION_ORDER;
 pub const ABL_FRAMEBUFFER_BASE: u64 = 0x5c00_0000;
 pub const ABL_FRAMEBUFFER_BYTES: u64 = PANEL_WIDTH as u64 * PANEL_HEIGHT as u64 * 4;
 
@@ -40,6 +47,16 @@ pub const LINEAR_OPMODE: u32 = 1 << 31; // MDSS_MDP_OP_PE_OVERRIDE, no UBWC.
 // DRM_MODE_BLEND_PIXEL_NONE / !format->alpha_enable on DPU < v12.
 pub const OPAQUE_BLEND_OPERATION: u32 = 1 << 8; // FG const + BG const.
 pub const OPAQUE_CONSTANT_ALPHA: u32 = 0x00ff_0000; // FG=0xffff, BG=0.
+
+// ARGB enables the interleaved alpha component (SRCC3_EN). Nox pixels are
+// 0xAARRGGBB in little-endian memory, so the unpack pattern is unchanged.
+pub const ARGB8888_FORMAT: u32 = XRGB8888_FORMAT | (1 << 8);
+pub const ARGB8888_UNPACK: u32 = XRGB8888_UNPACK;
+
+// DRM_MODE_BLEND_PREMULTI: FG uses constant alpha; BG uses FG pixel alpha and
+// its inverse. The global FG alpha is opaque, BG constant alpha is zero.
+pub const PREMULTIPLIED_BLEND_OPERATION: u32 = (2 << 8) | (1 << 10);
+pub const PREMULTIPLIED_CONSTANT_ALPHA: u32 = 0x00ff_0000;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PipeState {
@@ -100,7 +117,7 @@ pub struct Rectangle {
     pub height: u16,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct OverlayPlan {
     pub address: u32,
     pub stride: u32,
@@ -181,6 +198,62 @@ pub const fn plan_overlay(
     address: u32,
     allocation_bytes: usize,
 ) -> Result<OverlayPlan, RectangleError> {
+    plan_rectangle(
+        state,
+        rectangle,
+        address,
+        allocation_bytes,
+        OVERLAY_STRIDE,
+        XRGB8888_FORMAT,
+        XRGB8888_UNPACK,
+        OPAQUE_BLEND_OPERATION,
+    )
+}
+
+/// Decode and bounds-check the packed top-left position supplied by EL0.
+pub const fn cursor_rectangle(packed_xy: u64) -> Result<Rectangle, RectangleError> {
+    if packed_xy >> 32 != 0 {
+        return Err(RectangleError::OutOfBounds);
+    }
+    let x = (packed_xy & 0xffff) as u16;
+    let y = ((packed_xy >> 16) & 0xffff) as u16;
+    let rectangle = Rectangle { x, y, width: CURSOR_WIDTH, height: CURSOR_HEIGHT };
+    if x > PANEL_WIDTH - CURSOR_WIDTH || y > PANEL_HEIGHT - CURSOR_HEIGHT {
+        return Err(RectangleError::OutOfBounds);
+    }
+    Ok(rectangle)
+}
+
+pub const fn plan_cursor(
+    state: &CompositorState,
+    rectangle: Rectangle,
+    address: u32,
+) -> Result<OverlayPlan, RectangleError> {
+    if rectangle.width != CURSOR_WIDTH || rectangle.height != CURSOR_HEIGHT {
+        return Err(RectangleError::OutOfBounds);
+    }
+    plan_rectangle(
+        state,
+        rectangle,
+        address,
+        CURSOR_ALLOCATION_BYTES,
+        CURSOR_STRIDE,
+        ARGB8888_FORMAT,
+        ARGB8888_UNPACK,
+        PREMULTIPLIED_BLEND_OPERATION,
+    )
+}
+
+const fn plan_rectangle(
+    state: &CompositorState,
+    rectangle: Rectangle,
+    address: u32,
+    allocation_bytes: usize,
+    stride: u32,
+    format: u32,
+    unpack: u32,
+    blend_operation: u32,
+) -> Result<OverlayPlan, RectangleError> {
     if rectangle.width == 0 || rectangle.height == 0 {
         return Err(RectangleError::Empty);
     }
@@ -191,10 +264,10 @@ pub const fn plan_overlay(
     {
         return Err(RectangleError::OutOfBounds);
     }
-    if OVERLAY_STRIDE < rectangle.width as u32 * 4 || OVERLAY_STRIDE & 63 != 0 {
+    if stride < rectangle.width as u32 * 4 || stride & 63 != 0 {
         return Err(RectangleError::Stride);
     }
-    let needed = OVERLAY_STRIDE as usize * rectangle.height as usize;
+    let needed = stride as usize * rectangle.height as usize;
     if needed > allocation_bytes || allocation_bytes > ALLOCATION_BYTES {
         return Err(RectangleError::Allocation);
     }
@@ -208,20 +281,20 @@ pub const fn plan_overlay(
     {
         return Err(RectangleError::Address);
     }
-    // The caller must validate_abl_compositor immediately before using this plan.
+    // The caller must validate_abl_compositor immediately before the first use.
     Ok(OverlayPlan {
         address,
-        stride: OVERLAY_STRIDE,
+        stride,
         source_size: pack_size(rectangle.width, rectangle.height),
         source_xy: 0,
         output_size: pack_size(rectangle.width, rectangle.height),
         output_xy: pack_xy(rectangle.x, rectangle.y),
-        format: XRGB8888_FORMAT,
-        unpack: XRGB8888_UNPACK,
+        format,
+        unpack,
         operation_mode: LINEAR_OPMODE,
         ctl_layer0: state.ctl_layer0 | DMA0_STAGE1,
-        blend_operation: OPAQUE_BLEND_OPERATION,
-        constant_alpha: OPAQUE_CONSTANT_ALPHA,
+        blend_operation,
+        constant_alpha: PREMULTIPLIED_CONSTANT_ALPHA,
         flush_mask: FLUSH_DMA0_LM0_CTL,
     })
 }
@@ -544,6 +617,40 @@ mod tests {
             ALLOCATION_BYTES
         )
         .is_ok());
+    }
+
+    #[test]
+    fn derives_argb_premultiplied_cursor_constants() {
+        assert_eq!(ARGB8888_FORMAT, 0x0002_37ff);
+        assert_eq!(ARGB8888_UNPACK, 0x0302_0100);
+        assert_eq!(PREMULTIPLIED_BLEND_OPERATION, 0x0000_0600);
+        assert_eq!(PREMULTIPLIED_CONSTANT_ALPHA, 0x00ff_0000);
+        assert_eq!(CURSOR_BYTES, 16_384);
+        assert_eq!(CURSOR_BYTES, CURSOR_ALLOCATION_BYTES);
+    }
+
+    #[test]
+    fn cursor_plan_uses_argb_stage_one_and_packed_geometry() {
+        let rectangle = cursor_rectangle((1040u64 << 16) | 1008).unwrap();
+        let plan = plan_cursor(&valid_state(), rectangle, 0x7100_0000).unwrap();
+        assert_eq!(plan.format, ARGB8888_FORMAT);
+        assert_eq!(plan.blend_operation, PREMULTIPLIED_BLEND_OPERATION);
+        assert_eq!(plan.ctl_layer0, 0x010c_0002);
+        assert_eq!(plan.flush_mask, 0x0002_0840);
+        assert_eq!(plan.stride, 256);
+        assert_eq!(plan.source_size, pack_size(64, 64));
+        assert_eq!(plan.output_xy, pack_xy(1008, 1040));
+    }
+
+    #[test]
+    fn cursor_positions_are_bounded_without_wrapping() {
+        assert_eq!(cursor_rectangle(0).unwrap().x, 0);
+        let bottom_right = cursor_rectangle((2336u64 << 16) | 1016).unwrap();
+        assert_eq!((bottom_right.x, bottom_right.y), (1016, 2336));
+        for packed in [1017, 2337u64 << 16, 1u64 << 32, u64::MAX] {
+            assert_eq!(cursor_rectangle(packed), Err(RectangleError::OutOfBounds));
+        }
+        assert!(plan_cursor(&valid_state(), bottom_right, 0x5c00_0000).is_err());
     }
 
     #[test]

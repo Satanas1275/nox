@@ -119,6 +119,22 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                 }
             }
         }
+        #[cfg(feature = "dpu_overlay")]
+        {
+            fb_println!("[ .. ] Preparing guarded DMA0 touch cursor");
+            match arch::aarch64::drivers::shell_overlay::initialize() {
+                Ok(address) => {
+                    fb_console::set_color(fb_console::GREEN);
+                    fb_println!("[ OK ] DMA0 cursor heap={:#x}; no write until EL0 touch", address);
+                    fb_console::set_color(fb_console::WHITE);
+                }
+                Err(error) => {
+                    fb_console::set_color(fb_console::MUTED);
+                    fb_println!("[WARN] DMA0 cursor unavailable: {:?}; software fallback", error);
+                    fb_console::set_color(fb_console::WHITE);
+                }
+            }
+        }
         #[cfg(all(feature = "dpu_probe", not(feature = "dpu_flip")))]
         {
         // ABL owns the live panel/DSI pipeline. Inspect it without a reset so a
