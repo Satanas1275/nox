@@ -1,0 +1,438 @@
+//! Pure register descriptions and conservative decoding for the SM6225 GPUCC.
+//!
+//! Offsets come from Linux's read-only hardware reference in
+//! `drivers/clk/qcom/gpucc-sm6225.c`. This module deliberately does not infer a
+//! clock frequency: PLL configuration, post-dividers and external GCC parents
+//! all have to be known before such a calculation would be meaningful.
+
+pub const GPUCC_MAPPING_BYTES: u64 = 0x9000;
+
+pub mod offset {
+    pub const PLL0_MODE: u64 = 0x0000;
+    pub const PLL0_USER_CTL: u64 = 0x000c;
+    pub const PLL0_OPMODE: u64 = 0x0028;
+    pub const PLL0_STATUS: u64 = 0x0038;
+
+    pub const PLL1_MODE: u64 = 0x0100;
+    pub const PLL1_USER_CTL: u64 = 0x010c;
+    pub const PLL1_STATUS: u64 = 0x0130;
+    pub const PLL1_OPMODE: u64 = 0x0138;
+
+    pub const GX_GFX3D_RCG_CMD: u64 = 0x101c;
+    pub const GX_GFX3D_RCG_CFG: u64 = 0x1020;
+    pub const GMU_RCG_CMD: u64 = 0x1120;
+    pub const GMU_RCG_CFG: u64 = 0x1124;
+
+    pub const CXO_AON_CBCR: u64 = 0x1004;
+    pub const GX_GDSCR: u64 = 0x100c;
+    pub const GX_GFX3D_CBCR: u64 = 0x1054;
+    pub const CX_GDSCR: u64 = 0x106c;
+    pub const AHB_CBCR: u64 = 0x1078;
+    pub const CRC_AHB_CBCR: u64 = 0x107c;
+    pub const CX_SNOC_DVM_CBCR: u64 = 0x108c;
+    pub const SLEEP_CBCR: u64 = 0x1090;
+    pub const CX_GMU_CBCR: u64 = 0x1098;
+    pub const CXO_CBCR: u64 = 0x109c;
+    pub const CX_GFX3D_CBCR: u64 = 0x10a4;
+    pub const GX_CLAMP_IO: u64 = 0x1508;
+    pub const CX_GDS_HW_CTRL: u64 = 0x1540;
+    pub const HLOS1_VOTE_GPU_SMMU: u64 = 0x5000;
+}
+
+/// Every register read by the opt-in diagnostic. No other GPUCC address is read.
+pub const READ_OFFSETS: [u64; 26] = [
+    offset::PLL0_MODE,
+    offset::PLL0_USER_CTL,
+    offset::PLL0_OPMODE,
+    offset::PLL0_STATUS,
+    offset::PLL1_MODE,
+    offset::PLL1_USER_CTL,
+    offset::PLL1_STATUS,
+    offset::PLL1_OPMODE,
+    offset::GX_GFX3D_RCG_CMD,
+    offset::GX_GFX3D_RCG_CFG,
+    offset::GMU_RCG_CMD,
+    offset::GMU_RCG_CFG,
+    offset::CXO_AON_CBCR,
+    offset::GX_GDSCR,
+    offset::GX_GFX3D_CBCR,
+    offset::CX_GDSCR,
+    offset::AHB_CBCR,
+    offset::CRC_AHB_CBCR,
+    offset::CX_SNOC_DVM_CBCR,
+    offset::SLEEP_CBCR,
+    offset::CX_GMU_CBCR,
+    offset::CXO_CBCR,
+    offset::CX_GFX3D_CBCR,
+    offset::GX_CLAMP_IO,
+    offset::CX_GDS_HW_CTRL,
+    offset::HLOS1_VOTE_GPU_SMMU,
+];
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Pll {
+    pub mode: u32,
+    pub user_control: u32,
+    pub opmode: u32,
+    pub status: u32,
+}
+
+impl Pll {
+    /// Linux uses OPMODE.RUN together with MODE.OUTCTRL for these PLL types.
+    pub const fn output_enabled(&self) -> bool {
+        self.opmode & 1 != 0 && self.mode & 1 != 0
+    }
+
+    pub const fn active_flag(&self) -> bool {
+        self.status & (1 << 30) != 0
+    }
+
+    pub const fn locked(&self) -> bool {
+        self.status & (1 << 31) != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Rcg {
+    pub command: u32,
+    pub config: u32,
+}
+
+impl Rcg {
+    pub const fn update_pending(&self) -> bool {
+        self.command & 1 != 0
+    }
+
+    pub const fn root_enable_requested(&self) -> bool {
+        self.command & (1 << 1) != 0
+    }
+
+    pub const fn root_off(&self) -> bool {
+        self.command & (1 << 31) != 0
+    }
+
+    pub const fn source_selection(&self) -> u8 {
+        ((self.config >> 8) & 7) as u8
+    }
+
+    pub const fn raw_half_integer_divider(&self) -> u8 {
+        (self.config & 0xff) as u8
+    }
+
+    /// Both RCGs have mnd_width=0. A zero HID bypasses division; otherwise the
+    /// parent is multiplied by 2/(HID+1). No parent frequency is assumed here.
+    pub const fn parent_scale(&self) -> (u16, u16) {
+        let hid = self.raw_half_integer_divider() as u16;
+        if hid == 0 {
+            (1, 1)
+        } else if hid & 1 != 0 {
+            (1, (hid + 1) / 2)
+        } else {
+            (2, hid + 1)
+        }
+    }
+
+    pub const fn gfx_parent(&self) -> Option<GfxParent> {
+        match self.source_selection() {
+            0 => Some(GfxParent::Xo),
+            1 => Some(GfxParent::Pll0Main),
+            2 => Some(GfxParent::Pll0Twice),
+            3 => Some(GfxParent::Pll1Even),
+            4 => Some(GfxParent::Pll1Odd),
+            5 => Some(GfxParent::Gpll0Main),
+            _ => None,
+        }
+    }
+
+    pub const fn gmu_parent(&self) -> Option<GmuParent> {
+        match self.source_selection() {
+            0 => Some(GmuParent::Xo),
+            1 => Some(GmuParent::Pll0Main),
+            3 => Some(GmuParent::Pll1Main),
+            5 => Some(GmuParent::Gpll0Main),
+            6 => Some(GmuParent::Gpll0Div),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GfxParent {
+    Xo,
+    Pll0Main,
+    Pll0Twice,
+    Pll1Even,
+    Pll1Odd,
+    Gpll0Main,
+}
+
+impl GfxParent {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Xo => "XO",
+            Self::Pll0Main => "PLL0-main",
+            Self::Pll0Twice => "PLL0-2x",
+            Self::Pll1Even => "PLL1-even",
+            Self::Pll1Odd => "PLL1-odd",
+            Self::Gpll0Main => "GPLL0-main",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GmuParent {
+    Xo,
+    Pll0Main,
+    Pll1Main,
+    Gpll0Main,
+    Gpll0Div,
+}
+
+impl GmuParent {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Xo => "XO",
+            Self::Pll0Main => "PLL0-main",
+            Self::Pll1Main => "PLL1-main",
+            Self::Gpll0Main => "GPLL0-main",
+            Self::Gpll0Div => "GPLL0-div",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HaltStatus {
+    /// CBCR bit 31 is meaningful: one means clock off.
+    ClockOffBit,
+    /// BRANCH_HALT_SKIP or BRANCH_HALT_DELAY: bit 31 is not a valid verdict.
+    Unavailable,
+}
+
+pub struct Branch {
+    pub name: &'static str,
+    pub offset: u64,
+    pub halt_status: HaltStatus,
+    pub voted: bool,
+}
+
+pub const BRANCHES: [Branch; 10] = [
+    Branch {
+        name: "GX_GFX3D",
+        offset: offset::GX_GFX3D_CBCR,
+        halt_status: HaltStatus::Unavailable,
+        voted: false,
+    },
+    Branch {
+        name: "AHB",
+        offset: offset::AHB_CBCR,
+        halt_status: HaltStatus::Unavailable,
+        voted: false,
+    },
+    Branch {
+        name: "CRC_AHB",
+        offset: offset::CRC_AHB_CBCR,
+        halt_status: HaltStatus::Unavailable,
+        voted: false,
+    },
+    Branch {
+        name: "CX_GFX3D",
+        offset: offset::CX_GFX3D_CBCR,
+        halt_status: HaltStatus::Unavailable,
+        voted: false,
+    },
+    Branch {
+        name: "CX_GMU",
+        offset: offset::CX_GMU_CBCR,
+        halt_status: HaltStatus::ClockOffBit,
+        voted: false,
+    },
+    Branch {
+        name: "CX_SNOC_DVM",
+        offset: offset::CX_SNOC_DVM_CBCR,
+        halt_status: HaltStatus::Unavailable,
+        voted: false,
+    },
+    Branch {
+        name: "CXO_AON",
+        offset: offset::CXO_AON_CBCR,
+        halt_status: HaltStatus::Unavailable,
+        voted: false,
+    },
+    Branch {
+        name: "CXO",
+        offset: offset::CXO_CBCR,
+        halt_status: HaltStatus::ClockOffBit,
+        voted: false,
+    },
+    Branch {
+        name: "SLEEP",
+        offset: offset::SLEEP_CBCR,
+        halt_status: HaltStatus::Unavailable,
+        voted: false,
+    },
+    Branch {
+        name: "HLOS1_SMMU_VOTE",
+        offset: offset::HLOS1_VOTE_GPU_SMMU,
+        halt_status: HaltStatus::ClockOffBit,
+        voted: true,
+    },
+];
+
+impl Branch {
+    pub const fn enable_or_vote_requested(&self, value: u32) -> bool {
+        value & 1 != 0
+    }
+
+    pub const fn clock_off(&self, value: u32) -> Option<bool> {
+        match self.halt_status {
+            HaltStatus::ClockOffBit => Some(value & (1 << 31) != 0),
+            HaltStatus::Unavailable => None,
+        }
+    }
+
+    pub const fn request_name(&self) -> &'static str {
+        if self.voted { "vote" } else { "enable" }
+    }
+}
+
+/// PWR_ON lives in GDS_HW_CTRL for CX, but directly in GDSCR for GX.
+pub const fn cx_powered_on(gds_hw_ctrl: u32) -> bool {
+    gds_hw_ctrl & (1 << 31) != 0
+}
+
+pub const fn gx_powered_on(gdscr: u32) -> bool {
+    gdscr & (1 << 31) != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_stay_aligned_unique_and_inside_the_gpucc_mapping() {
+        for (index, address) in READ_OFFSETS.iter().enumerate() {
+            assert_eq!(address & 3, 0);
+            assert!(*address < GPUCC_MAPPING_BYTES);
+            assert!(!READ_OFFSETS[..index].contains(address));
+        }
+    }
+
+    #[test]
+    fn pll_output_active_and_lock_are_independent_observations() {
+        let pll = Pll {
+            mode: 1,
+            opmode: 1,
+            status: 1 << 31,
+            ..Pll::default()
+        };
+        assert!(pll.output_enabled());
+        assert!(pll.locked());
+        assert!(!pll.active_flag());
+        assert!(!Pll { mode: 0, ..pll }.output_enabled());
+        assert!(!Pll { opmode: 0, ..pll }.output_enabled());
+    }
+
+    #[test]
+    fn gfx_parent_map_does_not_use_gmu_mapping() {
+        let rcg = |selection: u32| Rcg {
+            config: selection << 8,
+            command: 0,
+        };
+        assert_eq!(rcg(0).gfx_parent(), Some(GfxParent::Xo));
+        assert_eq!(rcg(2).gfx_parent(), Some(GfxParent::Pll0Twice));
+        assert_eq!(rcg(3).gfx_parent(), Some(GfxParent::Pll1Even));
+        assert_eq!(rcg(4).gfx_parent(), Some(GfxParent::Pll1Odd));
+        assert_eq!(rcg(5).gfx_parent(), Some(GfxParent::Gpll0Main));
+        assert_eq!(rcg(6).gfx_parent(), None);
+    }
+
+    #[test]
+    fn gmu_parent_map_accepts_only_its_documented_parents() {
+        let rcg = |selection: u32| Rcg {
+            config: selection << 8,
+            command: 0,
+        };
+        assert_eq!(rcg(0).gmu_parent(), Some(GmuParent::Xo));
+        assert_eq!(rcg(1).gmu_parent(), Some(GmuParent::Pll0Main));
+        assert_eq!(rcg(2).gmu_parent(), None);
+        assert_eq!(rcg(3).gmu_parent(), Some(GmuParent::Pll1Main));
+        assert_eq!(rcg(4).gmu_parent(), None);
+        assert_eq!(rcg(5).gmu_parent(), Some(GmuParent::Gpll0Main));
+        assert_eq!(rcg(6).gmu_parent(), Some(GmuParent::Gpll0Div));
+    }
+
+    #[test]
+    fn rcg_status_and_divider_decode_without_inventing_a_frequency() {
+        let rcg = Rcg {
+            command: 0x8000_0003,
+            config: 0x0302,
+        };
+        assert!(rcg.update_pending());
+        assert!(rcg.root_enable_requested());
+        assert!(rcg.root_off());
+        assert_eq!(rcg.source_selection(), 3);
+        assert_eq!(rcg.raw_half_integer_divider(), 2);
+        assert_eq!(rcg.parent_scale(), (2, 3));
+        assert_eq!(Rcg::default().parent_scale(), (1, 1));
+        assert_eq!(
+            Rcg {
+                config: 1,
+                ..Rcg::default()
+            }
+            .parent_scale(),
+            (1, 1)
+        );
+        assert_eq!(
+            Rcg {
+                config: 3,
+                ..Rcg::default()
+            }
+            .parent_scale(),
+            (1, 2)
+        );
+    }
+
+    #[test]
+    fn branch_halt_status_is_not_fabricated_for_delay_or_skip_modes() {
+        let gx = &BRANCHES[0];
+        assert_eq!(gx.name, "GX_GFX3D");
+        assert!(gx.enable_or_vote_requested(1));
+        assert_eq!(gx.clock_off(0x8000_0001), None);
+
+        let gmu = BRANCHES
+            .iter()
+            .find(|branch| branch.name == "CX_GMU")
+            .unwrap();
+        assert_eq!(gmu.clock_off(0x8000_0001), Some(true));
+        assert_eq!(gmu.clock_off(1), Some(false));
+    }
+
+    #[test]
+    fn smmu_vote_is_not_reported_as_an_unconditional_enable() {
+        let vote = BRANCHES.iter().find(|branch| branch.voted).unwrap();
+        assert_eq!(vote.offset, offset::HLOS1_VOTE_GPU_SMMU);
+        assert_eq!(vote.request_name(), "vote");
+        assert!(vote.enable_or_vote_requested(1));
+    }
+
+    #[test]
+    fn cx_uses_hardware_status_while_gx_uses_its_gdscr() {
+        assert!(!cx_powered_on(0));
+        assert!(cx_powered_on(1 << 31));
+        assert!(!gx_powered_on(0));
+        assert!(gx_powered_on(1 << 31));
+        assert_ne!(offset::CX_GDS_HW_CTRL, offset::CX_GDSCR);
+        assert_ne!(offset::GX_GDSCR, offset::GX_CLAMP_IO);
+    }
+
+    #[test]
+    fn exact_pll_and_rcg_layouts_match_the_sm6225_reference() {
+        assert_eq!(offset::PLL0_OPMODE, 0x28);
+        assert_eq!(offset::PLL0_STATUS, 0x38);
+        assert_eq!(offset::PLL1_STATUS, 0x130);
+        assert_eq!(offset::PLL1_OPMODE, 0x138);
+        assert_eq!(offset::GX_GFX3D_RCG_CMD, 0x101c);
+        assert_eq!(offset::GMU_RCG_CMD, 0x1120);
+        assert_eq!(offset::CX_GDS_HW_CTRL, 0x1540);
+    }
+}

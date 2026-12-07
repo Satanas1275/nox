@@ -31,6 +31,15 @@ compile_error!("overlay_probe is exclusive with other DPU write diagnostics");
 #[cfg(all(feature = "dpu_overlay", feature = "dpu_compositor"))]
 compile_error!("DMA0 cannot drive the small cursor and fullscreen UI layer together");
 
+#[cfg(all(
+    feature = "gpucc_probe",
+    any(feature = "dpu_probe", feature = "dpu_flip", feature = "overlay_probe")
+))]
+compile_error!("the read-only GPUCC probe is exclusive with DPU diagnostics");
+
+#[cfg(all(feature = "gpucc_probe", not(feature = "sm6225")))]
+compile_error!("gpucc_probe requires the physical sm6225 target");
+
 pub mod arch;
 pub mod mm;
 pub mod scheduler;
@@ -106,6 +115,101 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
 
         #[cfg(not(feature = "gfx_test"))]
         {
+        #[cfg(feature = "gpucc_probe")]
+        {
+            use arch::aarch64::drivers::{gpucc, gpucc_plan};
+
+            fb_println!("[ .. ] Reading GPUCC only; no GPU/GMU/SMMU access");
+            fb_println!("       GPUCC @0x05990000: 26 bounded reads; no writes");
+            let gpucc = gpucc::probe();
+            for (name, pll) in [("PLL0", gpucc.pll0), ("PLL1", gpucc.pll1)] {
+                fb_println!(
+                    "       {}: mode={:#010x} user={:#010x}",
+                    name,
+                    pll.mode,
+                    pll.user_control
+                );
+                fb_println!(
+                    "       {}: op={:#010x} status={:#010x} output={} active={} lock={}",
+                    name,
+                    pll.opmode,
+                    pll.status,
+                    pll.output_enabled(),
+                    pll.active_flag(),
+                    pll.locked()
+                );
+            }
+            let gfx_parent = gpucc.gfx3d_rcg.gfx_parent();
+            let gfx_scale = gpucc.gfx3d_rcg.parent_scale();
+            fb_println!(
+                "       GFX3D RCG: cmd={:#010x} cfg={:#010x}",
+                gpucc.gfx3d_rcg.command,
+                gpucc.gfx3d_rcg.config
+            );
+            fb_println!(
+                "       GFX3D: parent={} scale={}/{} root-en={} root-off={} update={}",
+                match gfx_parent {
+                    Some(parent) => parent.name(),
+                    None => "UNKNOWN",
+                },
+                gfx_scale.0,
+                gfx_scale.1,
+                gpucc.gfx3d_rcg.root_enable_requested(),
+                gpucc.gfx3d_rcg.root_off(),
+                gpucc.gfx3d_rcg.update_pending()
+            );
+            let gmu_parent = gpucc.gmu_rcg.gmu_parent();
+            let gmu_scale = gpucc.gmu_rcg.parent_scale();
+            fb_println!(
+                "       GMU RCG: cmd={:#010x} cfg={:#010x}",
+                gpucc.gmu_rcg.command,
+                gpucc.gmu_rcg.config
+            );
+            fb_println!(
+                "       GMU: parent={} scale={}/{} root-en={} root-off={} update={}",
+                match gmu_parent {
+                    Some(parent) => parent.name(),
+                    None => "UNKNOWN",
+                },
+                gmu_scale.0,
+                gmu_scale.1,
+                gpucc.gmu_rcg.root_enable_requested(),
+                gpucc.gmu_rcg.root_off(),
+                gpucc.gmu_rcg.update_pending()
+            );
+            for (branch, value) in gpucc_plan::BRANCHES.iter().zip(gpucc.branches) {
+                fb_println!(
+                    "       {:<15} raw={:#010x} {}={}",
+                    branch.name,
+                    value,
+                    branch.request_name(),
+                    branch.enable_or_vote_requested(value)
+                );
+                if let Some(clock_off) = branch.clock_off(value) {
+                    fb_println!("       {:<15} clock-off={}", branch.name, clock_off);
+                }
+            }
+            fb_println!(
+                "       CX: gdscr={:#010x} hw-status={:#010x} powered={}",
+                gpucc.cx_gdscr,
+                gpucc.cx_gds_hw_ctrl,
+                gpucc.cx_powered_on()
+            );
+            fb_println!(
+                "       GX: gdscr={:#010x} clamp={:#010x} powered={}",
+                gpucc.gx_gdscr,
+                gpucc.gx_clamp_io,
+                gpucc.gx_powered_on()
+            );
+            fb_println!("       No frequency inferred; external parents/post-dividers unresolved");
+            fb_console::set_color(fb_console::GREEN);
+            fb_println!("[DONE] GPUCC inventory complete; no clocks or domains changed");
+            fb_console::set_color(fb_console::WHITE);
+            fb_println!("       GPUCC probe halts before DPU writes, touch and microSD");
+            loop {
+                unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };
+            }
+        }
         #[cfg(feature = "dpu_flip")]
         {
             fb_println!("[ .. ] Preparing guarded EL0 DPU double buffering");

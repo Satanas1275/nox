@@ -112,6 +112,15 @@ VIG0+DMA0. Le vrai kernel avec la feature compile désormais et le build vérifi
 que son chemin compositeur est présent dans le binaire lié ; son premier boot
 physique reste à faire.
 
+Une variante indépendante `NOX_GPUCC_PROBE=1 ./build.sh sm6225 release` inventorie
+maintenant le contrôleur d'horloges GPU, sans aucune écriture. Elle lit uniquement
+26 registres bornés de GPUCC, puis s'arrête avant les écritures DPU, le tactile et
+la microSD. Elle n'accède ni au GPU Adreno, ni au GMU, ni au SMMU Adreno et ne
+prétend déduire aucune fréquence sans connaître les PLL, post-diviseurs et parents
+externes. L'image `build-output/nox-boot-gpucc-readonly-v1.img` est compilée et
+archivée, mais attend encore son premier boot physique. Ce diagnostic n'active
+aucune horloge ou alimentation et ne constitue pas encore du rendu Adreno.
+
 Les essais précédents ont aussi rencontré le timeout CMD8 SDHCI intermittent,
 puis réussi après un nouveau `fastboot boot`. Un boot suivant avec le kernel de
 récupération SDHCI a abouti sans timeout : la reprise CMD8 elle-même et le repli

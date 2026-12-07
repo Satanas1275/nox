@@ -243,6 +243,21 @@ This is an early kernel, **not a complete operating system yet**.
   SDHCI CMD8 timeout and successful retries; the subsequent recovery-kernel
   boot had no timeout, so neither actual CMD8 recovery nor runtime DMA0-error
   fallback has been exercised on hardware.
+- `NOX_GPUCC_PROBE=1 ./build.sh sm6225 release` builds an independent, strictly
+  read-only GPU clock-controller inventory. It reads only 26 explicitly listed,
+  aligned registers inside GPUCC `0x05990000..0x05999000`: both PLL mode/user/
+  opmode/status groups, the GFX3D and GMU RCGs, ten branch/vote registers, and
+  the CX/GX power-domain controls and status. It never reads or writes the
+  Adreno GPU, GMU wrapper or Adreno SMMU, and it halts before DPU-write setup,
+  touch and microSD. CX power is decoded from `GDS_HW_CTRL` at `0x1540`, GX from
+  its GDSCR at `0x100c`; unsupported branch halt bits are reported as unknown.
+  The decoder identifies RCG parents and divider ratios but deliberately does
+  not infer frequencies without PLL/post-divider and external-parent evidence.
+  Nine host tests cover the register bounds, exact layouts, parent maps,
+  conservative status decoding and divider arithmetic. The physical image is
+  archived as `build-output/nox-boot-gpucc-readonly-v1.img`, but its first
+  physical run is still pending. This is inventory, not an Adreno driver, clock
+  enablement, power-domain control, firmware loading or hardware rendering.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
@@ -283,8 +298,8 @@ Run all host and QEMU checks without accessing a physical phone:
 This runs 14 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
 selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 16 DMA0 overlay/cursor
-planning/guard tests, 11 FocalTech decoder tests, and 11 shell
-gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
+planning/guard tests, nine read-only GPUCC decoding tests, 11 FocalTech decoder
+tests, and 11 shell gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF
 layouts, creates the production Topaz image, and checks four graphical shell
 states in both debug and release with synthetic multitouch, card navigation,

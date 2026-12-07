@@ -45,6 +45,8 @@ overlay_fullscreen = ["overlay_probe"]
 dpu_overlay = ["dpu_flip"]
 # Experimental two-buffer, panel-sized ARGB UI layer above the VIG0 shell base.
 dpu_compositor = ["dpu_flip"]
+# Read-only GPUCC inventory; never reads or writes GPU/GMU/Adreno-SMMU registers.
+gpucc_probe = []
 
 [profile.dev]
 panic = "abort"

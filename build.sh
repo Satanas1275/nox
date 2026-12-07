@@ -46,6 +46,17 @@ if [[ "${NOX_DPU_COMPOSITOR:-0}" == "1" ]]; then
     fi
     CARGO_ARGS+=(--features dpu_compositor)
 fi
+if [[ "${NOX_GPUCC_PROBE:-0}" == "1" ]]; then
+    if [[ "$TARGET" != "sm6225" ]]; then
+        echo "error: the read-only GPUCC probe is only valid for physical sm6225" >&2
+        exit 2
+    fi
+    if [[ "${NOX_DPU_PROBE:-0}" == "1" || "${NOX_DPU_SHADOW_PROBE:-0}" == "1" || "${NOX_DPU_COMMIT_PROBE:-0}" == "1" || "${NOX_SMMU_PROBE:-0}" == "1" || "${NOX_HEAP_FB_PROBE:-0}" == "1" || "${NOX_DPU_FLIP:-0}" == "1" || "${NOX_OVERLAY_PROBE:-0}" == "1" || "${NOX_DPU_OVERLAY:-0}" == "1" || "${NOX_DPU_COMPOSITOR:-0}" == "1" ]]; then
+        echo "error: the read-only GPUCC probe is exclusive with DPU diagnostics" >&2
+        exit 2
+    fi
+    CARGO_ARGS+=(--features gpucc_probe)
+fi
 if [[ "$PROFILE" == "release" ]]; then
     CARGO_ARGS+=(--release)
     INIT_ARGS+=(--release)
@@ -126,6 +137,10 @@ aarch64-linux-gnu-ld --build-id=none -T kernel/linker.ld \
     -o "$KERNEL_ELF" "$ENTRY_OBJ" "$STATICLIB"
 if [[ "${NOX_DPU_COMPOSITOR:-0}" == "1" ]] && ! grep -aFq "Preparing guarded double-buffered DMA0 UI layer" "$KERNEL_ELF"; then
     echo "error: dpu_compositor was requested but its kernel path is absent" >&2
+    exit 1
+fi
+if [[ "${NOX_GPUCC_PROBE:-0}" == "1" ]] && ! grep -aFq "GPUCC inventory complete; no clocks or domains changed" "$KERNEL_ELF"; then
+    echo "error: gpucc_probe was requested but its kernel path is absent" >&2
     exit 1
 fi
 python3 -I tools/check_kernel_layout.py "$KERNEL_ELF"

@@ -743,6 +743,9 @@ pub mod sm6225 {
     /// UFS base
     pub const UFS_BASE: u64 = 0x0980_0000;
 
+    /// SM6225 GPU clock controller; GPU/GMU/Adreno-SMMU are separate mappings.
+    pub const GPUCC_BASE: u64 = 0x0599_0000;
+
     /// SM6225 MDSS, DPU 6.10 and VBIF bases from the Topaz device tree.
     pub const MDSS_BASE: u64 = 0x05e0_0000;
     pub const DPU_BASE: u64 = 0x05e0_1000;
