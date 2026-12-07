@@ -147,8 +147,8 @@ This is an early kernel, **not a complete operating system yet**.
   was not separately reported by this validation. It cannot be combined
   with the halting `NOX_HEAP_FB_PROBE=1` diagnostic.
 - `NOX_OVERLAY_PROBE=1 ./build.sh sm6225 release` builds a separate bounded,
-  best-effort-reversible DMA0 composition diagnostic; it has not yet been run on
-  the physical panel. In addition to the VIG0/SMMU guards, it requires an idle
+  best-effort-reversible DMA0 composition diagnostic, now validated visually and
+  by register readback on Topaz. In addition to the VIG0/SMMU guards, it requires an idle
   and inactive linear DMA0 with multirect disabled and the exact measured ABL
   clock, UBWC and CTL/LM0 state. The measured VIG0 route is stage 0, encoded as
   `2 << 0` in `CTL_LAYER0`; DMA0 is added at stage 1 with `3 << 18`. The
@@ -166,15 +166,21 @@ This is an early kernel, **not a complete operating system yet**.
   the same checked path and a final SMMU fault inventory. Restoration is not
   guaranteed if the hardware stays busy or rejects a write. VIG0, clocks,
   timing, reset, SMMU and `CTL_START` are never written, and the allocation is
-  retained while the diagnostic halts. This is a hardware composition
-  experiment, not shell integration, a general 2D accelerator, or physical proof
-  of the overlay until its on-device visual result is reported.
+  retained while the diagnostic halts. On Topaz, the user visually confirmed the
+  centered tile for five seconds and the subsequent return to the normal log.
+  Apply readback reported DMA0 at `0x700b8000`, `CTL_LAYER0=0x010c0002`, stage-1
+  blend `0x100`, and a completed `0x20840` flush. Restoration returned the DMA0
+  address to zero, routing to `0x01000002`, and blend to `0x400`; both commits
+  advanced frames and the SMMU fault state remained unchanged. These are separate
+  user-reported visual and register-captured results for one temporary overlay,
+  not shell integration, a general 2D accelerator, or an Adreno driver.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
 CPU-rendered into the ABL framebuffer or, in the opt-in flip build, a guarded
-heap back buffer while retaining ABL's display pipeline: there is no
-active DPU hardware compositor, 2D accelerator, or Adreno 3D driver. Wi-Fi, Bluetooth,
+heap back buffer while retaining ABL's display pipeline. A one-shot DMA0-over-VIG0
+composition diagnostic is physically validated, but there is no active shell
+hardware compositor, general 2D accelerator, or Adreno 3D driver. Wi-Fi, Bluetooth,
 modem/mobile data, GPS, motion, and ambient-light sensing are not implemented. Multiple processes,
 preemptive scheduling, and a full application environment are not implemented.
 
