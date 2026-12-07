@@ -8,6 +8,10 @@ pub mod interrupt;
 pub mod dpu;
 mod dpu_plan;
 #[cfg(feature = "gpucc_probe")]
+pub mod gpu_gcc;
+#[cfg(feature = "gpucc_probe")]
+pub mod gpu_gcc_plan;
+#[cfg(feature = "gpucc_probe")]
 pub mod gpucc;
 #[cfg(feature = "gpucc_probe")]
 pub mod gpucc_plan;

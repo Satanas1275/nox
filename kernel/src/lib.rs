@@ -117,10 +117,10 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
         {
         #[cfg(feature = "gpucc_probe")]
         {
-            use arch::aarch64::drivers::{gpucc, gpucc_plan};
+            use arch::aarch64::drivers::{gpu_gcc, gpucc, gpucc_plan};
 
-            fb_println!("[ .. ] Reading GPUCC only; no GPU/GMU/SMMU access");
-            fb_println!("       GPUCC @0x05990000: 26 bounded reads; no writes");
+            fb_println!("[ .. ] Reading GPU clocks only; no GPU/GMU/SMMU access");
+            fb_println!("       GPUCC+GCC: 35 bounded reads; no writes");
             let gpucc = gpucc::probe();
             for (name, pll) in [("PLL0", gpucc.pll0), ("PLL1", gpucc.pll1)] {
                 fb_println!(
@@ -201,7 +201,45 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                 gpucc.gx_clamp_io,
                 gpucc.gx_powered_on()
             );
-            fb_println!("       No frequency inferred; external parents/post-dividers unresolved");
+            let gcc = gpu_gcc::probe();
+            fb_println!(
+                "       GCC GPLL0: mode={:#010x} user={:#010x} op={:#010x} status={:#010x}",
+                gcc.gpll0_mode,
+                gcc.gpll0_user_control,
+                gcc.gpll0_opmode,
+                gcc.gpll0_status
+            );
+            fb_println!(
+                "       GPLL0: output={} active={} lock={} vote={}",
+                gcc.gpll0_output_enabled(),
+                gcc.gpll0_active(),
+                gcc.gpll0_locked(),
+                gcc.gpll0_vote()
+            );
+            fb_println!(
+                "       GCC GPLL0 votes: raw={:#010x} gpu-main={} gpu-even={}",
+                gcc.gpu_gpll0_enable,
+                gcc.gpu_gpll0_vote(),
+                gcc.gpu_gpll0_div_vote()
+            );
+            fb_println!(
+                "       GCC BIMC_GPU_AXI={:#010x} enable={} clock-off=n/a",
+                gcc.bimc_gpu_axi,
+                gcc.bimc_gpu_axi_requested()
+            );
+            fb_println!(
+                "       GCC MEMNOC={:#010x} vote={} clock-off={}",
+                gcc.gpu_memnoc_gfx,
+                gcc.memnoc_vote(),
+                gcc.memnoc_clock_off()
+            );
+            fb_println!(
+                "       GCC SNOC_DVM={:#010x} enable={} clock-off={}",
+                gcc.gpu_snoc_dvm_gfx,
+                gcc.snoc_dvm_requested(),
+                gcc.snoc_dvm_clock_off()
+            );
+            fb_println!("       No frequency inferred; PLL/post-divider evidence is incomplete");
             fb_console::set_color(fb_console::GREEN);
             fb_println!("[DONE] GPUCC inventory complete; no clocks or domains changed");
             fb_console::set_color(fb_console::WHITE);

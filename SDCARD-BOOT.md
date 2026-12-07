@@ -113,13 +113,17 @@ que son chemin compositeur est présent dans le binaire lié ; son premier boot
 physique reste à faire.
 
 Une variante indépendante `NOX_GPUCC_PROBE=1 ./build.sh sm6225 release` inventorie
-maintenant le contrôleur d'horloges GPU, sans aucune écriture. Elle lit uniquement
-26 registres bornés de GPUCC, puis s'arrête avant les écritures DPU, le tactile et
-la microSD. Elle n'accède ni au GPU Adreno, ni au GMU, ni au SMMU Adreno et ne
-prétend déduire aucune fréquence sans connaître les PLL, post-diviseurs et parents
-externes. L'image `build-output/nox-boot-gpucc-readonly-v1.img` est compilée et
-archivée, mais attend encore son premier boot physique. Ce diagnostic n'active
-aucune horloge ou alimentation et ne constitue pas encore du rendu Adreno.
+les horloges et domaines d'alimentation nécessaires à l'Adreno, sans aucune
+écriture. Elle lit 26 registres bornés de GPUCC et neuf de GCC (GPLL0, votes de
+sortie, BIMC_GPU_AXI, MEMNOC_GFX et SNOC_DVM_GFX), soit 35 lectures au total,
+puis s'arrête avant les écritures DPU, le tactile et la microSD. Elle n'accède
+ni au GPU Adreno, ni au GMU, ni au SMMU Adreno et ne prétend déduire aucune
+fréquence sans connaître les PLL, post-diviseurs et parents externes. L'image
+`build-output/nox-boot-gpuclocks-readonly-v2.img` est compilée et archivée avec
+le SHA-256 `7065ea4ddd350ce1ea57b2aeacaeff5ba9cbfc2b2a8e513d5dad52efbdd7318a`,
+mais attend encore son premier boot physique. La version GPUCC seule v1 reste
+archivée séparément. Ce diagnostic n'active aucune horloge ou alimentation et ne
+constitue pas encore du rendu Adreno.
 
 Les essais précédents ont aussi rencontré le timeout CMD8 SDHCI intermittent,
 puis réussi après un nouveau `fastboot boot`. Un boot suivant avec le kernel de

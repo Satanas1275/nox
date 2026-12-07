@@ -45,6 +45,11 @@ rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/gpucc_plan.rs \
   -o build-output/nox-gpucc-plan-tests
 build-output/nox-gpucc-plan-tests
 
+printf '\n== Read-only SM6225 GCC GPU-clock tests ==\n'
+rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/gpu_gcc_plan.rs \
+  -o build-output/nox-gpu-gcc-plan-tests
+build-output/nox-gpu-gcc-plan-tests
+
 printf '\n== FocalTech protocol tests ==\n'
 rustc --edition=2024 --test kernel/src/input/focaltech.rs \
   -o build-output/nox-focaltech-tests
