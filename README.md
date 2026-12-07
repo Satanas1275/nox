@@ -182,9 +182,11 @@ This is an early kernel, **not a complete operating system yet**.
   leaves the VIG0 console visible while a white panel-edge border and opaque,
   premultiplied 50%-alpha and clear central bands exercise geometry and blending
   for five seconds. It uses the same guards, `0x20840` flush and restoration path
-  as the 320x320 probe. Host planning tests and the full host/QEMU suite pass;
-  this full-screen variant has not yet been physically validated and is not yet
-  connected to the shell.
+  as the 320x320 probe. Host planning tests and the full host/QEMU suite pass.
+  On 2026-12-07, a physical Topaz test visually confirmed the full-panel white
+  border, opaque red, semi-transparent blue/green, fully transparent region and
+  return to the VIG0 log. This is a user-reported visual result, not yet a shell
+  integration or proof of tear-free updates.
 - `NOX_DPU_OVERLAY=1 ./build.sh sm6225 release` enables the experimental shell
   cursor compositor and implies `NOX_DPU_FLIP`. The kernel reserves a fixed 16
   KiB, 64x64 ARGB surface, maps it read/write and non-executable at EL0 alias
