@@ -77,6 +77,13 @@ des résultats visuels rapportés, pas des captures automatiques de registres ; 
 multipoint physique n'a pas été confirmé séparément. Le test a utilisé uniquement
 `fastboot boot`, sans flash.
 
+Le 7 décembre 2026, l'init avec `NOX_DPU_OVERLAY=1` a été installé de la même
+façon. Un test physique a confirmé l'affichage du curseur DMA0, son déplacement
+pendant un glissement, sa disparition au relâchement et la navigation du shell.
+Le premier essai a rencontré le timeout CMD8 SDHCI intermittent déjà connu ; le
+second `fastboot boot` de l'image inchangée a réussi. Le repli CPU après une
+erreur DMA0 et le multipoint physique n'ont pas été testés séparément.
+
 Démonter la carte avant de la retirer :
 
 ```bash

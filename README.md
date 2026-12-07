@@ -190,16 +190,20 @@ This is an early kernel, **not a complete operating system yet**.
   CPU-rendered, the other contacts and trail remain in VIG0, and VIG0/DMA0
   commits are separate rather than atomic or proven tear-free. The matching new
   `/sbin/init` is required on microSD. Host tests and QEMU debug/release checks
-  pass; physical ARGB blending, movement, release and fallback have not yet been
-  validated on Topaz.
+  pass. A physical Topaz test on 2026-12-07 confirmed cursor display, dragging,
+  release/hide and continued shell interaction through `fastboot boot`. The first
+  attempt hit the previously observed intermittent SDHCI CMD8 timeout; retrying
+  the unchanged image booted successfully. Runtime CPU fallback and physical
+  multipoint were not separately exercised by this test.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
 CPU-rendered into the ABL framebuffer or, in the opt-in flip build, a guarded
 heap back buffer while retaining ABL's display pipeline. A one-shot DMA0-over-VIG0
 composition diagnostic is physically validated. The opt-in persistent DMA0 touch
-cursor is implemented and host/QEMU-tested but still awaits physical validation;
-there is no general 2D accelerator or Adreno 3D driver. Wi-Fi, Bluetooth,
+cursor has also passed a physical display/drag/release test, while its runtime
+fallback remains untested on hardware; there is no general 2D accelerator or
+Adreno 3D driver. Wi-Fi, Bluetooth,
 modem/mobile data, GPS, motion, and ambient-light sensing are not implemented. Multiple processes,
 preemptive scheduling, and a full application environment are not implemented.
 
