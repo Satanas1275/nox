@@ -17,15 +17,18 @@ pub mod heap_fb;
     feature = "heap_fb_probe",
     feature = "dpu_flip",
     feature = "overlay_probe",
-    feature = "dpu_overlay"
+    feature = "dpu_overlay",
+    feature = "dpu_compositor"
 ))]
 mod heap_fb_plan;
 #[cfg(feature = "overlay_probe")]
 pub mod overlay;
-#[cfg(any(feature = "overlay_probe", feature = "dpu_overlay"))]
+#[cfg(any(feature = "overlay_probe", feature = "dpu_overlay", feature = "dpu_compositor"))]
 mod overlay_plan;
 #[cfg(feature = "dpu_overlay")]
 pub mod shell_overlay;
+#[cfg(feature = "dpu_compositor")]
+pub mod shell_compositor;
 #[cfg(feature = "dpu_flip")]
 pub mod flip;
 #[cfg(feature = "dpu_flip")]

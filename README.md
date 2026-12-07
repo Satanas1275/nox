@@ -208,6 +208,27 @@ This is an early kernel, **not a complete operating system yet**.
   attempt hit the previously observed intermittent SDHCI CMD8 timeout; retrying
   the unchanged image booted successfully. Runtime CPU fallback and physical
   multipoint were not separately exercised by this test.
+- `NOX_DPU_COMPOSITOR=1 ./build.sh sm6225 release` integrates the fullscreen
+  DMA0 plane with the shell and implies `NOX_DPU_FLIP`. VIG0 retains the static
+  base and is repainted only when the page, scroll, pressed card or counters
+  change. Contacts and trails are rendered into a separate, transparent
+  1080x2400 premultiplied ARGB surface with a 4352-byte stride. Two 16 MiB heap
+  allocations are mapped read/write and non-executable at the fixed EL0 aliases
+  `0x04000000` and `0x05000000`; `SYS_FB_INFO` reports mode 2 and
+  `SYS_COMPOSITOR_PRESENT` accepts only these aliases or zero. Userspace clears
+  and draws only the off-screen surface. The kernel cleans it for display DMA,
+  performs the full guarded DMA0/LM0/CTL setup on the first presentation, then
+  writes only `SSPP_SRC0_ADDR` on later presentations before the checked
+  `0x20840` flush. Attempting to present the currently displayed alias returns
+  `EBUSY`; invalid aliases return `EFAULT`. Errors disable the layer after a
+  bounded best-effort restoration and trigger an immediate combined VIG0/copy
+  redraw. No physical pointer, geometry or blend value is accepted from EL0.
+  VIG0 and DMA0 commits remain separate, non-atomic and not proven tear-free;
+  all pixels are still CPU-rendered and this is neither general 2D acceleration
+  nor an Adreno/3D driver. The matching `/sbin/init` is required on microSD.
+  Host tests, QEMU debug/release checks and legacy SM6225 builds pass. This
+  integrated shell has not yet been physically validated; only its fullscreen
+  ARGB probe and the earlier small cursor have been observed on Topaz.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
@@ -215,7 +236,9 @@ CPU-rendered into the ABL framebuffer or, in the opt-in flip build, a guarded
 heap back buffer while retaining ABL's display pipeline. A one-shot DMA0-over-VIG0
 composition diagnostic is physically validated. The opt-in persistent DMA0 touch
 cursor has also passed a physical display/drag/release test, while its runtime
-fallback remains untested on hardware; there is no general 2D accelerator or
+fallback remains untested on hardware. The newer two-layer fullscreen shell is
+implemented and software-tested but still awaits its first physical run; there
+is no general 2D accelerator or
 Adreno 3D driver. Wi-Fi, Bluetooth,
 modem/mobile data, GPS, motion, and ambient-light sensing are not implemented. Multiple processes,
 preemptive scheduling, and a full application environment are not implemented.

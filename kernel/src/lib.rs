@@ -28,6 +28,9 @@ extern crate alloc;
 ))]
 compile_error!("overlay_probe is exclusive with other DPU write diagnostics");
 
+#[cfg(all(feature = "dpu_overlay", feature = "dpu_compositor"))]
+compile_error!("DMA0 cannot drive the small cursor and fullscreen UI layer together");
+
 pub mod arch;
 pub mod mm;
 pub mod scheduler;
@@ -131,6 +134,22 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                 Err(error) => {
                     fb_console::set_color(fb_console::MUTED);
                     fb_println!("[WARN] DMA0 cursor unavailable: {:?}; software fallback", error);
+                    fb_console::set_color(fb_console::WHITE);
+                }
+            }
+        }
+        #[cfg(feature = "dpu_compositor")]
+        {
+            fb_println!("[ .. ] Preparing guarded double-buffered DMA0 UI layer");
+            match arch::aarch64::drivers::shell_compositor::initialize() {
+                Ok(addresses) => {
+                    fb_console::set_color(fb_console::GREEN);
+                    fb_println!("[ OK ] DMA0 UI heap={:#x}/{:#x}; no write until EL0", addresses[0], addresses[1]);
+                    fb_console::set_color(fb_console::WHITE);
+                }
+                Err(error) => {
+                    fb_console::set_color(fb_console::MUTED);
+                    fb_println!("[WARN] DMA0 UI unavailable: {:?}; software fallback", error);
                     fb_console::set_color(fb_console::WHITE);
                 }
             }

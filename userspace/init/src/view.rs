@@ -1,12 +1,10 @@
 //! Graphical views for the Nox shell. All hardware claims reflect implemented code.
 
 use crate::shell::{
-    Contact, Page, Shell, TrailPoint, HOME_CARD_COUNT, HOME_CARD_STRIDE,
-    HOME_CARD_TOP, HOME_CONTENT_BOTTOM, HOME_CONTENT_TOP, HOME_SCROLL_MAX,
+    Contact, HOME_CARD_COUNT, HOME_CARD_STRIDE, HOME_CARD_TOP, HOME_CONTENT_BOTTOM,
+    HOME_CONTENT_TOP, HOME_SCROLL_MAX, Page, Shell, TrailPoint,
 };
-use crate::ui::{
-    Framebuffer, BORDER, CYAN, GREEN, MUTED, PANEL, PURPLE, TOUCH_SUCCESS, WHITE,
-};
+use crate::ui::{BORDER, CYAN, Framebuffer, GREEN, MUTED, PANEL, PURPLE, TOUCH_SUCCESS, WHITE};
 
 const WIDTH: usize = 1080;
 
@@ -76,7 +74,7 @@ struct Detail {
     rows: [DetailRow; 3],
 }
 
-fn detail(page: Page, dpu_flips: bool, dpu_overlay: bool) -> Detail {
+fn detail(page: Page, dpu_flips: bool, dpu_overlay: bool, dpu_compositor: bool) -> Detail {
     match page {
         Page::System => Detail {
             title: b"SYSTEM",
@@ -102,7 +100,9 @@ fn detail(page: Page, dpu_flips: bool, dpu_overlay: bool) -> Detail {
         },
         Page::Display => Detail {
             title: b"DISPLAY",
-            subtitle: if dpu_overlay {
+            subtitle: if dpu_compositor {
+                b"VIG0 BASE + DMA0 UI LAYER"
+            } else if dpu_overlay {
                 b"CPU BASE + DMA0 CURSOR"
             } else if dpu_flips {
                 b"CPU RENDER + DPU PAGE FLIPS"
@@ -118,12 +118,24 @@ fn detail(page: Page, dpu_flips: bool, dpu_overlay: bool) -> Detail {
                 },
                 DetailRow {
                     title: b"RENDERER",
-                    line1: b"CPU SOFTWARE RENDERING",
-                    line2: if dpu_flips { b"DOUBLE BUFFER / NO FRAME COPY" } else { b"OFFSCREEN FRAME COMPOSITION" },
+                    line1: if dpu_compositor {
+                        b"CPU PIXELS + DPU COMPOSITION"
+                    } else {
+                        b"CPU SOFTWARE RENDERING"
+                    },
+                    line2: if dpu_compositor {
+                        b"DOUBLE BUFFERED DMA0 UI LAYER"
+                    } else if dpu_flips {
+                        b"DOUBLE BUFFER / NO FRAME COPY"
+                    } else {
+                        b"OFFSCREEN FRAME COMPOSITION"
+                    },
                 },
                 DetailRow {
                     title: b"ACCELERATION",
-                    line1: if dpu_overlay {
+                    line1: if dpu_compositor {
+                        b"VIG0 BASE + DMA0 UI / NO 3D"
+                    } else if dpu_overlay {
                         b"DPU FLIPS + DMA0 CURSOR"
                     } else if dpu_flips {
                         b"DPU FLIPS / NO 2D OR 3D"
@@ -227,7 +239,54 @@ fn detail(page: Page, dpu_flips: bool, dpu_overlay: bool) -> Detail {
 }
 
 pub fn draw(fb: &mut Framebuffer, shell: &Shell) {
+    if fb.uses_dpu_compositor() {
+        let signature = base_signature(shell);
+        if !fb.base_is_current(signature) {
+            draw_base(fb, shell);
+            if fb.present() {
+                fb.mark_base_presented(signature);
+            } else {
+                fb.disable_compositor();
+                draw_legacy(fb, shell);
+                return;
+            }
+        }
+        if fb.begin_dynamic() {
+            draw_trail(fb, shell);
+            draw_contacts(fb, shell, false);
+            if fb.present_dynamic() {
+                return;
+            }
+        }
+        // A failed plane commit restores DMA0 where possible; redraw the
+        // combined shell through the retained VIG0/copy fallback immediately.
+    }
+    draw_legacy(fb, shell);
+}
+
+fn base_signature(shell: &Shell) -> [u64; 2] {
+    let pressed = shell
+        .pressed_home_card()
+        .map_or(0, |index| index as u64 + 1);
+    let first = shell.page as u64
+        | ((shell.scroll as u64 & 0x7ff) << 3)
+        | (pressed << 14)
+        | ((shell.available as u64) << 17)
+        | ((shell.report.count as u64) << 18);
+    [first, shell.taps as u64 | ((shell.drags as u64) << 32)]
+}
+
+fn draw_legacy(fb: &mut Framebuffer, shell: &Shell) {
     let hardware_primary = fb.update_cursor(shell);
+    draw_base(fb, shell);
+    fb.reset_clip();
+    draw_trail(fb, shell);
+    draw_contacts(fb, shell, hardware_primary);
+    let _ = fb.present();
+}
+
+fn draw_base(fb: &mut Framebuffer, shell: &Shell) {
+    fb.prepare_base();
     fb.reset_clip();
     fb.background();
     fb.circle_at(1000, 250, 250, 0xff10_2635);
@@ -238,9 +297,6 @@ pub fn draw(fb: &mut Framebuffer, shell: &Shell) {
         draw_detail(fb, shell);
     }
     fb.reset_clip();
-    draw_trail(fb, shell);
-    draw_contacts(fb, shell, hardware_primary);
-    fb.present();
 }
 
 fn draw_home(fb: &mut Framebuffer, shell: &Shell) {
@@ -257,7 +313,9 @@ fn draw_home(fb: &mut Framebuffer, shell: &Shell) {
     let pressed = shell.pressed_home_card();
     for (index, card) in HOME_CARDS.iter().enumerate() {
         let y = HOME_CARD_TOP + (index as i32 * HOME_CARD_STRIDE) - shell.scroll;
-        let footer: &[u8] = if index == 1 && fb.uses_dpu_overlay() {
+        let footer: &[u8] = if index == 1 && fb.uses_dpu_compositor() {
+            b"VIG0 BASE + DMA0 UI / NO 3D"
+        } else if index == 1 && fb.uses_dpu_overlay() {
             b"CPU BASE + DMA0 CURSOR / NO 3D"
         } else {
             card.footer
@@ -282,7 +340,12 @@ fn draw_home(fb: &mut Framebuffer, shell: &Shell) {
 }
 
 fn draw_detail(fb: &mut Framebuffer, shell: &Shell) {
-    let detail = detail(shell.page, fb.uses_dpu_flips(), fb.uses_dpu_overlay());
+    let detail = detail(
+        shell.page,
+        fb.uses_dpu_flips(),
+        fb.uses_dpu_overlay(),
+        fb.uses_dpu_compositor(),
+    );
     fb.rounded_rect(64, 64, 300, 96, 24, PANEL);
     fb.text(104, 96, 3, b"BACK", detail.accent);
     fb.rect_at(64, 210, 240, 8, detail.accent);
@@ -304,14 +367,32 @@ fn draw_detail(fb: &mut Framebuffer, shell: &Shell) {
         fb.text(700, 1870, 2, b"CONTACTS:", MUTED);
         fb.number(910, 1870, 2, shell.report.count as u32, WHITE);
         if shell.available {
-            fb.text(104, 1940, 2, b"CONTROLLER RESPONDING / POLLING ACTIVE", GREEN);
+            fb.text(
+                104,
+                1940,
+                2,
+                b"CONTROLLER RESPONDING / POLLING ACTIVE",
+                GREEN,
+            );
         } else {
             fb.text(104, 1940, 2, b"CONTROLLER UNAVAILABLE THIS BOOT", MUTED);
         }
     } else {
         fb.text(104, 1810, 3, b"NOX / FACTUAL STATUS", detail.accent);
-        fb.text(104, 1880, 2, b"ONLY IMPLEMENTED FEATURES ARE REPORTED ACTIVE", MUTED);
-        fb.text(104, 1940, 2, b"NO EMULATED LINUX OR ANDROID SERVICES", MUTED);
+        fb.text(
+            104,
+            1880,
+            2,
+            b"ONLY IMPLEMENTED FEATURES ARE REPORTED ACTIVE",
+            MUTED,
+        );
+        fb.text(
+            104,
+            1940,
+            2,
+            b"NO EMULATED LINUX OR ANDROID SERVICES",
+            MUTED,
+        );
     }
     draw_footer(fb, shell);
 }
@@ -342,13 +423,19 @@ fn contact_color(id: u8) -> u32 {
 }
 
 fn contact_from_trail(point: TrailPoint) -> Contact {
-    Contact { x: point.x, y: point.y, id: point.id }
+    Contact {
+        x: point.x,
+        y: point.y,
+        id: point.id,
+    }
 }
 
 fn draw_trail(fb: &Framebuffer, shell: &Shell) {
     let mut previous = None;
     for index in 0..shell.trail_len() {
-        let Some(point) = shell.trail_point(index) else { continue };
+        let Some(point) = shell.trail_point(index) else {
+            continue;
+        };
         let current = contact_from_trail(point);
         let color = contact_color(point.id);
         if previous.is_some_and(|last: TrailPoint| last.id == point.id) {
@@ -368,7 +455,13 @@ fn draw_contacts(fb: &Framebuffer, shell: &Shell, hardware_primary: bool) {
             fb.circle_at(current.x as usize, current.y as isize, 22, color);
             fb.circle_at(current.x as usize, current.y as isize, 9, WHITE);
         }
-        fb.text_at(current.x as usize + 28, current.y as isize + 20, 2, b"ID:", color);
+        fb.text_at(
+            current.x as usize + 28,
+            current.y as isize + 20,
+            2,
+            b"ID:",
+            color,
+        );
         fb.number_at(
             current.x as usize + 88,
             current.y as isize + 20,
@@ -383,7 +476,13 @@ fn draw_contacts(fb: &Framebuffer, shell: &Shell, hardware_primary: bool) {
             current.x as u32,
             color,
         );
-        fb.text_at(current.x as usize + 68, current.y as isize + 44, 1, b",", color);
+        fb.text_at(
+            current.x as usize + 68,
+            current.y as isize + 44,
+            1,
+            b",",
+            color,
+        );
         fb.number_at(
             current.x as usize + 88,
             current.y as isize + 44,

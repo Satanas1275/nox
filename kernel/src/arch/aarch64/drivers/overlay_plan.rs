@@ -15,6 +15,7 @@ pub const OVERLAY_BYTES: usize = OVERLAY_STRIDE as usize * OVERLAY_HEIGHT as usi
 pub const ALLOCATION_ORDER: usize = 7;
 pub const ALLOCATION_BYTES: usize = 4096 << ALLOCATION_ORDER;
 pub const USER_CURSOR_BASE: u64 = 0x0400_0000;
+pub const USER_COMPOSITOR_FLIP_BASE: u64 = 0x0500_0000;
 pub const CURSOR_WIDTH: u16 = 64;
 pub const CURSOR_HEIGHT: u16 = 64;
 pub const CURSOR_STRIDE: u32 = CURSOR_WIDTH as u32 * 4;

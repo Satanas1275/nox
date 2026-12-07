@@ -24,6 +24,9 @@ const USER_FLIP_FRAMEBUFFER_END: u64 = USER_FLIP_FRAMEBUFFER_BASE + USER_FRAMEBU
 const USER_CURSOR_BASE: u64 = 0x0400_0000;
 const USER_CURSOR_SIZE: u64 = 0x4000;
 const USER_CURSOR_END: u64 = USER_CURSOR_BASE + USER_CURSOR_SIZE;
+const USER_COMPOSITOR_FLIP_BASE: u64 = 0x0500_0000;
+const USER_COMPOSITOR_END: u64 = USER_CURSOR_BASE + USER_FRAMEBUFFER_SIZE;
+const USER_COMPOSITOR_FLIP_END: u64 = USER_COMPOSITOR_FLIP_BASE + USER_FRAMEBUFFER_SIZE;
 #[cfg(feature = "sm6225")]
 const TOPAZ_FRAMEBUFFER_BASE: u64 = 0x5c00_0000;
 
@@ -52,6 +55,7 @@ const SYS_FB_PRESENT: u64 = 4;
 const SYS_TOUCH_POLL: u64 = 5;
 const SYS_TOUCH_READ: u64 = 6;
 const SYS_CURSOR_PRESENT: u64 = 7;
+const SYS_COMPOSITOR_PRESENT: u64 = 8;
 const TOUCH_REPORT_WORDS: u64 = 1 + 3 * 10;
 const TOUCH_REPORT_SIZE: usize = TOUCH_REPORT_WORDS as usize * 8;
 
@@ -236,9 +240,17 @@ impl AddressSpace {
         let flip_framebuffer_page = virtual_address >= USER_FLIP_FRAMEBUFFER_BASE
             && virtual_address < USER_FLIP_FRAMEBUFFER_END;
         let cursor_page = virtual_address >= USER_CURSOR_BASE && virtual_address < USER_CURSOR_END;
+        let compositor_page = (virtual_address >= USER_CURSOR_BASE
+            && virtual_address < USER_COMPOSITOR_END)
+            || (virtual_address >= USER_COMPOSITOR_FLIP_BASE
+                && virtual_address < USER_COMPOSITOR_FLIP_END);
         if virtual_address % PAGE_SIZE != 0
             || physical_address % PAGE_SIZE != 0
-            || (!ordinary_user_page && !framebuffer_page && !flip_framebuffer_page && !cursor_page)
+            || (!ordinary_user_page
+                && !framebuffer_page
+                && !flip_framebuffer_page
+                && !cursor_page
+                && !compositor_page)
         {
             return Err(ProcessError::InvalidAddress);
         }
@@ -417,6 +429,17 @@ pub fn start(loaded: &LoadedElf) -> Result<(), ProcessError> {
             )?;
         }
     }
+    #[cfg(feature = "dpu_compositor")]
+    if let Some(physical) = crate::arch::aarch64::drivers::shell_compositor::user_buffers() {
+        for (alias, address) in [
+            (USER_CURSOR_BASE, physical[0]),
+            (USER_COMPOSITOR_FLIP_BASE, physical[1]),
+        ] {
+            for offset in (0..USER_FRAMEBUFFER_SIZE).step_by(PAGE_SIZE as usize) {
+                space.map_user_page(alias + offset, address as u64 + offset, true, false)?;
+            }
+        }
+    }
 
     space.enable();
     unsafe { enter_el0(loaded.entry_point, USER_STACK_TOP) }
@@ -498,6 +521,11 @@ pub unsafe extern "C" fn rust_user_syscall(frame: *mut UserTrapFrame) {
                     frame.registers[6] = USER_CURSOR_BASE;
                     frame.registers[7] = 1;
                 }
+                #[cfg(feature = "dpu_compositor")]
+                if crate::arch::aarch64::drivers::shell_compositor::user_buffers().is_some() {
+                    frame.registers[6] = USER_CURSOR_BASE;
+                    frame.registers[7] = 2;
+                }
             }
             #[cfg(not(feature = "sm6225"))]
             {
@@ -546,6 +574,21 @@ pub unsafe extern "C" fn rust_user_syscall(frame: *mut UserTrapFrame) {
                 };
             }
             #[cfg(not(feature = "dpu_overlay"))]
+            {
+                frame.registers[0] = (-38i64) as u64;
+            }
+        }
+        SYS_COMPOSITOR_PRESENT => {
+            #[cfg(feature = "dpu_compositor")]
+            {
+                frame.registers[0] = match crate::arch::aarch64::drivers::shell_compositor::present(
+                    frame.registers[0],
+                ) {
+                    Ok(()) => 0,
+                    Err(error) => error as u64,
+                };
+            }
+            #[cfg(not(feature = "dpu_compositor"))]
             {
                 frame.registers[0] = (-38i64) as u64;
             }

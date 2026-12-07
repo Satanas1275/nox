@@ -4,6 +4,8 @@ const USER_FRAMEBUFFER_BASE: usize = 0x0200_0000;
 const USER_FRAMEBUFFER_SIZE: usize = 0x00f0_0000;
 const USER_FLIP_FRAMEBUFFER_BASE: usize = 0x0300_0000;
 const USER_CURSOR_BASE: usize = 0x0400_0000;
+const USER_COMPOSITOR_FLIP_BASE: usize = 0x0500_0000;
+const COMPOSITOR_STRIDE: usize = 1088;
 const CURSOR_SIZE: usize = 64;
 const RENDER_BUFFER_PIXELS: usize = 1080 * 2400;
 // A NOBITS BSS allocation keeps this buffer out of boot.img and the SD file.
@@ -13,7 +15,8 @@ const SYS_FB_INFO: u64 = 3;
 const SYS_FB_PRESENT: u64 = 4;
 const SYS_TOUCH_READ: u64 = 6;
 const SYS_CURSOR_PRESENT: u64 = 7;
-pub use crate::shell::{Contact, Shell, TouchReport, MAX_CONTACTS};
+const SYS_COMPOSITOR_PRESENT: u64 = 8;
+pub use crate::shell::{Contact, MAX_CONTACTS, Shell, TouchReport};
 const TOUCH_REPORT_WORDS: usize = 1 + 3 * MAX_CONTACTS;
 
 pub(crate) const WHITE: u32 = 0xffee_f4ff;
@@ -29,6 +32,8 @@ pub(crate) const TOUCH_SUCCESS: u32 = 0xffff_c857;
 pub struct Framebuffer {
     back_buffer: *mut u32,
     display: *mut u32,
+    render_buffer: *mut u32,
+    render_stride: usize,
     pixel_count: usize,
     width: usize,
     height: usize,
@@ -36,6 +41,11 @@ pub struct Framebuffer {
     flipping: bool,
     cursor_available: bool,
     cursor_active: bool,
+    compositing: bool,
+    dynamic_back: *mut u32,
+    dynamic_front: *mut u32,
+    base_signature: [u64; 2],
+    base_valid: bool,
     clip_top: usize,
     clip_bottom: usize,
 }
@@ -89,15 +99,21 @@ impl Framebuffer {
         if flip_enabled != 0 && !flipping {
             return None;
         }
-        let cursor_available =
-            cursor_enabled == 1 && cursor_base == USER_CURSOR_BASE as u64;
+        let cursor_available = cursor_enabled == 1 && cursor_base == USER_CURSOR_BASE as u64;
+        let compositing = cursor_enabled == 2 && cursor_base == USER_CURSOR_BASE as u64;
+        if cursor_enabled > 2 || (cursor_enabled != 0 && !cursor_available && !compositing) {
+            return None;
+        }
+        let back_buffer = if flipping {
+            USER_FLIP_FRAMEBUFFER_BASE as *mut u32
+        } else {
+            core::ptr::addr_of_mut!(RENDER_BUFFER).cast::<u32>()
+        };
         Some(Self {
-            back_buffer: if flipping {
-                USER_FLIP_FRAMEBUFFER_BASE as *mut u32
-            } else {
-                core::ptr::addr_of_mut!(RENDER_BUFFER).cast::<u32>()
-            },
+            back_buffer,
             display: USER_FRAMEBUFFER_BASE as *mut u32,
+            render_buffer: back_buffer,
+            render_stride: stride,
             pixel_count,
             width,
             height,
@@ -105,6 +121,11 @@ impl Framebuffer {
             flipping,
             cursor_available,
             cursor_active: false,
+            compositing,
+            dynamic_back: USER_CURSOR_BASE as *mut u32,
+            dynamic_front: USER_COMPOSITOR_FLIP_BASE as *mut u32,
+            base_signature: [0; 2],
+            base_valid: false,
             clip_top: 0,
             clip_bottom: height,
         })
@@ -116,6 +137,76 @@ impl Framebuffer {
 
     pub fn uses_dpu_overlay(&self) -> bool {
         self.cursor_available
+    }
+
+    pub fn uses_dpu_compositor(&self) -> bool {
+        self.compositing
+    }
+
+    pub fn base_is_current(&self, signature: [u64; 2]) -> bool {
+        self.base_valid && self.base_signature == signature
+    }
+
+    pub fn mark_base_presented(&mut self, signature: [u64; 2]) {
+        self.base_signature = signature;
+        self.base_valid = true;
+    }
+
+    /// Select the VIG0 back buffer for all ordinary renderer primitives.
+    pub fn prepare_base(&mut self) {
+        self.render_buffer = self.back_buffer;
+        self.render_stride = self.stride;
+    }
+
+    /// Clear only the off-screen DMA0 surface and select it for UI primitives.
+    pub fn begin_dynamic(&mut self) -> bool {
+        if !self.compositing {
+            return false;
+        }
+        self.render_buffer = self.dynamic_back;
+        self.render_stride = COMPOSITOR_STRIDE;
+        unsafe { core::ptr::write_bytes(self.dynamic_back, 0, COMPOSITOR_STRIDE * self.height) };
+        self.reset_clip();
+        true
+    }
+
+    /// Present the completed DMA0 back buffer, then exchange the two aliases.
+    pub fn present_dynamic(&mut self) -> bool {
+        if !self.compositing {
+            return false;
+        }
+        let result = Self::compositor_present(self.dynamic_back as u64);
+        if result == 0 {
+            core::mem::swap(&mut self.dynamic_back, &mut self.dynamic_front);
+        } else {
+            self.compositing = false;
+            self.base_valid = false;
+        }
+        self.prepare_base();
+        result == 0
+    }
+
+    /// Best-effort hide before returning to a single CPU-composed framebuffer.
+    pub fn disable_compositor(&mut self) {
+        if self.compositing {
+            let _ = Self::compositor_present(0);
+        }
+        self.compositing = false;
+        self.base_valid = false;
+        self.prepare_base();
+    }
+
+    fn compositor_present(alias: u64) -> i64 {
+        let mut result: i64;
+        unsafe {
+            core::arch::asm!(
+                "svc #0",
+                in("x8") SYS_COMPOSITOR_PRESENT,
+                inlateout("x0") alias as i64 => result,
+                options(nostack),
+            );
+        }
+        result
     }
 
     /// Update the independent DMA0 plane before composing the CPU base frame.
@@ -194,7 +285,7 @@ impl Framebuffer {
         self.clip_bottom = self.height;
     }
 
-    pub fn present(&mut self) {
+    pub fn present(&mut self) -> bool {
         if self.flipping {
             // The completed off-screen alias becomes the DPU source. Swap only
             // after the kernel has flushed it and observed a new interface frame.
@@ -209,12 +300,15 @@ impl Framebuffer {
             }
             if result == 0 {
                 core::mem::swap(&mut self.back_buffer, &mut self.display);
+                self.prepare_base();
+                return true;
             }
-            return;
+            self.flipping = false;
+            self.display = USER_FRAMEBUFFER_BASE as *mut u32;
+            self.base_valid = false;
         }
 
-        // Fallback: compose in BSS and copy the complete frame into ABL's buffer.
-        // This path is retained for QEMU and when physical flip guards fail.
+        // Fallback: compose in the current back buffer and copy into ABL.
         unsafe {
             core::ptr::copy_nonoverlapping(self.back_buffer, self.display, self.pixel_count);
         }
@@ -227,7 +321,8 @@ impl Framebuffer {
                 options(nostack),
             );
         }
-        let _ = result;
+        self.prepare_base();
+        result == 0
     }
 
     fn pixel(&self, x: isize, y: isize, color: u32) {
@@ -241,18 +336,15 @@ impl Framebuffer {
         unsafe {
             // The back buffer is ordinary RAM, not MMIO. Plain stores let the
             // optimizer coalesce fills; present() performs the sole display copy.
-            core::ptr::write(self.back_buffer.add(y as usize * self.stride + x as usize), color)
+            core::ptr::write(
+                self.render_buffer
+                    .add(y as usize * self.render_stride + x as usize),
+                color,
+            )
         };
     }
 
-    pub(crate) fn rect_at(
-        &self,
-        x: usize,
-        y: isize,
-        width: usize,
-        height: usize,
-        color: u32,
-    ) {
+    pub(crate) fn rect_at(&self, x: usize, y: isize, width: usize, height: usize, color: u32) {
         let x_end = x.saturating_add(width).min(self.width);
         let y_start = (y.max(0) as usize).max(self.clip_top);
         let y_end = y
@@ -263,7 +355,10 @@ impl Framebuffer {
         for row in y_start..y_end {
             for column in x..x_end {
                 unsafe {
-                    core::ptr::write(self.back_buffer.add(row * self.stride + column), color)
+                    core::ptr::write(
+                        self.render_buffer.add(row * self.render_stride + column),
+                        color,
+                    )
                 };
             }
         }
@@ -273,13 +368,7 @@ impl Framebuffer {
         self.rect_at(x, y as isize, width, height, color);
     }
 
-    pub(crate) fn circle_at(
-        &self,
-        center_x: usize,
-        center_y: isize,
-        radius: usize,
-        color: u32,
-    ) {
+    pub(crate) fn circle_at(&self, center_x: usize, center_y: isize, radius: usize, color: u32) {
         let radius = radius as isize;
         let radius_squared = radius * radius;
         for dy in -radius..=radius {
@@ -310,7 +399,12 @@ impl Framebuffer {
         self.rect_at(x, y + radius_signed, width, height - 2 * radius, color);
         self.circle_at(x + radius, y + radius_signed, radius, color);
         self.circle_at(x + width - radius - 1, y + radius_signed, radius, color);
-        self.circle_at(x + radius, y + height as isize - radius_signed - 1, radius, color);
+        self.circle_at(
+            x + radius,
+            y + height as isize - radius_signed - 1,
+            radius,
+            color,
+        );
         self.circle_at(
             x + width - radius - 1,
             y + height as isize - radius_signed - 1,
@@ -352,14 +446,7 @@ impl Framebuffer {
         }
     }
 
-    pub(crate) fn text_at(
-        &self,
-        x: usize,
-        y: isize,
-        scale: usize,
-        text: &[u8],
-        color: u32,
-    ) {
+    pub(crate) fn text_at(&self, x: usize, y: isize, scale: usize, text: &[u8], color: u32) {
         let mut cursor = x;
         for byte in text.iter().copied() {
             let rows = glyph(byte);
@@ -384,14 +471,7 @@ impl Framebuffer {
         self.text_at(x, y as isize, scale, text, color);
     }
 
-    pub(crate) fn number_at(
-        &self,
-        x: usize,
-        y: isize,
-        scale: usize,
-        mut value: u32,
-        color: u32,
-    ) {
+    pub(crate) fn number_at(&self, x: usize, y: isize, scale: usize, mut value: u32, color: u32) {
         let mut digits = [0u8; 10];
         let mut cursor = digits.len();
         loop {
@@ -456,11 +536,14 @@ pub fn poll_touch(report: &mut TouchReport) -> i64 {
     report.count = (status as usize).min(MAX_CONTACTS);
     for index in 0..report.count {
         let base = 1 + index * 3;
-        report.set(index, Contact {
-            x: words[base] as u16,
-            y: words[base + 1] as u16,
-            id: words[base + 2] as u8,
-        });
+        report.set(
+            index,
+            Contact {
+                x: words[base] as u16,
+                y: words[base + 1] as u16,
+                id: words[base + 2] as u8,
+            },
+        );
     }
     status
 }

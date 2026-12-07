@@ -84,6 +84,27 @@ Le premier essai a rencontré le timeout CMD8 SDHCI intermittent déjà connu ; 
 second `fastboot boot` de l'image inchangée a réussi. Le repli CPU après une
 erreur DMA0 et le multipoint physique n'ont pas été testés séparément.
 
+Pour le shell à deux couches, construire et installer le kernel et l'init de la
+même version, puis démarrer exclusivement avec `fastboot boot` :
+
+```bash
+NOX_DPU_COMPOSITOR=1 ./build.sh sm6225 release
+# Après avoir vérifié que /dev/mmcblk0p2 porte bien le label NOX_ROOT :
+sudo mount /dev/mmcblk0p2 /mnt/nox-root
+sudo install -m 755 build-output/nox-init.elf /mnt/nox-root/sbin/init
+sync
+sudo umount /mnt/nox-root
+fastboot boot build-output/nox-boot.img
+```
+
+VIG0 conserve la base du shell et DMA0 compose les contacts et traces depuis une
+surface ARGB plein écran double-bufférisée. Les pixels restent calculés par le
+CPU ; il ne s'agit ni d'une rasterisation Adreno ni d'une accélération 2D/3D
+générale. Les commits VIG0/DMA0 ne sont pas atomiques et l'absence de tearing
+n'est pas démontrée. Le shell intégré, son repli après erreur et le multipoint
+physique restent à valider sur Topaz. Seule la sonde ARGB plein écran réversible
+a déjà été confirmée visuellement.
+
 Démonter la carte avant de la retirer :
 
 ```bash
