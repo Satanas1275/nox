@@ -186,7 +186,7 @@ fn detail(page: Page, dpu_flips: bool, dpu_overlay: bool, dpu_compositor: bool) 
                 DetailRow {
                     title: b"VALIDATION",
                     line1: b"SINGLE CONTACT WORKS ON TOPAZ",
-                    line2: b"PHYSICAL MULTI-TOUCH UNCONFIRMED",
+                    line2: b"PHYSICAL MULTI-TOUCH CONFIRMED",
                 },
             ],
         },

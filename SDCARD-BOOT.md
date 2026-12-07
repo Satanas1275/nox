@@ -17,8 +17,8 @@ une image de démarrage pour chaque changement de programme.
   le framebuffer partagé. Six cartes ouvrent des pages d'état, le bouton Back
   revient à l'accueil et un glissement vertical fait défiler la liste. Le test
   `sm6225_gfxtest` capture l'accueil, une page et l'état défilé sous QEMU ; il ne
-  valide ni la microSD ni la dalle physique. Ce nouveau shell et le multipoint
-  réel restent à confirmer sur le téléphone.
+  valide ni la microSD ni la dalle physique. Le shell et deux contacts physiques
+  avec IDs distincts ont ensuite été confirmés séparément sur le téléphone.
 
 ## Partitionnement utilisé
 
@@ -104,8 +104,11 @@ générale. Les commits VIG0/DMA0 ne sont pas atomiques et l'absence de tearing
 n'est pas démontrée. Le 7 décembre 2026, l'utilisateur a confirmé que le shell
 intégré démarre et répond sur Topaz. Le premier essai a rencontré le timeout
 CMD8 SDHCI intermittent déjà connu ; le second `fastboot boot` de l'image
-inchangée a réussi. Les gestes détaillés, la navigation, le multipoint et le
-repli après erreur n'ont pas été établis séparément par ce rapport.
+inchangée a réussi. Un boot suivant avec la récupération SDHCI a abouti sans
+timeout. L'utilisateur a ensuite confirmé appui/glissement/relâchement, deux
+contacts simultanés avec IDs distincts, Display/Back et défilement sur le
+compositeur plein écran. Ce boot normal n'a pas exercé la reprise CMD8 ni le
+repli après une erreur DMA0.
 
 Démonter la carte avant de la retirer :
 
@@ -245,9 +248,9 @@ coordonnées. Un appui immobile ouvre une carte, Back revient à l'accueil et un
 glissement vertical défile sans recouvrir l'en-tête. Le doigt principal est suivi
 par tracking ID : le multipoint, un relâchement partiel ou une erreur I²C ne doit
 pas produire de faux appui. Les dix slots sont lus à chaque rapport ; les slots
-relâchés/vides ne ressuscitent jamais d'anciennes coordonnées. Le simple contact
-fonctionne physiquement ; le multipoint réel et ce shell restent à confirmer sur
-le téléphone.
+relâchés/vides ne ressuscitent jamais d'anciennes coordonnées. Le simple contact,
+deux contacts simultanés avec IDs distincts, les gestes et la navigation ont été
+confirmés physiquement sur le shell compositeur plein écran.
 
 Ce pilote suppose que l'ABL a chargé le firmware GENI I2C. Le mode
 `sm6225_gfxtest` n'accède pas au matériel : il injecte deux contacts fictifs,

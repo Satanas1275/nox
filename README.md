@@ -55,8 +55,9 @@ This is an early kernel, **not a complete operating system yet**.
   BSS tails.
 - Bounded FocalTech FT5452 polling over GENI I2C SE2, including GCC clock votes,
   TLMM reset/AVDD setup, chip-ID probing, ten-slot report parsing, and tracking
-  IDs. Physical single-contact polling works; physical multitouch is not yet
-  confirmed. The driver depends on ABL-loaded GENI firmware.
+  IDs. Physical single-contact polling and two simultaneous contacts with
+  distinct tracking IDs are confirmed on Topaz. The driver depends on
+  ABL-loaded GENI firmware.
 - Initial MMU setup with EL1-only kernel identity mappings, 4 KiB user mappings,
   a 32 KiB user stack, EL0 entry, and `write`/`exit`/`yield` SVC handling.
   Image-bearing kernel blocks are split into 4 KiB pages: text/rodata is EL1 RX,
@@ -233,9 +234,12 @@ This is an early kernel, **not a complete operating system yet**.
   Host tests, QEMU debug/release checks and legacy SM6225 builds pass. On
   2026-12-07, the user reported that the integrated shell booted and responded
   on Topaz through `fastboot boot`. The first attempt hit the known intermittent
-  SDHCI CMD8 timeout; retrying the unchanged image succeeded. Specific gesture,
-  navigation, multipoint and runtime-fallback coverage was not separately
-  established by that report.
+  SDHCI CMD8 timeout; retrying the unchanged image succeeded. A subsequent boot
+  of the SDHCI-recovery kernel completed without a timeout. The user then
+  confirmed touch/drag/release, two simultaneous contacts with distinct IDs,
+  Display/Back navigation and scrolling on the fullscreen compositor. Runtime
+  DMA0-error fallback and an actual CMD8 recovery were not exercised by that
+  successful boot.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
@@ -327,8 +331,8 @@ through syscall 6, moves and releases them, opens System, activates Back, then
 scrolls to Radios and Sensors. It checks framebuffer structure and completed
 redraws; it does not emulate or validate GENI I2C, the physical touchscreen, the
 Topaz panel, or microSD boot. Syscall 5 remains available as a single-contact
-interface. Physical multitouch and the new shell still require on-device
-confirmation.
+interface. Two-contact physical input and the fullscreen shell have since been
+confirmed separately by the user on Topaz.
 
 ### ELF64 parser tests
 
