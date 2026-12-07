@@ -154,9 +154,14 @@ registres vendor `0x20c`/`0x21c` sont programmés selon la version du cœur lue 
 `0x318`. La console affiche ces états, la valeur SDC2 avant/après le reset et la
 commande SDHCI fautive en cas d'échec. Le timing legacy et les statuts de
 commande/donnée sont initialisés avant CMD0 ; les erreurs ne sont plus effacées
-avant leur lecture. Ce port suit U-Boot, et non le chemin d'horloge directe de
-Linux. La conservation des broches SDC2 a permis le démarrage microSD physique
-confirmé par l'utilisateur.
+avant leur lecture. Après un timeout ou une erreur de commande, les circuits CMD
+puis DAT sont réinitialisés séparément, comme dans les références U-Boot/Linux
+consultées en lecture seule. L'identification rejoue CMD0/CMD8 au maximum trois
+fois, avec 10 ms entre les tentatives, et exige la réponse CMD8 `0x1aa`. Cette
+reprise bornée vise le timeout CMD8 intermittent observé physiquement ; son
+efficacité sur ce cas reste à confirmer sur le téléphone. Ce port suit U-Boot,
+et non le chemin d'horloge directe de Linux. La conservation des broches SDC2 a
+permis le démarrage microSD physique confirmé par l'utilisateur.
 
 Tous les polls utilisent le compteur physique ARM64 (`CNTPCT_EL0`) et non un
 nombre d'itérations : 100 ms pour le reset, les clocks et les inhibitions de

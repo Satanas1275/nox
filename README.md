@@ -42,6 +42,10 @@ This is an early kernel, **not a complete operating system yet**.
 - Page-granular physical buddy heap reserved by the linker.
 - Polling SDHCI single-sector PIO reads for `mmc@4784000`, with ARM64 physical-
   counter deadlines rather than optimization-dependent iteration timeouts.
+  Failed commands reset the CMD and DAT circuits separately, following the
+  read-only U-Boot/Linux references. Card identification makes at most three
+  CMD0/CMD8 attempts and validates the CMD8 `0x1aa` response, bounding recovery
+  from the intermittent physical timeout without retrying indefinitely.
 - Read-only ext4 loader: MBR partition discovery, 32/64-bit group descriptors,
   extents, direct and indirect blocks.
 - ELF64/AArch64 parser and physical segment loading, with checked header/table

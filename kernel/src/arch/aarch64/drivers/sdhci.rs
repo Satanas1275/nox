@@ -65,6 +65,9 @@ const CLOCK_INTERNAL_EN: u16 = 1 << 0;
 const CLOCK_INTERNAL_STABLE: u16 = 1 << 1;
 const CLOCK_SD_EN: u16 = 1 << 2;
 const RESET_ALL: u8 = 1 << 0;
+const RESET_CMD: u8 = 1 << 1;
+const RESET_DATA: u8 = 1 << 2;
+const CMD8_INIT_ATTEMPTS: usize = 3;
 
 const INT_CMD_COMPLETE: u32 = 1 << 0;
 const INT_DATA_END: u32 = 1 << 1;
@@ -159,7 +162,10 @@ fn configure_pins() {
     // U-Boot's SM6115 pinctrl driver deliberately leaves special pins 113..120
     // untouched: SDC2 is already configured by ABL. Do not overwrite its drive
     // strength and bias settings here; only configure the ordinary CD GPIO.
-    sd_log!("       SD: SDC2 pins before={:#x}", read32(SDC2_PIN_CONTROL));
+    sd_log!(
+        "       SD: SDC2 pins before={:#x}",
+        read32(SDC2_PIN_CONTROL)
+    );
 
     // GPIO88: GPIO function, input, 2 mA, pull-up (active-high card detect).
     let cd = (read32(SD_CD_CONTROL) & !0x3ff) | (0x3 << 0);
@@ -190,9 +196,7 @@ fn configure_gcc() -> Result<(), SdError> {
     write32(GCC_SDCC2_APPS_CMD_RCGR + 12, 0);
     write32(GCC_SDCC2_APPS_CMD_RCGR + 16, 0xff);
     let config = read32(GCC_SDCC2_APPS_CMD_RCGR + 4);
-    let config = (config & !((0x1f << 0) | (0x7 << 8) | (0x3 << 12) | (1 << 20)))
-        | 5
-        | (1 << 8);
+    let config = (config & !((0x1f << 0) | (0x7 << 8) | (0x3 << 12) | (1 << 20))) | 5 | (1 << 8);
     write32(GCC_SDCC2_APPS_CMD_RCGR + 4, config);
     write32(GCC_SDCC2_APPS_CMD_RCGR, read32(GCC_SDCC2_APPS_CMD_RCGR) | 1);
     let deadline = Deadline::after_us(CLOCK_TIMEOUT_US);
@@ -310,6 +314,31 @@ impl SdhciController {
         Ok(())
     }
 
+    fn reset_transfer_circuits(&self) -> Result<(), SdError> {
+        // Both U-Boot and Linux reset CMD and DAT separately after a failed
+        // command. In particular, a timed-out command can leave CMD_INHIBIT
+        // asserted, so retrying without this recovery cannot make progress.
+        for mask in [RESET_CMD, RESET_DATA] {
+            write8(self.base + SDHCI_SOFTWARE_RESET, mask);
+            let deadline = Deadline::after_us(RESET_TIMEOUT_US);
+            while read8(self.base + SDHCI_SOFTWARE_RESET) & mask != 0 {
+                if deadline.expired() {
+                    sd_log!(
+                        "       SD: line reset timeout mask={:#x} reset={:#x} int={:#x} present={:#x}",
+                        mask,
+                        read8(self.base + SDHCI_SOFTWARE_RESET),
+                        read32(self.base + SDHCI_INT_STATUS),
+                        read32(self.base + SDHCI_PRESENT_STATE)
+                    );
+                    return Err(SdError::ResetTimeout);
+                }
+                core::hint::spin_loop();
+            }
+        }
+        write32(self.base + SDHCI_INT_STATUS, 0xffff_ffff);
+        Ok(())
+    }
+
     fn enable_clock(&self, frequency: u32) -> Result<(), SdError> {
         write16(self.base + SDHCI_CLOCK_CONTROL, 0);
 
@@ -362,8 +391,30 @@ impl SdhciController {
     }
 
     fn card_init(&mut self) -> Result<(), SdError> {
-        self.send_command(CMD0, 0, RESPONSE_NONE)?;
-        self.send_command(CMD8, 0x1aa, RESPONSE_48 | CMD_CRC_ENABLE | CMD_INDEX_CHECK)?;
+        let mut identified = false;
+        let mut last_error = SdError::Timeout;
+        for attempt in 0..CMD8_INIT_ATTEMPTS {
+            if attempt != 0 {
+                sd_log!("       SD: retrying CMD0/CMD8 attempt {}", attempt + 1);
+                wait_us(10_000);
+            }
+            match self.send_command(CMD0, 0, RESPONSE_NONE).and_then(|_| {
+                self.send_command(CMD8, 0x1aa, RESPONSE_48 | CMD_CRC_ENABLE | CMD_INDEX_CHECK)
+            }) {
+                Ok(response) => {
+                    if response[0] & 0xfff != 0x1aa {
+                        sd_log!("       SD: invalid CMD8 response={:#x}", response[0]);
+                        return Err(SdError::InvalidCard);
+                    }
+                    identified = true;
+                    break;
+                }
+                Err(error) => last_error = error,
+            }
+        }
+        if !identified {
+            return Err(last_error);
+        }
 
         let mut ready = false;
         let mut last_ocr = 0;
@@ -397,22 +448,15 @@ impl SdhciController {
         }
 
         self.send_command(CMD2, 0, RESPONSE_136 | CMD_CRC_ENABLE)?;
-        let response = self.send_command(
-            CMD3,
-            0,
-            RESPONSE_48 | CMD_CRC_ENABLE | CMD_INDEX_CHECK,
-        )?;
+        let response =
+            self.send_command(CMD3, 0, RESPONSE_48 | CMD_CRC_ENABLE | CMD_INDEX_CHECK)?;
         self.rca = response[0] >> 16;
         self.send_command(
             CMD7,
             self.rca << 16,
             RESPONSE_48_BUSY | CMD_CRC_ENABLE | CMD_INDEX_CHECK,
         )?;
-        self.send_command(
-            CMD16,
-            512,
-            RESPONSE_48 | CMD_CRC_ENABLE | CMD_INDEX_CHECK,
-        )?;
+        self.send_command(CMD16, 512, RESPONSE_48 | CMD_CRC_ENABLE | CMD_INDEX_CHECK)?;
         Ok(())
     }
 
@@ -426,6 +470,7 @@ impl SdhciController {
                     read32(self.base + SDHCI_INT_STATUS),
                     read32(self.base + SDHCI_PRESENT_STATE)
                 );
+                self.reset_transfer_circuits()?;
                 return Err(SdError::CommandInhibitTimeout);
             }
             core::hint::spin_loop();
@@ -449,6 +494,7 @@ impl SdhciController {
             if status & INT_ERROR != 0 {
                 write32(self.base + SDHCI_INT_STATUS, status);
                 sd_log!("       SD: CMD{} error status={:#x}", command, status);
+                self.reset_transfer_circuits()?;
                 return Err(SdError::CommandFailed);
             }
             if status & INT_CMD_COMPLETE != 0 {
@@ -474,6 +520,7 @@ impl SdhciController {
             read32(self.base + SDHCI_INT_STATUS),
             read32(self.base + SDHCI_PRESENT_STATE)
         );
+        self.reset_transfer_circuits()?;
         Err(SdError::Timeout)
     }
 
@@ -483,8 +530,7 @@ impl SdhciController {
             return Err(SdError::NotInitialized);
         }
         let inhibit_deadline = Deadline::after_us(COMMAND_INHIBIT_TIMEOUT_US);
-        while read32(self.base + SDHCI_PRESENT_STATE)
-            & (PRESENT_CMD_INHIBIT | PRESENT_DATA_INHIBIT)
+        while read32(self.base + SDHCI_PRESENT_STATE) & (PRESENT_CMD_INHIBIT | PRESENT_DATA_INHIBIT)
             != 0
         {
             if inhibit_deadline.expired() {
