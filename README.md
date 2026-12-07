@@ -262,6 +262,13 @@ This is an early kernel, **not a complete operating system yet**.
   the earlier GPUCC-only v1 is retained separately. Neither image has had its
   first physical run. This is inventory, not an Adreno driver, clock enablement,
   power-domain control, firmware loading or hardware rendering.
+- A bounded, allocation-free PM4 command-stream encoder covers type-4 register
+  writes, type-7 NOP/wait packets, 64-bit-IOVA memory writes and indirect-buffer
+  references. Eight host tests check golden packet headers, parity, payload and
+  capacity limits, address overflow and rejection without partial output. This
+  is protocol preparation only: it has no MMIO access and does not initialize
+  SQE, a ringbuffer, the Adreno SMMU, firmware, clocks or power domains, and no
+  GPU command has been submitted.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
@@ -303,7 +310,7 @@ This runs 14 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
 selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 16 DMA0 overlay/cursor
 planning/guard tests, nine read-only GPUCC decoding tests, six read-only GCC
-GPU-clock decoding tests, 11 FocalTech decoder
+GPU-clock decoding tests, eight Adreno PM4 encoding tests, 11 FocalTech decoder
 tests, and 11 shell gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF
 layouts, creates the production Topaz image, and checks four graphical shell

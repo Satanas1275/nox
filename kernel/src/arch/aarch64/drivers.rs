@@ -4,6 +4,7 @@ pub mod uart;
 pub mod gpio;
 pub mod i2c;
 pub mod timer;
+pub mod adreno_pm4;
 pub mod interrupt;
 pub mod dpu;
 mod dpu_plan;
