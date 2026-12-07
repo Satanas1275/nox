@@ -269,6 +269,16 @@ This is an early kernel, **not a complete operating system yet**.
   is protocol preparation only: it has no MMIO access and does not initialize
   SQE, a ringbuffer, the Adreno SMMU, firmware, clocks or power domains, and no
   GPU command has been submitted.
+- A firmware metadata validator handles the A630-family SQE file prefix and
+  security/WHERE_AM_I version policy used for A610. The local reference firmware
+  `a630_sqe.fw` (SHA-256 `413dbae60f122fe682a7c5500cb8788a6c0427b4c0b76abd6b08bb8061a10129`)
+  was inspected on the host: version `0x206`, 32,500 payload bytes, accepted by
+  the native-security-fix rule. The signed Topaz `a610_zap.mdt` and its `.b00`,
+  `.b01` and `.b02` segments are also present in the reference firmware tree;
+  the DTS reserves 8 KiB at `0x55b15000`. Six host tests cover prefix stripping,
+  native and patched versions, malformed lengths and the firmware/region names.
+  No firmware has been copied to GPU memory or loaded, and TrustZone/PAS image
+  authentication is not implemented.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
@@ -310,7 +320,8 @@ This runs 14 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
 selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 16 DMA0 overlay/cursor
 planning/guard tests, nine read-only GPUCC decoding tests, six read-only GCC
-GPU-clock decoding tests, eight Adreno PM4 encoding tests, 11 FocalTech decoder
+GPU-clock decoding tests, eight Adreno PM4 encoding tests, six Adreno firmware
+metadata tests, 11 FocalTech decoder
 tests, and 11 shell gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF
 layouts, creates the production Topaz image, and checks four graphical shell
