@@ -226,9 +226,12 @@ This is an early kernel, **not a complete operating system yet**.
   VIG0 and DMA0 commits remain separate, non-atomic and not proven tear-free;
   all pixels are still CPU-rendered and this is neither general 2D acceleration
   nor an Adreno/3D driver. The matching `/sbin/init` is required on microSD.
-  Host tests, QEMU debug/release checks and legacy SM6225 builds pass. This
-  integrated shell has not yet been physically validated; only its fullscreen
-  ARGB probe and the earlier small cursor have been observed on Topaz.
+  Host tests, QEMU debug/release checks and legacy SM6225 builds pass. On
+  2026-12-07, the user reported that the integrated shell booted and responded
+  on Topaz through `fastboot boot`. The first attempt hit the known intermittent
+  SDHCI CMD8 timeout; retrying the unchanged image succeeded. Specific gesture,
+  navigation, multipoint and runtime-fallback coverage was not separately
+  established by that report.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
@@ -236,9 +239,8 @@ CPU-rendered into the ABL framebuffer or, in the opt-in flip build, a guarded
 heap back buffer while retaining ABL's display pipeline. A one-shot DMA0-over-VIG0
 composition diagnostic is physically validated. The opt-in persistent DMA0 touch
 cursor has also passed a physical display/drag/release test, while its runtime
-fallback remains untested on hardware. The newer two-layer fullscreen shell is
-implemented and software-tested but still awaits its first physical run; there
-is no general 2D accelerator or
+fallback remains untested on hardware. The two-layer fullscreen shell has also
+had a successful, user-reported physical boot; there is no general 2D accelerator or
 Adreno 3D driver. Wi-Fi, Bluetooth,
 modem/mobile data, GPS, motion, and ambient-light sensing are not implemented. Multiple processes,
 preemptive scheduling, and a full application environment are not implemented.
