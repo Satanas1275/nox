@@ -174,6 +174,17 @@ This is an early kernel, **not a complete operating system yet**.
   advanced frames and the SMMU fault state remained unchanged. These are separate
   user-reported visual and register-captured results for one temporary overlay,
   not shell integration, a general 2D accelerator, or an Adreno driver.
+- `NOX_OVERLAY_FULLSCREEN=1 ./build.sh sm6225 release` selects a panel-sized
+  variant of the same exclusive, halting and best-effort-reversible DMA0
+  diagnostic. It reserves 16 MiB and fills a 1080x2400 premultiplied ARGB source
+  with a 4352-byte stride (1088 allocated pixels per row, 1080 visible), because
+  ABL's 4320-byte stride is not 64-byte aligned. The mostly transparent surface
+  leaves the VIG0 console visible while a white panel-edge border and opaque,
+  premultiplied 50%-alpha and clear central bands exercise geometry and blending
+  for five seconds. It uses the same guards, `0x20840` flush and restoration path
+  as the 320x320 probe. Host planning tests and the full host/QEMU suite pass;
+  this full-screen variant has not yet been physically validated and is not yet
+  connected to the shell.
 - `NOX_DPU_OVERLAY=1 ./build.sh sm6225 release` enables the experimental shell
   cursor compositor and implies `NOX_DPU_FLIP`. The kernel reserves a fixed 16
   KiB, 64x64 ARGB surface, maps it read/write and non-executable at EL0 alias
@@ -232,7 +243,7 @@ Run all host and QEMU checks without accessing a physical phone:
 
 This runs 14 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
 selection/flush-planning tests, six SMMU layout/stream tests, six reversible
-heap-framebuffer guard tests, three DPU flip-alias tests, 14 DMA0 overlay/cursor
+heap-framebuffer guard tests, three DPU flip-alias tests, 16 DMA0 overlay/cursor
 planning/guard tests, 11 FocalTech decoder tests, and 11 shell
 gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF
@@ -387,9 +398,10 @@ NOX_DPU_COMMIT_PROBE=1 ./build.sh sm6225 release
 NOX_SMMU_PROBE=1 ./build.sh sm6225 release
 NOX_HEAP_FB_PROBE=1 ./build.sh sm6225 release
 NOX_OVERLAY_PROBE=1 ./build.sh sm6225 release
+NOX_OVERLAY_FULLSCREEN=1 ./build.sh sm6225 release
 ```
 
-All six halt after displaying their results. The second performs one
+These diagnostics halt after displaying their results. The second performs one
 identical-address write only after all source guards pass. The third adds one
 selected-pipe `CTL_FLUSH` only after a correct readback and an idle flush
 register. The SMMU inventory only reads display stream mappings and selected

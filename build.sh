@@ -20,6 +20,11 @@ if [[ "$PROFILE" != "debug" && "$PROFILE" != "release" ]]; then
     exit 2
 fi
 
+if [[ "${NOX_OVERLAY_FULLSCREEN:-0}" == "1" ]]; then
+    # The full-screen ARGB variant uses the same exclusive halting diagnostic.
+    NOX_OVERLAY_PROBE=1
+fi
+
 mkdir -p "$OUTPUT_DIR"
 echo "=== Nox Kernel Build ==="
 echo "Target: $TARGET"
@@ -63,6 +68,9 @@ if [[ "${NOX_SMMU_PROBE:-0}" == "1" || "${NOX_HEAP_FB_PROBE:-0}" == "1" || "${NO
 fi
 if [[ "${NOX_OVERLAY_PROBE:-0}" == "1" ]]; then
     CARGO_ARGS+=(--features overlay_probe)
+fi
+if [[ "${NOX_OVERLAY_FULLSCREEN:-0}" == "1" ]]; then
+    CARGO_ARGS+=(--features overlay_fullscreen)
 fi
 if [[ "${NOX_HEAP_FB_PROBE:-0}" == "1" ]]; then
     CARGO_ARGS+=(--features heap_fb_probe)

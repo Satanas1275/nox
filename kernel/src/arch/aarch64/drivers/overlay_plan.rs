@@ -21,6 +21,11 @@ pub const CURSOR_STRIDE: u32 = CURSOR_WIDTH as u32 * 4;
 pub const CURSOR_BYTES: usize = CURSOR_STRIDE as usize * CURSOR_HEIGHT as usize;
 pub const CURSOR_ALLOCATION_ORDER: usize = 2;
 pub const CURSOR_ALLOCATION_BYTES: usize = 4096 << CURSOR_ALLOCATION_ORDER;
+pub const FULLSCREEN_STRIDE: u32 = ((PANEL_WIDTH as u32 * 4) + 63) & !63;
+pub const FULLSCREEN_BYTES: usize = FULLSCREEN_STRIDE as usize * PANEL_HEIGHT as usize;
+pub const FULLSCREEN_ALLOCATION_ORDER: usize = 12;
+pub const FULLSCREEN_ALLOCATION_BYTES: usize = 4096 << FULLSCREEN_ALLOCATION_ORDER;
+pub const MAX_ALLOCATION_BYTES: usize = FULLSCREEN_ALLOCATION_BYTES;
 pub const ABL_FRAMEBUFFER_BASE: u64 = 0x5c00_0000;
 pub const ABL_FRAMEBUFFER_BYTES: u64 = PANEL_WIDTH as u64 * PANEL_HEIGHT as u64 * 4;
 
@@ -217,7 +222,12 @@ pub const fn cursor_rectangle(packed_xy: u64) -> Result<Rectangle, RectangleErro
     }
     let x = (packed_xy & 0xffff) as u16;
     let y = ((packed_xy >> 16) & 0xffff) as u16;
-    let rectangle = Rectangle { x, y, width: CURSOR_WIDTH, height: CURSOR_HEIGHT };
+    let rectangle = Rectangle {
+        x,
+        y,
+        width: CURSOR_WIDTH,
+        height: CURSOR_HEIGHT,
+    };
     if x > PANEL_WIDTH - CURSOR_WIDTH || y > PANEL_HEIGHT - CURSOR_HEIGHT {
         return Err(RectangleError::OutOfBounds);
     }
@@ -238,6 +248,30 @@ pub const fn plan_cursor(
         address,
         CURSOR_ALLOCATION_BYTES,
         CURSOR_STRIDE,
+        ARGB8888_FORMAT,
+        ARGB8888_UNPACK,
+        PREMULTIPLIED_BLEND_OPERATION,
+    )
+}
+
+/// A panel-sized premultiplied ARGB layer for hardware-composed dynamic UI.
+/// Only fixed kernel-owned allocations reach this planner; EL0 never supplies
+/// its physical address or allocation size.
+pub const fn plan_fullscreen(
+    state: &CompositorState,
+    address: u32,
+) -> Result<OverlayPlan, RectangleError> {
+    plan_rectangle(
+        state,
+        Rectangle {
+            x: 0,
+            y: 0,
+            width: PANEL_WIDTH,
+            height: PANEL_HEIGHT,
+        },
+        address,
+        FULLSCREEN_ALLOCATION_BYTES,
+        FULLSCREEN_STRIDE,
         ARGB8888_FORMAT,
         ARGB8888_UNPACK,
         PREMULTIPLIED_BLEND_OPERATION,
@@ -268,7 +302,7 @@ const fn plan_rectangle(
         return Err(RectangleError::Stride);
     }
     let needed = stride as usize * rectangle.height as usize;
-    if needed > allocation_bytes || allocation_bytes > ALLOCATION_BYTES {
+    if needed > allocation_bytes || allocation_bytes > MAX_ALLOCATION_BYTES {
         return Err(RectangleError::Allocation);
     }
     let allocation_start = address as u64;
@@ -297,6 +331,28 @@ const fn plan_rectangle(
         constant_alpha: PREMULTIPLIED_CONSTANT_ALPHA,
         flush_mask: FLUSH_DMA0_LM0_CTL,
     })
+}
+
+/// Full-screen transparency/geometry diagnostic. Most of the surface is clear,
+/// leaving the VIG0 console visible. A white panel-edge border proves geometry;
+/// the central bands distinguish opaque, premultiplied 50% and transparent ARGB.
+pub const fn fullscreen_test_pixel(x: usize, y: usize) -> u32 {
+    if x >= PANEL_WIDTH as usize || y >= PANEL_HEIGHT as usize {
+        return 0;
+    }
+    if x < 16 || y < 16 || x + 16 >= PANEL_WIDTH as usize || y + 16 >= PANEL_HEIGHT as usize {
+        return 0xffff_ffff;
+    }
+    if y >= 1000 && y < 1400 {
+        if x < 360 {
+            return 0xffff_4040;
+        }
+        if x < 720 {
+            // 50% alpha with each 0x40d070 channel premultiplied independently.
+            return 0x8020_6838;
+        }
+    }
+    0
 }
 
 /// Opaque high-contrast test tile. Its four corners and central quadrants make
@@ -588,13 +644,15 @@ mod tests {
                 Err(RectangleError::Address)
             );
         }
-        assert!(plan_overlay(
-            &valid_state(),
-            RECTANGLE,
-            abl_start - ALLOCATION_BYTES as u32,
-            ALLOCATION_BYTES
-        )
-        .is_ok());
+        assert!(
+            plan_overlay(
+                &valid_state(),
+                RECTANGLE,
+                abl_start - ALLOCATION_BYTES as u32,
+                ALLOCATION_BYTES
+            )
+            .is_ok()
+        );
         assert_eq!(abl_end & 0xfff, 0x400);
         assert!(plan_overlay(&valid_state(), RECTANGLE, abl_end_page, ALLOCATION_BYTES).is_ok());
     }
@@ -610,13 +668,15 @@ mod tests {
                 Err(RectangleError::Address)
             );
         }
-        assert!(plan_overlay(
-            &valid_state(),
-            RECTANGLE,
-            u32::MAX - ALLOCATION_BYTES as u32 + 1,
-            ALLOCATION_BYTES
-        )
-        .is_ok());
+        assert!(
+            plan_overlay(
+                &valid_state(),
+                RECTANGLE,
+                u32::MAX - ALLOCATION_BYTES as u32 + 1,
+                ALLOCATION_BYTES
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -651,6 +711,32 @@ mod tests {
             assert_eq!(cursor_rectangle(packed), Err(RectangleError::OutOfBounds));
         }
         assert!(plan_cursor(&valid_state(), bottom_right, 0x5c00_0000).is_err());
+    }
+
+    #[test]
+    fn fullscreen_plan_uses_panel_geometry_and_bounded_allocation() {
+        assert_eq!(FULLSCREEN_BYTES, 10_444_800);
+        assert_eq!(FULLSCREEN_ALLOCATION_BYTES, 16 * 1024 * 1024);
+        let plan = plan_fullscreen(&valid_state(), 0x7100_0000).unwrap();
+        assert_eq!(plan.source_size, pack_size(1080, 2400));
+        assert_eq!(plan.output_size, plan.source_size);
+        assert_eq!(plan.output_xy, 0);
+        assert_eq!(plan.stride, 4352);
+        assert_eq!(plan.format, ARGB8888_FORMAT);
+        assert_eq!(plan.blend_operation, PREMULTIPLIED_BLEND_OPERATION);
+        assert!(plan_fullscreen(&valid_state(), 0x5b00_1000).is_err());
+        assert!(plan_fullscreen(&valid_state(), 0x7100_0001).is_err());
+    }
+
+    #[test]
+    fn fullscreen_pattern_exercises_opaque_half_alpha_and_clear_pixels() {
+        assert_eq!(fullscreen_test_pixel(0, 0), 0xffff_ffff);
+        assert_eq!(fullscreen_test_pixel(1079, 2399), 0xffff_ffff);
+        assert_eq!(fullscreen_test_pixel(100, 1100), 0xffff_4040);
+        assert_eq!(fullscreen_test_pixel(500, 1100), 0x8020_6838);
+        assert_eq!(fullscreen_test_pixel(800, 1100), 0);
+        assert_eq!(fullscreen_test_pixel(500, 900), 0);
+        assert_eq!(fullscreen_test_pixel(1080, 0), 0);
     }
 
     #[test]

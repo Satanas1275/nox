@@ -418,7 +418,12 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
         #[cfg(feature = "overlay_probe")]
         {
             fb_println!("[ .. ] Guarded DMA0 overlay; VIG0/clocks/timing unchanged");
-            fb_println!("       Expected for 5s: centered 320px tile, 4 colors, white border");
+            if arch::aarch64::drivers::overlay::FULLSCREEN {
+                fb_println!("       FULLSCREEN ARGB 1080x2400; transparent VIG0 window");
+                fb_println!("       Expected 5s: white edge; red / 50% green / clear bands");
+            } else {
+                fb_println!("       Expected for 5s: centered 320px tile, 4 colors, white border");
+            }
             match arch::aarch64::drivers::overlay::run(&dpu, &smmu) {
                 Ok(report) => {
                     fb_println!(

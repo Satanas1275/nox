@@ -12,6 +12,9 @@ use super::super::timer;
 use super::{dpu, heap_fb_plan, overlay_plan, smmu};
 use crate::heap;
 
+/// Select the same guarded commit path with a panel-sized ARGB source.
+pub const FULLSCREEN: bool = cfg!(feature = "overlay_fullscreen");
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StartError {
     Dpu(heap_fb_plan::GuardError),
@@ -203,17 +206,30 @@ fn clean_to_poc(address: u32, bytes: usize) {
 fn fill_pattern(plan: &overlay_plan::OverlayPlan) {
     let pixels = plan.address as *mut u32;
     let stride_pixels = plan.stride as usize / 4;
-    for y in 0..overlay_plan::OVERLAY_HEIGHT as usize {
-        for x in 0..overlay_plan::OVERLAY_WIDTH as usize {
-            unsafe {
-                core::ptr::write_volatile(
-                    pixels.add(y * stride_pixels + x),
-                    overlay_plan::test_pixel(x, y),
-                )
+    let (width, height, bytes) = if FULLSCREEN {
+        (
+            overlay_plan::PANEL_WIDTH as usize,
+            overlay_plan::PANEL_HEIGHT as usize,
+            overlay_plan::FULLSCREEN_BYTES,
+        )
+    } else {
+        (
+            overlay_plan::OVERLAY_WIDTH as usize,
+            overlay_plan::OVERLAY_HEIGHT as usize,
+            overlay_plan::OVERLAY_BYTES,
+        )
+    };
+    for y in 0..height {
+        for x in 0..width {
+            let pixel = if FULLSCREEN {
+                overlay_plan::fullscreen_test_pixel(x, y)
+            } else {
+                overlay_plan::test_pixel(x, y)
             };
+            unsafe { core::ptr::write_volatile(pixels.add(y * stride_pixels + x), pixel) };
         }
     }
-    clean_to_poc(plan.address, overlay_plan::OVERLAY_BYTES);
+    clean_to_poc(plan.address, bytes);
 }
 
 fn write_registers(plan: &overlay_plan::OverlayPlan) {
@@ -300,22 +316,29 @@ pub fn run(dpu: &dpu::Snapshot, smmu: &smmu::Snapshot) -> Result<Report, StartEr
     overlay_plan::validate_abl_compositor(&describe_compositor(dpu))
         .map_err(StartError::Compositor)?;
 
-    let allocation =
-        heap::alloc_pages(overlay_plan::ALLOCATION_ORDER).ok_or(StartError::OutOfMemory)?;
+    let allocation_order = if FULLSCREEN {
+        overlay_plan::FULLSCREEN_ALLOCATION_ORDER
+    } else {
+        overlay_plan::ALLOCATION_ORDER
+    };
+    let allocation = heap::alloc_pages(allocation_order).ok_or(StartError::OutOfMemory)?;
     let heap_address = u32::try_from(allocation)
         .map_err(|_| StartError::Rectangle(overlay_plan::RectangleError::Address))?;
-    let rectangle = overlay_plan::Rectangle {
-        x: overlay_plan::OVERLAY_X,
-        y: overlay_plan::OVERLAY_Y,
-        width: overlay_plan::OVERLAY_WIDTH,
-        height: overlay_plan::OVERLAY_HEIGHT,
-    };
-    let plan = overlay_plan::plan_overlay(
-        &describe_compositor(dpu),
-        rectangle,
-        heap_address,
-        overlay_plan::ALLOCATION_BYTES,
-    )
+    let plan = if FULLSCREEN {
+        overlay_plan::plan_fullscreen(&describe_compositor(dpu), heap_address)
+    } else {
+        overlay_plan::plan_overlay(
+            &describe_compositor(dpu),
+            overlay_plan::Rectangle {
+                x: overlay_plan::OVERLAY_X,
+                y: overlay_plan::OVERLAY_Y,
+                width: overlay_plan::OVERLAY_WIDTH,
+                height: overlay_plan::OVERLAY_HEIGHT,
+            },
+            heap_address,
+            overlay_plan::ALLOCATION_BYTES,
+        )
+    }
     .map_err(StartError::Rectangle)?;
     fill_pattern(&plan);
 
