@@ -24,18 +24,6 @@ if [[ "${NOX_OVERLAY_FULLSCREEN:-0}" == "1" ]]; then
     # The full-screen ARGB variant uses the same exclusive halting diagnostic.
     NOX_OVERLAY_PROBE=1
 fi
-if [[ "${NOX_DPU_COMPOSITOR:-0}" == "1" ]]; then
-    if [[ "$TARGET" != "sm6225" ]]; then
-        echo "error: the DPU compositor is only valid for physical sm6225" >&2
-        exit 2
-    fi
-    if [[ "${NOX_DPU_OVERLAY:-0}" == "1" || "${NOX_OVERLAY_PROBE:-0}" == "1" || "${NOX_HEAP_FB_PROBE:-0}" == "1" ]]; then
-        echo "error: choose either DMA0 shell composition or another DMA0 diagnostic" >&2
-        exit 2
-    fi
-    CARGO_ARGS+=(--features dpu_compositor)
-fi
-
 mkdir -p "$OUTPUT_DIR"
 echo "=== Nox Kernel Build ==="
 echo "Target: $TARGET"
@@ -47,6 +35,17 @@ if [[ "$TARGET" == "sm6225_gfxtest" ]]; then
 fi
 CARGO_ARGS=(build --target aarch64-unknown-none-softfloat -p nox-kernel --features "$KERNEL_FEATURE")
 INIT_ARGS=(build --target aarch64-unknown-none-softfloat -p nox-init)
+if [[ "${NOX_DPU_COMPOSITOR:-0}" == "1" ]]; then
+    if [[ "$TARGET" != "sm6225" ]]; then
+        echo "error: the DPU compositor is only valid for physical sm6225" >&2
+        exit 2
+    fi
+    if [[ "${NOX_DPU_OVERLAY:-0}" == "1" || "${NOX_OVERLAY_PROBE:-0}" == "1" || "${NOX_HEAP_FB_PROBE:-0}" == "1" ]]; then
+        echo "error: choose either DMA0 shell composition or another DMA0 diagnostic" >&2
+        exit 2
+    fi
+    CARGO_ARGS+=(--features dpu_compositor)
+fi
 if [[ "$PROFILE" == "release" ]]; then
     CARGO_ARGS+=(--release)
     INIT_ARGS+=(--release)
@@ -125,6 +124,10 @@ aarch64-linux-gnu-as "${ASM_ARGS[@]}" \
 aarch64-linux-gnu-ld --build-id=none -T kernel/linker.ld \
     --defsym=KERNEL_BASE="$KERNEL_BASE" \
     -o "$KERNEL_ELF" "$ENTRY_OBJ" "$STATICLIB"
+if [[ "${NOX_DPU_COMPOSITOR:-0}" == "1" ]] && ! grep -aFq "Preparing guarded double-buffered DMA0 UI layer" "$KERNEL_ELF"; then
+    echo "error: dpu_compositor was requested but its kernel path is absent" >&2
+    exit 1
+fi
 python3 -I tools/check_kernel_layout.py "$KERNEL_ELF"
 
 # There is no FP/SIMD state in the current exception frames. Fail the build if

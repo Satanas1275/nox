@@ -123,7 +123,7 @@ pub fn user_buffer() -> Option<u32> {
 /// Address reserved by this driver, including after a runtime flip failure.
 /// DMA0 uses it only to recognize the other legitimate VIG0 source, never as an
 /// EL0 mapping or as permission to accept arbitrary physical addresses.
-#[cfg(feature = "dpu_overlay")]
+#[cfg(any(feature = "dpu_overlay", feature = "dpu_compositor"))]
 pub fn managed_buffer() -> Option<u32> {
     let state = STATE.lock();
     (state.heap_address != 0).then_some(state.heap_address)

@@ -231,15 +231,18 @@ This is an early kernel, **not a complete operating system yet**.
   VIG0 and DMA0 commits remain separate, non-atomic and not proven tear-free;
   all pixels are still CPU-rendered and this is neither general 2D acceleration
   nor an Adreno/3D driver. The matching `/sbin/init` is required on microSD.
-  Host tests, QEMU debug/release checks and legacy SM6225 builds pass. On
-  2026-12-07, the user reported that the integrated shell booted and responded
-  on Topaz through `fastboot boot`. The first attempt hit the known intermittent
-  SDHCI CMD8 timeout; retrying the unchanged image succeeded. A subsequent boot
-  of the SDHCI-recovery kernel completed without a timeout. The user then
-  confirmed touch/drag/release, two simultaneous contacts with distinct IDs,
-  Display/Back navigation and scrolling on the fullscreen compositor. Runtime
-  DMA0-error fallback and an actual CMD8 recovery were not exercised by that
-  successful boot.
+  Host tests, QEMU debug/release checks and legacy SM6225 builds pass. A build
+  script bug discovered on 2026-12-07 discarded the `dpu_compositor` Cargo
+  feature: every earlier image labeled as a compositor build actually contained
+  the default kernel. Their successful physical boots therefore validated the
+  default shell, touch/drag/release, two simultaneous contacts with distinct
+  IDs, Display/Back navigation and scrolling, **not** the integrated VIG0+DMA0
+  shell. The feature-enabled kernel now builds and the build rejects a linked
+  kernel that lacks its compositor path, but this integrated shell still awaits
+  its first physical boot. The earlier attempts also observed the intermittent
+  SDHCI CMD8 timeout and successful retries; the subsequent recovery-kernel
+  boot had no timeout, so neither actual CMD8 recovery nor runtime DMA0-error
+  fallback has been exercised on hardware.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
@@ -247,9 +250,10 @@ CPU-rendered into the ABL framebuffer or, in the opt-in flip build, a guarded
 heap back buffer while retaining ABL's display pipeline. A one-shot DMA0-over-VIG0
 composition diagnostic is physically validated. The opt-in persistent DMA0 touch
 cursor has also passed a physical display/drag/release test, while its runtime
-fallback remains untested on hardware. The two-layer fullscreen shell has also
-had a successful, user-reported physical boot; there is no general 2D accelerator or
-Adreno 3D driver. Wi-Fi, Bluetooth,
+fallback remains untested on hardware. The two-layer fullscreen shell now has a
+real feature-enabled build, but still awaits its first physical boot after the
+build-feature bug was corrected; there is no general 2D accelerator or Adreno 3D
+driver. Wi-Fi, Bluetooth,
 modem/mobile data, GPS, motion, and ambient-light sensing are not implemented. Multiple processes,
 preemptive scheduling, and a full application environment are not implemented.
 

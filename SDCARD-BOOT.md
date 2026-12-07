@@ -101,14 +101,21 @@ VIG0 conserve la base du shell et DMA0 compose les contacts et traces depuis une
 surface ARGB plein écran double-bufférisée. Les pixels restent calculés par le
 CPU ; il ne s'agit ni d'une rasterisation Adreno ni d'une accélération 2D/3D
 générale. Les commits VIG0/DMA0 ne sont pas atomiques et l'absence de tearing
-n'est pas démontrée. Le 7 décembre 2026, l'utilisateur a confirmé que le shell
-intégré démarre et répond sur Topaz. Le premier essai a rencontré le timeout
-CMD8 SDHCI intermittent déjà connu ; le second `fastboot boot` de l'image
-inchangée a réussi. Un boot suivant avec la récupération SDHCI a abouti sans
-timeout. L'utilisateur a ensuite confirmé appui/glissement/relâchement, deux
-contacts simultanés avec IDs distincts, Display/Back et défilement sur le
-compositeur plein écran. Ce boot normal n'a pas exercé la reprise CMD8 ni le
-repli après une erreur DMA0.
+n'est pas démontrée.
+
+**Correction du 7 décembre 2026 :** un bug de `build.sh` supprimait la feature
+Cargo `dpu_compositor`. Toutes les anciennes images étiquetées « compositeur »
+contenaient donc le kernel par défaut. Leurs boots physiques réussis ont validé
+le shell par défaut, appui/glissement/relâchement, deux contacts simultanés
+avec IDs distincts, Display/Back et le défilement, mais **pas** le shell intégré
+VIG0+DMA0. Le vrai kernel avec la feature compile désormais et le build vérifie
+que son chemin compositeur est présent dans le binaire lié ; son premier boot
+physique reste à faire.
+
+Les essais précédents ont aussi rencontré le timeout CMD8 SDHCI intermittent,
+puis réussi après un nouveau `fastboot boot`. Un boot suivant avec le kernel de
+récupération SDHCI a abouti sans timeout : la reprise CMD8 elle-même et le repli
+après une erreur DMA0 n'ont donc pas été exercés physiquement.
 
 Démonter la carte avant de la retirer :
 
