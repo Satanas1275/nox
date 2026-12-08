@@ -170,10 +170,10 @@ fastboot boot build-output/nox-boot-compositor-build-v8.img
 
 Ces firmwares sont seulement déposés sur la carte : le kernel ne les charge pas
 encore et aucun appel PAS n'est exécuté. La correction des mappings a passé tous
-les tests hôtes et les builds ARM64, mais le tactile et le chemin VIG0+DMA0 de v8
-attendent leur validation physique. Il faudra relever les trois lignes `[MEM]`,
-l'absence d'OOM au premier démarrage et le statut dans Display, puis tester
-appui/glissement/relâchement, multipoint, Display/Back et défilement. Le repli
+les tests hôtes et les builds ARM64. Le 8 décembre 2026, le propriétaire a confirmé
+physiquement le boot v8, l'affichage correct et le retour du tactile/navigation
+avec le nouvel init sur microSD. Cela valide la correction des mappings et le
+shell interactif, sans constituer un nouveau relevé des registres DMA0. Le repli
 après une erreur DMA0 en cours d'utilisation et la récupération CMD8 restent à
 exercer séparément.
 

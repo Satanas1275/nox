@@ -263,9 +263,11 @@ This is an early kernel, **not a complete operating system yet**.
   `build-output/nox-init-compositor-build-v8.elf` (SHA-256
   `6b2949f2bf56744eaa21fdc95b55a9f5c397396055285f70979e8e7b5b5a36c6`).
   The verified `build-output/sdcard-v8-touchfix/` staging tree contains that init
-  and the unchanged reference firmware files. V8 still awaits physical touch and
-  full VIG0+DMA0 validation. Runtime DMA0-error fallback and actual CMD8 recovery
-  remain unproven on hardware.
+  and the unchanged reference firmware files. On 2026-12-08 the owner confirmed
+  that v8 boots with correct display and working touch/navigation after the new
+  init was installed on microSD. This validates the mapping fix and shell
+  interaction; it is not a separate DMA0 register capture. Runtime DMA0-error
+  fallback and actual CMD8 recovery remain unproven on hardware.
 - `NOX_GPUCC_PROBE=1 ./build.sh sm6225 release` builds an independent, strictly
   read-only GPU clock-controller inventory. It reads 35 explicitly listed,
   aligned registers: 26 inside GPUCC `0x05990000..0x05999000` and nine inside
@@ -394,7 +396,8 @@ userspace after a retry on physical hardware, but its first attempt hit the now
 fixed init-memory exhaustion and that run did not validate the complete VIG0+DMA0
 path. The memory-fixed v7 booted but lost touch because its fullscreen EL0
 aliases overlapped the kernel's SDHCI and GENI I²C identity mappings. The v8
-candidate moves those aliases above 4 GiB and awaits its physical validation. There
+candidate moves those aliases above 4 GiB; its display and touch/navigation were
+subsequently confirmed on physical hardware. There
 is no general 2D accelerator or Adreno 3D driver. Wi-Fi, Bluetooth,
 modem/mobile data, GPS, motion, and ambient-light sensing are not implemented. Multiple processes,
 preemptive scheduling, and a full application environment are not implemented.
