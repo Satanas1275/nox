@@ -292,7 +292,12 @@ This is an early kernel, **not a complete operating system yet**.
   proven 600 MHz GPLL0_OUT_MAIN. It requires an idle, parked root and inserts
   bounded update/root-running waits. It never enables a PLL, branch, GDSC, GPU,
   GMU or SMMU; the 320/600 MHz inputs are reference requirements, not measured
-  Nox frequencies.
+  Nox frequencies. Five additional pure power-planning tests cover a separate
+  CX-then-GX cold-start description. It accepts only the collapsed/clamped/off
+  state measured by v3, pulses GX reset, releases its clamp and polls CX
+  `GDS_HW_CTRL` versus GX `GDSCR` with bounded waits. Partially transitioned or
+  already-powered states are rejected rather than implicitly power-cycled. Its
+  operation type cannot name a GPU, GMU, SMMU or SCM access, and it is unexecuted.
   This is inventory, not an Adreno driver, clock enablement, power-domain
   control, firmware loading or hardware rendering.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
@@ -398,8 +403,9 @@ Run all host and QEMU checks without accessing a physical phone:
 This runs 15 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
 selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 16 DMA0 overlay/cursor
-planning/guard tests, 13 read-only GPUCC decoding/RCG-planning tests, seven read-only GCC
-GPU-clock decoding tests, five SCM query-only descriptor tests, 16 Adreno PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six Adreno-SMMU planning tests, six Adreno firmware
+planning/guard tests, 13 read-only GPUCC decoding/RCG-planning tests, five pure
+CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, five
+SCM query-only descriptor tests, 16 Adreno PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six Adreno-SMMU planning tests, six Adreno firmware
 metadata tests, seven Qualcomm MDT layout tests, 11 FocalTech decoder
 tests, and 11 shell gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF

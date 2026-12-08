@@ -45,6 +45,11 @@ rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/gpucc_plan.rs \
   -o build-output/nox-gpucc-plan-tests
 build-output/nox-gpucc-plan-tests
 
+printf '\n== Pure SM6225 GPU power-planning tests ==\n'
+rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/gpucc_power_plan.rs \
+  -o build-output/nox-gpucc-power-plan-tests
+build-output/nox-gpucc-power-plan-tests
+
 printf '\n== Read-only SM6225 GCC GPU-clock tests ==\n'
 rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/gpu_gcc_plan.rs \
   -o build-output/nox-gpu-gcc-plan-tests

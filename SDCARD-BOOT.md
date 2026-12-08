@@ -196,6 +196,15 @@ contient aucune activation de PLL, branche, GDSC, GPU, GMU ou SMMU. Les fréquen
 d'entrée sont des exigences issues de la référence Linux, pas des mesures Nox.
 Treize tests GPUCC et sept tests GCC valident notamment ces encodages sans MMIO.
 
+Un second plan, limité à CX puis GX, n'accepte que l'état froid mesuré par v3 :
+domaines collapsés/éteints et clamp GX actif. Il décrit la libération de CX avec
+attente sur `GDS_HW_CTRL`, puis le pulse de reset GX, la libération du clamp et
+la sortie de collapse GX avec attente sur son propre `GDSCR`. Les délais et polls
+sont bornés. Tout état partiellement transitionné ou déjà alimenté est refusé au
+lieu de déclencher un power-cycle implicite. Cinq tests vérifient ces opérations.
+Leur type ne permet aucune adresse GPU, GMU, SMMU ou commande SCM, et rien n'est
+exécuté sur le téléphone.
+
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
 Elle vérifie la convention SMC64, la disponibilité des commandes PAS
