@@ -53,6 +53,8 @@ gpu_power_probe = ["gpucc_probe"]
 gpu_bus_probe = ["gpucc_probe"]
 # Fixed SCM64 capability/support queries only; no mutable secure-world commands.
 scm_probe = []
+# Read-only RPM GLINK message-RAM TOC/FIFO inventory; no handshake or doorbell.
+rpm_probe = []
 
 [profile.dev]
 panic = "abort"

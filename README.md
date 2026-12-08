@@ -359,6 +359,24 @@ This is an early kernel, **not a complete operating system yet**.
   No rollback was attempted. This is a failed prerequisite, not evidence of a
   working memory bus, and subsequent RCG, firmware, SMMU or PM4 work must not
   assume the MEMNOC path is active.
+- `NOX_RPM_PROBE=1 ./build.sh sm6225 release` builds a strictly read-only
+  inventory of the RPM SMD/GLINK transport needed for future VDDCX and gfx-mem
+  requests. SM6225 uses SMD RPM here, not an RPMh BCM voter. The probe reads the
+  `grt0` TOC at the end of message RAM `0x045f0000..0x045f7000`, validates at
+  most 20 entries, then reads only the validated `ap2r` and `r2ap` FIFO headers.
+  It performs at most 66 aligned word reads and reports whether both FIFOs are
+  completely untouched. It sends no GLINK version/open command, writes no FIFO,
+  requests no resource and does not kick the APCS doorbell. A used FIFO is an
+  explicit reason not to attempt a second handshake: the read-only MeowOS
+  reference records a RPM/SoC crash after such a rehandshake. Untouched FIFOs
+  are a prerequisite report, not proof that a later handshake will succeed.
+  Eight host tests cover bounds, exact read counts, malformed/duplicate/missing
+  FIFOs and used-header detection. Archived artifacts are
+  `build-output/nox-boot-rpm-readonly-v1.img` (SHA-256
+  `44ddf2f326b1d3a5dd237a75d9fecc44512e19a840182e9f25c4f349fafb0b6b`) and
+  `build-output/nox-kernel-rpm-readonly-v1.elf` (SHA-256
+  `e72ef8ecfc0a54511644b6b2365674a8177fa7ee85418ccbcdf4a69ea6d77ad3`).
+  This image has not yet run on the phone.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
@@ -474,7 +492,8 @@ This runs 15 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
 selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 17 DMA0 overlay/cursor
 planning/guard tests, 14 read-only GPUCC decoding/RCG-planning tests, five pure
-CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, five
+CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, eight
+read-only RPM message-RAM tests, five
 SCM query-only descriptor tests, seven pure zap PAS-planning tests, 16 Adreno
 PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six
 Adreno-SMMU planning tests, six Adreno firmware metadata tests, eight Qualcomm

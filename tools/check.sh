@@ -55,6 +55,11 @@ rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/gpu_gcc_plan.rs \
   -o build-output/nox-gpu-gcc-plan-tests
 build-output/nox-gpu-gcc-plan-tests
 
+printf '\n== Read-only SM6225 RPM message-RAM tests ==\n'
+rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/rpm_msg_ram_plan.rs \
+  -o build-output/nox-rpm-msg-ram-plan-tests
+build-output/nox-rpm-msg-ram-plan-tests
+
 printf '\n== Qualcomm SCM query-only descriptor tests ==\n'
 rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/qcom_scm_plan.rs \
   -o build-output/nox-qcom-scm-plan-tests
@@ -107,6 +112,9 @@ python3 -I tools/smoke_qemu.py
 
 printf '\n== Topaz production image ==\n'
 ./build.sh sm6225 debug
+
+printf '\n== Topaz read-only RPM message-RAM diagnostic build ==\n'
+NOX_RPM_PROBE=1 ./build.sh sm6225 release
 
 printf '\n== Topaz bounded GPU power diagnostic build ==\n'
 NOX_GPU_POWER_PROBE=1 ./build.sh sm6225 release

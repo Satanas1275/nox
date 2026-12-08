@@ -54,6 +54,20 @@ compile_error!("the query-only SCM probe is exclusive with DPU and GPUCC diagnos
 #[cfg(all(feature = "scm_probe", not(feature = "sm6225")))]
 compile_error!("scm_probe requires the physical sm6225 target");
 
+#[cfg(all(feature = "rpm_probe", not(feature = "sm6225")))]
+compile_error!("rpm_probe requires the physical sm6225 target");
+
+#[cfg(all(
+    feature = "rpm_probe",
+    any(
+        feature = "dpu_probe",
+        feature = "overlay_probe",
+        feature = "gpucc_probe",
+        feature = "scm_probe"
+    )
+))]
+compile_error!("the read-only RPM probe is exclusive with DPU, GPUCC and SCM diagnostics");
+
 pub mod arch;
 pub mod mm;
 pub mod scheduler;
@@ -129,6 +143,49 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
 
         #[cfg(not(feature = "gfx_test"))]
         {
+        #[cfg(feature = "rpm_probe")]
+        {
+            use arch::aarch64::drivers::rpm_msg_ram;
+
+            fb_println!("[ .. ] RPM message-RAM inventory; 66 reads maximum");
+            fb_println!("       No GLINK handshake, resource vote or APCS doorbell");
+            match rpm_msg_ram::probe() {
+                Ok(snapshot) => {
+                    fb_console::set_color(fb_console::GREEN);
+                    fb_println!("[DONE] RPM message-RAM TOC decoded; no writes");
+                    fb_console::set_color(fb_console::WHITE);
+                    fb_println!(
+                        "       Entries={} AP2R off={:#x} size={:#x} tail/head={:#x}/{:#x}",
+                        snapshot.declared_entries,
+                        snapshot.tx.offset,
+                        snapshot.tx.size,
+                        snapshot.tx.tail,
+                        snapshot.tx.head
+                    );
+                    fb_println!(
+                        "       R2AP off={:#x} size={:#x} tail/head={:#x}/{:#x}",
+                        snapshot.rx.offset,
+                        snapshot.rx.size,
+                        snapshot.rx.tail,
+                        snapshot.rx.head
+                    );
+                    fb_println!(
+                        "       Both FIFOs untouched={}; no handshake attempted",
+                        snapshot.untouched()
+                    );
+                }
+                Err(error) => {
+                    fb_console::set_color(fb_console::RED);
+                    fb_println!("[STOP] RPM message-RAM inventory: {:?}", error);
+                    fb_console::set_color(fb_console::WHITE);
+                    fb_println!("       Read-only failure; no handshake or doorbell followed");
+                }
+            }
+            fb_println!("       RPM probe halts before DPU writes, touch and microSD");
+            loop {
+                unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };
+            }
+        }
         #[cfg(feature = "scm_probe")]
         {
             use arch::aarch64::drivers::qcom_scm::{self, Response};

@@ -14,6 +14,10 @@ pub mod adreno_zap_plan;
 pub mod qcom_scm;
 #[cfg(feature = "scm_probe")]
 pub mod qcom_scm_plan;
+#[cfg(feature = "rpm_probe")]
+pub mod rpm_msg_ram;
+#[cfg(feature = "rpm_probe")]
+pub mod rpm_msg_ram_plan;
 pub mod interrupt;
 pub mod dpu;
 mod dpu_plan;

@@ -281,6 +281,27 @@ Aucun rollback n'a été tenté. Ce timeout est un prérequis non satisfait, pas
 la preuve d'un bus mémoire utilisable : les RCG, le firmware, le SMMU et PM4 ne
 doivent pas supposer que MEMNOC est actif.
 
+La variante `NOX_RPM_PROBE=1 ./build.sh sm6225 release` inventorie strictement
+en lecture le transport RPM SMD/GLINK nécessaire aux futures requêtes VDDCX et
+gfx-mem. Sur SM6225, ce chemin utilise SMD RPM et non un votant BCM RPMh. La
+sonde lit la TOC `grt0` à la fin du message RAM `0x045f0000..0x045f7000`,
+valide au maximum 20 entrées, puis lit uniquement les en-têtes validés des FIFO
+`ap2r` et `r2ap`. Elle effectue au maximum 66 lectures de mots alignés et
+indique si les deux FIFO sont totalement intactes. Elle n'envoie aucune
+commande GLINK version/open, n'écrit aucune FIFO, ne demande aucune ressource
+et ne déclenche pas le doorbell APCS. Une FIFO déjà utilisée interdit une
+seconde négociation : la référence MeowOS en lecture seule documente un crash
+du RPM et du SoC après une telle renégociation. Des FIFO intactes sont un
+prérequis rapporté, pas une garantie de réussite d'un futur handshake. Huit
+tests hôtes couvrent les bornes, le nombre exact de lectures, les entrées
+invalides, dupliquées ou absentes et la détection des en-têtes utilisés.
+
+Les artefacts `build-output/nox-boot-rpm-readonly-v1.img` et
+`build-output/nox-kernel-rpm-readonly-v1.elf` ont respectivement les SHA-256
+`44ddf2f326b1d3a5dd237a75d9fecc44512e19a840182e9f25c4f349fafb0b6b` et
+`e72ef8ecfc0a54511644b6b2365674a8177fa7ee85418ccbcdf4a69ea6d77ad3`. Cette
+image n'a pas encore été exécutée physiquement.
+
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
 Elle vérifie la convention SMC64, la disponibilité des commandes PAS
