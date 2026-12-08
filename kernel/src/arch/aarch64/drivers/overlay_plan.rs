@@ -15,7 +15,10 @@ pub const OVERLAY_BYTES: usize = OVERLAY_STRIDE as usize * OVERLAY_HEIGHT as usi
 pub const ALLOCATION_ORDER: usize = 7;
 pub const ALLOCATION_BYTES: usize = 4096 << ALLOCATION_ORDER;
 pub const USER_CURSOR_BASE: u64 = 0x0400_0000;
-pub const USER_COMPOSITOR_FLIP_BASE: u64 = 0x0500_0000;
+// Fullscreen aliases live above the 4 GiB identity map. The former 64/80 MiB
+// aliases covered SDHCI and GENI SE2, disconnecting touch when EL0 enabled MMU.
+pub const USER_COMPOSITOR_BASE: u64 = 0x0000_0004_0000_0000;
+pub const USER_COMPOSITOR_FLIP_BASE: u64 = 0x0000_0004_0100_0000;
 pub const CURSOR_WIDTH: u16 = 64;
 pub const CURSOR_HEIGHT: u16 = 64;
 pub const CURSOR_STRIDE: u32 = CURSOR_WIDTH as u32 * 4;
@@ -727,6 +730,25 @@ mod tests {
         assert_eq!(plan.blend_operation, PREMULTIPLIED_BLEND_OPERATION);
         assert!(plan_fullscreen(&valid_state(), 0x5b00_1000).is_err());
         assert!(plan_fullscreen(&valid_state(), 0x7100_0001).is_err());
+    }
+
+    #[test]
+    fn fullscreen_user_aliases_cannot_replace_identity_mapped_devices() {
+        const IDENTITY_MAP_END: u64 = 0x1_0000_0000;
+        const MAPPED_BYTES: u64 = 0x00f0_0000;
+        assert_eq!(USER_CURSOR_BASE, 0x0400_0000);
+        for base in [USER_COMPOSITOR_BASE, USER_COMPOSITOR_FLIP_BASE] {
+            assert_eq!(base & 0xfff, 0);
+            assert!(base >= IDENTITY_MAP_END);
+            assert!(base.checked_add(MAPPED_BYTES).is_some());
+        }
+        assert!(
+            USER_COMPOSITOR_BASE + MAPPED_BYTES <= USER_COMPOSITOR_FLIP_BASE
+                || USER_COMPOSITOR_FLIP_BASE + MAPPED_BYTES <= USER_COMPOSITOR_BASE
+        );
+        // Regression fixture: the old first surface covered both live devices.
+        assert!(0x0478_4000 >= 0x0400_0000 && 0x0478_4000 < 0x04f0_0000);
+        assert!(0x04a8_8000 >= 0x0400_0000 && 0x04a8_8000 < 0x04f0_0000);
     }
 
     #[test]

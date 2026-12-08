@@ -356,7 +356,7 @@ pub fn present(alias: u64) -> Result<(), i64> {
         return Err(-5); // EIO
     }
     let index = match alias {
-        overlay_plan::USER_CURSOR_BASE => 0,
+        overlay_plan::USER_COMPOSITOR_BASE => 0,
         overlay_plan::USER_COMPOSITOR_FLIP_BASE => 1,
         _ => return Err(-14), // EFAULT
     };

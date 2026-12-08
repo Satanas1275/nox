@@ -137,37 +137,45 @@ build-output/nox-init-compositor-build-v7.elf
 SHA-256 3ff22458097faba518edc78bbf4e6dddd307effe384186441ff0bcf2dc0e6b31
 ```
 
-Pour tester précisément cette version, installer cet init archivé avant de remettre
-la carte dans le téléphone, puis utiliser uniquement `fastboot boot` :
+L'essai physique v7 a atteint le shell, mais le tactile ne répondait plus. Les
+deux surfaces DMA0 utilisaient les alias EL0 `0x04000000` et `0x05000000`. Le
+premier mapping de 15 Mio recouvrait le contrôleur SDHCI à `0x04784000` et surtout
+le GENI SE2 du tactile à `0x04a88000` : l'activation de la MMU remplaçait ainsi
+les mappings identity-mapped dont le kernel a besoin pour ces périphériques.
 
-```bash
-# Après avoir vérifié le périphérique et monté la partition NOX_ROOT :
-sudo install -m 755 build-output/nox-init-compositor-build-v7.elf /mnt/nox-root/sbin/init
-sync
-sudo umount /mnt/nox-root
-fastboot boot build-output/nox-boot-compositor-build-v7.img
+La v8 conserve l'ancien petit curseur DMA0 à `0x04000000`, mais déplace uniquement
+les deux grandes surfaces du compositeur à `0x400000000` et `0x401000000`, au-dessus
+des 4 Gio identity-mapped. La création de leur entrée L1 supplémentaire ne modifie
+aucun mapping matériel. Le nouvel init est obligatoire avec ce kernel : un init v7
+ne reconnaît pas les nouveaux alias. Les artefacts vérifiés sont :
+
+```text
+build-output/nox-boot-compositor-build-v8.img
+SHA-256 bcbb3a36f3074b2afa69f4ca99e1734b5dad8e40c8f709f777d21743ae067380
+build-output/nox-init-compositor-build-v8.elf
+SHA-256 6b2949f2bf56744eaa21fdc95b55a9f5c397396055285f70979e8e7b5b5a36c6
 ```
 
-Le staging `build-output/sdcard-v7-adreno/` contient déjà cet init exact sous
-`sbin/init`, les quatre fichiers du zap sous
-`usr/lib/firmware/qcom/sm6225/XIAOMI/TAPAS/` et `qcom/a630_sqe.fw`. Le manifeste
-`SHA256SUMS` et le budget ELF ont été vérifiés. Avec la bonne partition montée,
-on peut tout installer sans modifier `boot.img` :
+Le staging `build-output/sdcard-v8-touchfix/` contient le nouvel init, les quatre
+fichiers du zap et `qcom/a630_sqe.fw` inchangés. Son manifeste `SHA256SUMS` et le
+budget ELF de 32 Kio ont été vérifiés. Avec la partition `NOX_ROOT` montée sur
+`/mnt/nox-root`, installer puis tester sans flash avec :
 
 ```bash
-sudo cp -a build-output/sdcard-v7-adreno/. /mnt/nox-root/
+sudo cp -a build-output/sdcard-v8-touchfix/. /mnt/nox-root/
 sync
 sudo umount /mnt/nox-root
+fastboot boot build-output/nox-boot-compositor-build-v8.img
 ```
 
 Ces firmwares sont seulement déposés sur la carte : le kernel ne les charge pas
-encore et aucun appel PAS n'est exécuté.
-
-Ce candidat v7 attend encore son premier essai physique. Il faudra relever les
-trois lignes `[MEM]`, l'absence d'OOM au premier démarrage et le statut VIG0+DMA0
-dans Display, puis tester appui/glissement/relâchement, multipoint, Display/Back
-et défilement. Le repli après une erreur DMA0 en cours d'utilisation et la
-récupération CMD8 restent à exercer séparément.
+encore et aucun appel PAS n'est exécuté. La correction des mappings a passé tous
+les tests hôtes et les builds ARM64, mais le tactile et le chemin VIG0+DMA0 de v8
+attendent leur validation physique. Il faudra relever les trois lignes `[MEM]`,
+l'absence d'OOM au premier démarrage et le statut dans Display, puis tester
+appui/glissement/relâchement, multipoint, Display/Back et défilement. Le repli
+après une erreur DMA0 en cours d'utilisation et la récupération CMD8 restent à
+exercer séparément.
 
 Une variante indépendante `NOX_GPUCC_PROBE=1 ./build.sh sm6225 release` inventorie
 les horloges et domaines d'alimentation nécessaires à l'Adreno, sans aucune

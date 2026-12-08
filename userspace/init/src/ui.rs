@@ -4,7 +4,8 @@ const USER_FRAMEBUFFER_BASE: usize = 0x0200_0000;
 const USER_FRAMEBUFFER_SIZE: usize = 0x00f0_0000;
 const USER_FLIP_FRAMEBUFFER_BASE: usize = 0x0300_0000;
 const USER_CURSOR_BASE: usize = 0x0400_0000;
-const USER_COMPOSITOR_FLIP_BASE: usize = 0x0500_0000;
+const USER_COMPOSITOR_BASE: usize = 0x0000_0004_0000_0000;
+const USER_COMPOSITOR_FLIP_BASE: usize = 0x0000_0004_0100_0000;
 const COMPOSITOR_STRIDE: usize = 1088;
 const CURSOR_SIZE: usize = 64;
 const MAX_FRAMEBUFFER_PIXELS: usize = 1080 * 2400;
@@ -97,7 +98,7 @@ impl Framebuffer {
             return None;
         }
         let cursor_available = cursor_enabled == 1 && cursor_base == USER_CURSOR_BASE as u64;
-        let compositing = cursor_enabled == 2 && cursor_base == USER_CURSOR_BASE as u64;
+        let compositing = cursor_enabled == 2 && cursor_base == USER_COMPOSITOR_BASE as u64;
         if cursor_enabled > 2 || (cursor_enabled != 0 && !cursor_available && !compositing) {
             return None;
         }
@@ -121,7 +122,7 @@ impl Framebuffer {
             cursor_available,
             cursor_active: false,
             compositing,
-            dynamic_back: USER_CURSOR_BASE as *mut u32,
+            dynamic_back: USER_COMPOSITOR_BASE as *mut u32,
             dynamic_front: USER_COMPOSITOR_FLIP_BASE as *mut u32,
             base_signature: [0; 2],
             base_valid: false,

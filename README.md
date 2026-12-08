@@ -221,7 +221,8 @@ This is an early kernel, **not a complete operating system yet**.
   change. Contacts and trails are rendered into a separate, transparent
   1080x2400 premultiplied ARGB surface with a 4352-byte stride. Two 16 MiB heap
   allocations are mapped read/write and non-executable at the fixed EL0 aliases
-  `0x04000000` and `0x05000000`; `SYS_FB_INFO` reports mode 2 and
+  `0x400000000` and `0x401000000`, above the kernel's 4 GiB identity map;
+  `SYS_FB_INFO` reports mode 2 and
   `SYS_COMPOSITOR_PRESENT` accepts only these aliases or zero. Userspace clears
   and draws only the off-screen surface. The kernel cleans it for display DMA,
   performs the full guarded DMA0/LM0/CTL setup on the first presentation, then
@@ -248,16 +249,23 @@ This is an early kernel, **not a complete operating system yet**.
   directly into ABL when no flip exists; the large static buffer is gone, empty
   ELF data segments are accepted, partial DMA0 reservations are released on
   errors, and boot logs report heap headroom. A build-time ELF budget check
-  prevents this regression. Compositor v7 is archived as
-  `build-output/nox-boot-compositor-build-v7.img` (SHA-256
-  `06fdeb2ffbf7e58450eba2f8731bc1ec308694c041902877b88b72366cfd7d72`) with
-  matching `build-output/nox-init-compositor-build-v7.elf` (SHA-256
-  `3ff22458097faba518edc78bbf4e6dddd307effe384186441ff0bcf2dc0e6b31`).
-  It awaits its first physical run with that matching init. The verified staging
-  tree `build-output/sdcard-v7-adreno/` contains that exact init plus the
-  reference zap/SQE files under `usr/lib/firmware`, with a SHA-256 manifest;
-  staging does not load or authenticate them. Full VIG0+DMA0 interaction,
-  runtime DMA0-error fallback and actual CMD8 recovery remain unproven on hardware.
+  prevents this regression. Compositor v7 booted to its shell on physical
+  hardware, but touch stopped responding. Its fullscreen EL0 aliases at 64 and
+  80 MiB replaced identity mappings used by the kernel: the first 15 MiB window
+  covered both SDHCI at `0x04784000` and the touch GENI SE2 at `0x04a88000`.
+  Enabling the EL0 MMU therefore disconnected those devices. Compositor v8 keeps
+  the old small-cursor alias unchanged, moves only the two fullscreen surfaces
+  above 4 GiB, and creates their additional L1 page-table entry without touching
+  any device mapping. A regression test covers the old collisions and the new
+  disjoint ranges. The matching kernel and init are required. V8 is archived as
+  `build-output/nox-boot-compositor-build-v8.img` (SHA-256
+  `bcbb3a36f3074b2afa69f4ca99e1734b5dad8e40c8f709f777d21743ae067380`) with
+  `build-output/nox-init-compositor-build-v8.elf` (SHA-256
+  `6b2949f2bf56744eaa21fdc95b55a9f5c397396055285f70979e8e7b5b5a36c6`).
+  The verified `build-output/sdcard-v8-touchfix/` staging tree contains that init
+  and the unchanged reference firmware files. V8 still awaits physical touch and
+  full VIG0+DMA0 validation. Runtime DMA0-error fallback and actual CMD8 recovery
+  remain unproven on hardware.
 - `NOX_GPUCC_PROBE=1 ./build.sh sm6225 release` builds an independent, strictly
   read-only GPU clock-controller inventory. It reads 35 explicitly listed,
   aligned registers: 26 inside GPUCC `0x05990000..0x05999000` and nine inside
@@ -384,7 +392,9 @@ cursor has also passed a physical display/drag/release test, while its runtime
 fallback remains untested on hardware. The two-layer fullscreen shell reached
 userspace after a retry on physical hardware, but its first attempt hit the now
 fixed init-memory exhaustion and that run did not validate the complete VIG0+DMA0
-path. The memory-fixed v7 candidate still awaits its first physical run. There
+path. The memory-fixed v7 booted but lost touch because its fullscreen EL0
+aliases overlapped the kernel's SDHCI and GENI I²C identity mappings. The v8
+candidate moves those aliases above 4 GiB and awaits its physical validation. There
 is no general 2D accelerator or Adreno 3D driver. Wi-Fi, Bluetooth,
 modem/mobile data, GPS, motion, and ambient-light sensing are not implemented. Multiple processes,
 preemptive scheduling, and a full application environment are not implemented.
@@ -414,7 +424,7 @@ Run all host and QEMU checks without accessing a physical phone:
 
 This runs 15 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
 selection/flush-planning tests, six SMMU layout/stream tests, six reversible
-heap-framebuffer guard tests, three DPU flip-alias tests, 16 DMA0 overlay/cursor
+heap-framebuffer guard tests, three DPU flip-alias tests, 17 DMA0 overlay/cursor
 planning/guard tests, 14 read-only GPUCC decoding/RCG-planning tests, five pure
 CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, five
 SCM query-only descriptor tests, seven pure zap PAS-planning tests, 16 Adreno

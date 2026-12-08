@@ -24,8 +24,9 @@ const USER_FLIP_FRAMEBUFFER_END: u64 = USER_FLIP_FRAMEBUFFER_BASE + USER_FRAMEBU
 const USER_CURSOR_BASE: u64 = 0x0400_0000;
 const USER_CURSOR_SIZE: u64 = 0x4000;
 const USER_CURSOR_END: u64 = USER_CURSOR_BASE + USER_CURSOR_SIZE;
-const USER_COMPOSITOR_FLIP_BASE: u64 = 0x0500_0000;
-const USER_COMPOSITOR_END: u64 = USER_CURSOR_BASE + USER_FRAMEBUFFER_SIZE;
+const USER_COMPOSITOR_BASE: u64 = 0x0000_0004_0000_0000;
+const USER_COMPOSITOR_FLIP_BASE: u64 = 0x0000_0004_0100_0000;
+const USER_COMPOSITOR_END: u64 = USER_COMPOSITOR_BASE + USER_FRAMEBUFFER_SIZE;
 const USER_COMPOSITOR_FLIP_END: u64 = USER_COMPOSITOR_FLIP_BASE + USER_FRAMEBUFFER_SIZE;
 #[cfg(feature = "sm6225")]
 const TOPAZ_FRAMEBUFFER_BASE: u64 = 0x5c00_0000;
@@ -240,7 +241,7 @@ impl AddressSpace {
         let flip_framebuffer_page = virtual_address >= USER_FLIP_FRAMEBUFFER_BASE
             && virtual_address < USER_FLIP_FRAMEBUFFER_END;
         let cursor_page = virtual_address >= USER_CURSOR_BASE && virtual_address < USER_CURSOR_END;
-        let compositor_page = (virtual_address >= USER_CURSOR_BASE
+        let compositor_page = (virtual_address >= USER_COMPOSITOR_BASE
             && virtual_address < USER_COMPOSITOR_END)
             || (virtual_address >= USER_COMPOSITOR_FLIP_BASE
                 && virtual_address < USER_COMPOSITOR_FLIP_END);
@@ -259,10 +260,27 @@ impl AddressSpace {
         let l1 = (l0_descriptor & ADDRESS_MASK) as *mut u8;
         let l1_index = ((virtual_address >> 30) & 0x1ff) as usize;
         let l1_descriptor = unsafe { read_entry(l1, l1_index) };
-        if l1_descriptor & DESC_VALID == 0 {
-            return Err(ProcessError::InvalidAddress);
-        }
-        let l2 = (l1_descriptor & ADDRESS_MASK) as *mut u8;
+        let l2 = if l1_descriptor & (DESC_VALID | DESC_TABLE_OR_PAGE)
+            == (DESC_VALID | DESC_TABLE_OR_PAGE)
+        {
+            (l1_descriptor & ADDRESS_MASK) as *mut u8
+        } else {
+            // Kernel identity mappings cover the first 4 GiB. Fullscreen EL0
+            // aliases deliberately live above them, so create their L1 entry
+            // without splitting or replacing any physical device mapping.
+            if l1_descriptor != 0 {
+                return Err(ProcessError::InvalidAddress);
+            }
+            let table = self.allocate_table()?;
+            unsafe {
+                write_entry(
+                    l1,
+                    l1_index,
+                    table as u64 | DESC_VALID | DESC_TABLE_OR_PAGE,
+                )
+            };
+            table
+        };
         let l2_index = ((virtual_address >> 21) & 0x1ff) as usize;
         let l2_descriptor = unsafe { read_entry(l2, l2_index) };
 
@@ -432,7 +450,7 @@ pub fn start(loaded: &LoadedElf) -> Result<(), ProcessError> {
     #[cfg(feature = "dpu_compositor")]
     if let Some(physical) = crate::arch::aarch64::drivers::shell_compositor::user_buffers() {
         for (alias, address) in [
-            (USER_CURSOR_BASE, physical[0]),
+            (USER_COMPOSITOR_BASE, physical[0]),
             (USER_COMPOSITOR_FLIP_BASE, physical[1]),
         ] {
             for offset in (0..USER_FRAMEBUFFER_SIZE).step_by(PAGE_SIZE as usize) {
@@ -523,7 +541,7 @@ pub unsafe extern "C" fn rust_user_syscall(frame: *mut UserTrapFrame) {
                 }
                 #[cfg(feature = "dpu_compositor")]
                 if crate::arch::aarch64::drivers::shell_compositor::user_buffers().is_some() {
-                    frame.registers[6] = USER_CURSOR_BASE;
+                    frame.registers[6] = USER_COMPOSITOR_BASE;
                     frame.registers[7] = 2;
                 }
             }
