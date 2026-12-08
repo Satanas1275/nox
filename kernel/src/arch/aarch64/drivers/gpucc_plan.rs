@@ -293,11 +293,7 @@ impl Branch {
     }
 
     pub const fn request_name(&self) -> &'static str {
-        if self.voted {
-            "vote"
-        } else {
-            "enable"
-        }
+        if self.voted { "vote" } else { "enable" }
     }
 }
 
@@ -319,6 +315,8 @@ pub const RCG_ROOT_OFF: u32 = 1 << 31;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InitialRcg {
     Gfx3d320MHz,
+    /// Read-only MeowOS Topaz reference: GPLL0 main divided by two.
+    Gfx3d300MHzGpll0,
     Gmu200MHz,
 }
 
@@ -355,7 +353,7 @@ pub struct RcgProgram {
 impl InitialRcg {
     pub const fn command_offset(self) -> u64 {
         match self {
-            Self::Gfx3d320MHz => offset::GX_GFX3D_RCG_CMD,
+            Self::Gfx3d320MHz | Self::Gfx3d300MHzGpll0 => offset::GX_GFX3D_RCG_CMD,
             Self::Gmu200MHz => offset::GMU_RCG_CMD,
         }
     }
@@ -365,24 +363,26 @@ impl InitialRcg {
     }
 
     /// The caller must establish the selected parent's actual rate separately.
-    /// GFX uses PLL0_OUT_MAIN (640 MHz VCO / 2); GMU uses GCC GPLL0 main.
+    /// Linux GFX uses PLL0_OUT_MAIN (640 MHz VCO / 2). The MeowOS 300 MHz
+    /// alternative and GMU instead use GCC GPLL0 main.
     pub const fn required_parent_hz(self) -> u32 {
         match self {
             Self::Gfx3d320MHz => 320_000_000,
-            Self::Gmu200MHz => 600_000_000,
+            Self::Gfx3d300MHzGpll0 | Self::Gmu200MHz => 600_000_000,
         }
     }
 
     pub const fn output_hz(self) -> u32 {
         match self {
             Self::Gfx3d320MHz => 320_000_000,
+            Self::Gfx3d300MHzGpll0 => 300_000_000,
             Self::Gmu200MHz => 200_000_000,
         }
     }
 }
 
-/// Describe the lowest SM6225 GFX/GMU rates without executing any register IO.
-/// Reprogramming is accepted only for an idle, parked root, as measured by v3.
+/// Describe initial Linux GFX/GMU rates and the separate MeowOS 300 MHz path
+/// without executing register IO. Roots must be idle and parked as in v3.
 pub const fn initial_rcg_program(
     kind: InitialRcg,
     command: u32,
@@ -400,6 +400,8 @@ pub const fn initial_rcg_program(
     let (source_selection, half_integer_divider) = match kind {
         // PLL0_OUT_MAIN is already 320 MHz; HID zero bypasses RCG division.
         InitialRcg::Gfx3d320MHz => (1, 0),
+        // MeowOS Topaz: GPLL0 main / 2, source 5 and HID = 2 * 2 - 1.
+        InitialRcg::Gfx3d300MHzGpll0 => (5, 3),
         // Linux F(200 MHz, GPLL0_OUT_MAIN, 3): HID = 2 * 3 - 1 = 5.
         InitialRcg::Gmu200MHz => (5, 5),
     };
@@ -594,6 +596,24 @@ mod tests {
         assert_eq!(gmu.config, 0x505);
         assert_eq!(gmu.output_hz, 200_000_000);
         assert_eq!(gmu.kind.command_offset(), offset::GMU_RCG_CMD);
+    }
+
+    #[test]
+    fn meowos_gpll0_path_models_300mhz_without_gpu_pll0() {
+        let program =
+            initial_rcg_program(InitialRcg::Gfx3d300MHzGpll0, 0x8000_0000, 600_000_000).unwrap();
+        assert_eq!(program.config, 0x503);
+        assert_eq!(program.output_hz, 300_000_000);
+        let decoded = Rcg {
+            command: 0,
+            config: program.config,
+        };
+        assert_eq!(decoded.gfx_parent(), Some(GfxParent::Gpll0Main));
+        assert_eq!(decoded.parent_scale(), (1, 2));
+        assert_eq!(
+            initial_rcg_program(InitialRcg::Gfx3d300MHzGpll0, 0x8000_0000, 320_000_000,),
+            Err(RcgPlanError::ParentRateMismatch)
+        );
     }
 
     #[test]

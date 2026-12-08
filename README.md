@@ -253,9 +253,11 @@ This is an early kernel, **not a complete operating system yet**.
   `06fdeb2ffbf7e58450eba2f8731bc1ec308694c041902877b88b72366cfd7d72`) with
   matching `build-output/nox-init-compositor-build-v7.elf` (SHA-256
   `3ff22458097faba518edc78bbf4e6dddd307effe384186441ff0bcf2dc0e6b31`).
-  It awaits its first physical run with that matching init. Full VIG0+DMA0
-  interaction, runtime DMA0-error fallback and actual CMD8 recovery remain
-  unproven on hardware.
+  It awaits its first physical run with that matching init. The verified staging
+  tree `build-output/sdcard-v7-adreno/` contains that exact init plus the
+  reference zap/SQE files under `usr/lib/firmware`, with a SHA-256 manifest;
+  staging does not load or authenticate them. Full VIG0+DMA0 interaction,
+  runtime DMA0-error fallback and actual CMD8 recovery remain unproven on hardware.
 - `NOX_GPUCC_PROBE=1 ./build.sh sm6225 release` builds an independent, strictly
   read-only GPU clock-controller inventory. It reads 35 explicitly listed,
   aligned registers: 26 inside GPUCC `0x05990000..0x05999000` and nine inside
@@ -268,7 +270,7 @@ This is an early kernel, **not a complete operating system yet**.
   its GDSCR at `0x100c`; unsupported branch halt bits are reported as unknown.
   The decoder identifies RCG parents and divider ratios but deliberately does
   not infer frequencies without PLL/post-divider and external-parent evidence.
-  Twenty host tests cover the register bounds, exact layouts, parent maps,
+  Twenty-one host tests cover the register bounds, exact layouts, parent maps,
   conservative status decoding, votes, divider arithmetic, initial RCG planning
   and the physical
   GPLL0 fixture. The GCC-extended v2 image completed its first physical run on
@@ -289,8 +291,10 @@ This is an early kernel, **not a complete operating system yet**.
   and awaits its first physical run. Earlier v3/v2/v1 images remain separate.
   A pure, unexecuted planner also models the lowest Linux RCG table entries:
   GFX3D `CFG=0x100` from proven 320 MHz PLL0_OUT_MAIN and GMU `CFG=0x505` from
-  proven 600 MHz GPLL0_OUT_MAIN. It requires an idle, parked root and inserts
-  bounded update/root-running waits. It never enables a PLL, branch, GDSC, GPU,
+  proven 600 MHz GPLL0_OUT_MAIN. A separate read-only MeowOS Topaz alternative
+  models GFX3D at 300 MHz with `CFG=0x503` (GPLL0/2), avoiding GPU PLL0; it is
+  not presented as a Linux frequency-table entry or a physical Nox measurement.
+  Every program requires an idle, parked root and inserts bounded update/root-running waits. It never enables a PLL, branch, GDSC, GPU,
   GMU or SMMU; the 320/600 MHz inputs are reference requirements, not measured
   Nox frequencies. Five additional pure power-planning tests cover a separate
   CX-then-GX cold-start description. It accepts only the collapsed/clamped/off
@@ -411,7 +415,7 @@ Run all host and QEMU checks without accessing a physical phone:
 This runs 15 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
 selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 16 DMA0 overlay/cursor
-planning/guard tests, 13 read-only GPUCC decoding/RCG-planning tests, five pure
+planning/guard tests, 14 read-only GPUCC decoding/RCG-planning tests, five pure
 CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, five
 SCM query-only descriptor tests, seven pure zap PAS-planning tests, 16 Adreno
 PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six

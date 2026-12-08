@@ -148,6 +148,21 @@ sudo umount /mnt/nox-root
 fastboot boot build-output/nox-boot-compositor-build-v7.img
 ```
 
+Le staging `build-output/sdcard-v7-adreno/` contient déjà cet init exact sous
+`sbin/init`, les quatre fichiers du zap sous
+`usr/lib/firmware/qcom/sm6225/XIAOMI/TAPAS/` et `qcom/a630_sqe.fw`. Le manifeste
+`SHA256SUMS` et le budget ELF ont été vérifiés. Avec la bonne partition montée,
+on peut tout installer sans modifier `boot.img` :
+
+```bash
+sudo cp -a build-output/sdcard-v7-adreno/. /mnt/nox-root/
+sync
+sudo umount /mnt/nox-root
+```
+
+Ces firmwares sont seulement déposés sur la carte : le kernel ne les charge pas
+encore et aucun appel PAS n'est exécuté.
+
 Ce candidat v7 attend encore son premier essai physique. Il faudra relever les
 trois lignes `[MEM]`, l'absence d'OOM au premier démarrage et le statut VIG0+DMA0
 dans Display, puis tester appui/glissement/relâchement, multipoint, Display/Back
@@ -190,11 +205,14 @@ pas encore du rendu Adreno.
 Le plan RCG purement logiciel, distinct de l'image v4 archivée, encode aussi les
 plus basses entrées de la table Linux : GFX3D avec `CFG=0x100` si le parent
 PLL0_OUT_MAIN est prouvé à 320 MHz, et GMU avec `CFG=0x505` si GPLL0_OUT_MAIN est
-prouvé à 600 MHz. Il exige une racine arrêtée et sans opération en cours, puis
+prouvé à 600 MHz. Le chemin Topaz distinct de MeowOS est aussi représenté :
+GFX3D à 300 MHz avec `CFG=0x503` (GPLL0/2), sans GPU PLL0. Ce n'est ni une entrée
+de la table Linux ni une fréquence physiquement mesurée par Nox. Chaque plan
+exige une racine arrêtée et sans opération en cours, puis
 décrit CFG, UPDATE, attente bornée, ROOT_EN et attente bornée du démarrage. Il ne
 contient aucune activation de PLL, branche, GDSC, GPU, GMU ou SMMU. Les fréquences
 d'entrée sont des exigences issues de la référence Linux, pas des mesures Nox.
-Treize tests GPUCC et sept tests GCC valident notamment ces encodages sans MMIO.
+Quatorze tests GPUCC et sept tests GCC valident notamment ces encodages sans MMIO.
 
 Un second plan, limité à CX puis GX, n'accepte que l'état froid mesuré par v3 :
 domaines collapsés/éteints et clamp GX actif. Il décrit la libération de CX avec
