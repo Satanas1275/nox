@@ -178,6 +178,115 @@ impl<'a> Encoder<'a> {
     }
 }
 
+pub const RING_MIN_DWORDS: usize = 8;
+pub const RING_MAX_DWORDS: usize = 1 << 20;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RingError {
+    InvalidSize,
+    EmptyStream,
+    InvalidReadPosition,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Submission {
+    pub packet_start: u32,
+    pub packet_words: u32,
+    pub padding_words: u32,
+    /// Value to publish to the hardware write-pointer register after the
+    /// commands are visible to the GPU. This software type performs no MMIO.
+    pub write_position: u32,
+}
+
+/// CPU-side storage for a power-of-two PM4 ring. One slot remains unused so
+/// equal read/write positions always mean empty, including after wraparound.
+pub struct Ring<'a> {
+    storage: &'a mut [u32],
+    read: usize,
+    write: usize,
+}
+
+impl<'a> Ring<'a> {
+    pub fn new(storage: &'a mut [u32]) -> Result<Self, RingError> {
+        if !(RING_MIN_DWORDS..=RING_MAX_DWORDS).contains(&storage.len())
+            || !storage.len().is_power_of_two()
+        {
+            return Err(RingError::InvalidSize);
+        }
+        storage.fill(type7_header(CP_NOP, 0));
+        Ok(Self {
+            storage,
+            read: 0,
+            write: 0,
+        })
+    }
+
+    pub fn words(&self) -> &[u32] {
+        self.storage
+    }
+
+    pub const fn read_position(&self) -> u32 {
+        self.read as u32
+    }
+
+    pub const fn write_position(&self) -> u32 {
+        self.write as u32
+    }
+
+    /// Accept the last hardware-completed read position. Advancing this value
+    /// can only release space; command publication remains a separate step.
+    pub fn update_read_position(&mut self, read: u32) -> Result<(), RingError> {
+        if read as usize >= self.storage.len() {
+            return Err(RingError::InvalidReadPosition);
+        }
+        self.read = read as usize;
+        Ok(())
+    }
+
+    fn free_words(&self) -> usize {
+        let used = (self.write + self.storage.len() - self.read) % self.storage.len();
+        self.storage.len() - 1 - used
+    }
+
+    /// Append an encoder-produced contiguous stream without splitting it across
+    /// the ring boundary. A full tail is padded with single-word CP_NOP packets.
+    pub fn append(&mut self, encoder: &Encoder<'_>) -> Result<Submission, RingError> {
+        let words = encoder.words();
+        if words.is_empty() {
+            return Err(RingError::EmptyStream);
+        }
+        let padding = if words.len() > self.storage.len() - self.write {
+            self.storage.len() - self.write
+        } else {
+            0
+        };
+        let required = words.len().checked_add(padding).ok_or(RingError::Full)?;
+        if required > self.free_words() {
+            return Err(RingError::Full);
+        }
+
+        let start = if padding == 0 {
+            let start = self.write;
+            let end = start + words.len();
+            self.storage[start..end].copy_from_slice(words);
+            self.write = end % self.storage.len();
+            start
+        } else {
+            self.storage[self.write..].fill(type7_header(CP_NOP, 0));
+            self.storage[..words.len()].copy_from_slice(words);
+            self.write = words.len();
+            0
+        };
+        Ok(Submission {
+            packet_start: start as u32,
+            packet_words: words.len() as u32,
+            padding_words: padding as u32,
+            write_position: self.write as u32,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,5 +411,157 @@ mod tests {
             Err(EncodeError::PayloadTooLarge)
         );
         assert_eq!(encoder.len(), 0);
+    }
+
+    fn nops(storage: &mut [u32], count: usize) -> Encoder<'_> {
+        let mut encoder = Encoder::new(storage);
+        for _ in 0..count {
+            encoder.nop().unwrap();
+        }
+        encoder
+    }
+
+    #[test]
+    fn ring_validates_geometry_and_hardware_read_positions() {
+        let mut too_small = [0; RING_MIN_DWORDS - 1];
+        assert_eq!(Ring::new(&mut too_small).err(), Some(RingError::InvalidSize));
+        let mut not_power_of_two = [0; 12];
+        assert_eq!(
+            Ring::new(&mut not_power_of_two).err(),
+            Some(RingError::InvalidSize)
+        );
+        let mut too_large = vec![0; RING_MAX_DWORDS + 2];
+        assert_eq!(Ring::new(&mut too_large).err(), Some(RingError::InvalidSize));
+
+        let mut storage = [0xa5a5_a5a5; 8];
+        let mut ring = Ring::new(&mut storage).unwrap();
+        assert!(ring.words().iter().all(|word| *word == 0x7010_8000));
+        assert_eq!(ring.read_position(), 0);
+        assert_eq!(ring.write_position(), 0);
+        assert_eq!(ring.update_read_position(8), Err(RingError::InvalidReadPosition));
+        ring.update_read_position(7).unwrap();
+        assert_eq!(ring.read_position(), 7);
+    }
+
+    #[test]
+    fn ring_appends_only_the_encoded_stream_and_returns_publication_state() {
+        let mut command = [0; 5];
+        let mut encoder = Encoder::new(&mut command);
+        encoder.memory_write(0x4000, &[0x1234_5678, 0x9abc_def0]).unwrap();
+        let expected = encoder.words().to_vec();
+        let mut storage = [0; 16];
+        let mut ring = Ring::new(&mut storage).unwrap();
+        let submission = ring.append(&encoder).unwrap();
+        assert_eq!(
+            submission,
+            Submission {
+                packet_start: 0,
+                packet_words: 5,
+                padding_words: 0,
+                write_position: 5,
+            }
+        );
+        assert_eq!(&ring.words()[..5], expected);
+        assert_eq!(ring.write_position(), 5);
+    }
+
+    #[test]
+    fn ring_rejects_an_empty_encoder_without_mutating_state() {
+        let mut command = [0xa5a5_a5a5; 1];
+        let encoder = Encoder::new(&mut command);
+        let mut storage = [0; 8];
+        let mut ring = Ring::new(&mut storage).unwrap();
+        let before = ring.words().to_vec();
+        assert_eq!(ring.append(&encoder), Err(RingError::EmptyStream));
+        assert_eq!(ring.words(), before);
+        assert_eq!(ring.write_position(), 0);
+        assert_eq!(command, [0xa5a5_a5a5]);
+    }
+
+    #[test]
+    fn full_ring_does_not_append_or_advance() {
+        let mut command = [0; 7];
+        let mut encoder = Encoder::new(&mut command);
+        encoder.memory_write(0x1000, &[1, 2, 3, 4]).unwrap();
+        let mut storage = [0; 8];
+        let mut ring = Ring::new(&mut storage).unwrap();
+        ring.append(&encoder).unwrap();
+        let before = ring.words().to_vec();
+
+        let mut nop_command = [0; 1];
+        let nop = nops(&mut nop_command, 1);
+        assert_eq!(ring.append(&nop), Err(RingError::Full));
+        assert_eq!(ring.words(), before);
+        assert_eq!(ring.write_position(), 7);
+    }
+
+    #[test]
+    fn wrap_padding_preserves_packet_contiguity() {
+        let mut first_command = [0; 12];
+        let first = nops(&mut first_command, 12);
+        let mut storage = [0; 16];
+        let mut ring = Ring::new(&mut storage).unwrap();
+        ring.append(&first).unwrap();
+        ring.update_read_position(8).unwrap();
+
+        let mut second_command = [0; 6];
+        let mut second = Encoder::new(&mut second_command);
+        second.memory_write(0x8000, &[0x11, 0x22, 0x33]).unwrap();
+        let expected = second.words().to_vec();
+        let submission = ring.append(&second).unwrap();
+        assert_eq!(submission.packet_start, 0);
+        assert_eq!(submission.packet_words, 6);
+        assert_eq!(submission.padding_words, 4);
+        assert_eq!(submission.write_position, 6);
+        assert_eq!(&ring.words()[..6], expected);
+        assert_eq!(&ring.words()[12..], &[0x7010_8000; 4]);
+    }
+
+    #[test]
+    fn exact_tail_fit_does_not_add_padding() {
+        let mut first_command = [0; 5];
+        let first = nops(&mut first_command, 5);
+        let mut storage = [0; 8];
+        let mut ring = Ring::new(&mut storage).unwrap();
+        ring.append(&first).unwrap();
+        ring.update_read_position(5).unwrap();
+
+        let mut second_command = [0; 3];
+        let mut second = Encoder::new(&mut second_command);
+        second.write_registers(0x2000, &[1, 2]).unwrap();
+        let submission = ring.append(&second).unwrap();
+        assert_eq!(submission.packet_start, 5);
+        assert_eq!(submission.padding_words, 0);
+        assert_eq!(submission.write_position, 0);
+        assert_eq!(&ring.words()[5..], &[0x4020_0002, 1, 2]);
+    }
+
+    #[test]
+    fn wrap_padding_is_included_in_capacity_checks() {
+        let mut first_command = [0; 6];
+        let first = nops(&mut first_command, 6);
+        let mut storage = [0; 8];
+        let mut ring = Ring::new(&mut storage).unwrap();
+        ring.append(&first).unwrap();
+        ring.update_read_position(4).unwrap();
+
+        let mut second_command = [0; 4];
+        let mut second = Encoder::new(&mut second_command);
+        second.memory_write(0x1000, &[1]).unwrap();
+        assert_eq!(ring.append(&second), Err(RingError::Full));
+        assert_eq!(ring.write_position(), 6);
+    }
+
+    #[test]
+    fn largest_possible_stream_leaves_the_empty_marker_slot() {
+        let mut command = [0; 7];
+        let stream = nops(&mut command, 7);
+        let mut storage = [0; 8];
+        let mut ring = Ring::new(&mut storage).unwrap();
+        let submission = ring.append(&stream).unwrap();
+        assert_eq!(submission.packet_words, 7);
+        assert_eq!(submission.write_position, 7);
+        ring.update_read_position(7).unwrap();
+        assert_eq!(ring.read_position(), ring.write_position());
     }
 }

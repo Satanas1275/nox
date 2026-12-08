@@ -278,11 +278,16 @@ This is an early kernel, **not a complete operating system yet**.
   and still awaits its first physical run.
 - A bounded, allocation-free PM4 command-stream encoder covers type-4 register
   writes, type-7 NOP/wait packets, 64-bit-IOVA memory writes and indirect-buffer
-  references. Eight host tests check golden packet headers, parity, payload and
-  capacity limits, address overflow and rejection without partial output. This
-  is protocol preparation only: it has no MMIO access and does not initialize
-  SQE, a ringbuffer, the Adreno SMMU, firmware, clocks or power domains, and no
-  GPU command has been submitted.
+  references. Its power-of-two CPU-side ringbuffer accepts only encoder-produced
+  streams, tracks bounded read/write positions, leaves one empty marker slot and
+  inserts CP_NOP padding rather than splitting a stream at wraparound. Failed
+  appends are transactional; publishing the returned write position remains a
+  separate, unimplemented hardware step. Sixteen host tests check golden packet
+  headers, parity, payload and capacity limits, address overflow, ring geometry,
+  full/empty handling, exact-tail writes and wraparound without partial output.
+  This is protocol preparation only: it has no MMIO access and does not
+  initialize SQE, a hardware ringbuffer, the Adreno SMMU, firmware, clocks or
+  power domains, and no GPU command has been submitted.
 - A firmware metadata validator handles the A630-family SQE file prefix and
   security/WHERE_AM_I version policy used for A610. The local reference firmware
   `a630_sqe.fw` (SHA-256 `413dbae60f122fe682a7c5500cb8788a6c0427b4c0b76abd6b08bb8061a10129`)
@@ -341,7 +346,7 @@ This runs 14 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
 selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 16 DMA0 overlay/cursor
 planning/guard tests, nine read-only GPUCC decoding tests, six read-only GCC
-GPU-clock decoding tests, five SCM query-only descriptor tests, eight Adreno PM4 encoding tests, six Adreno firmware
+GPU-clock decoding tests, five SCM query-only descriptor tests, 16 Adreno PM4 encoding/ringbuffer tests, six Adreno firmware
 metadata tests, seven Qualcomm MDT layout tests, 11 FocalTech decoder
 tests, and 11 shell gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF
