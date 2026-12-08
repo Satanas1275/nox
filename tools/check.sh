@@ -108,6 +108,12 @@ python3 -I tools/smoke_qemu.py
 printf '\n== Topaz production image ==\n'
 ./build.sh sm6225 debug
 
+printf '\n== Topaz bounded GPU power diagnostic build ==\n'
+NOX_GPU_POWER_PROBE=1 ./build.sh sm6225 release
+
+printf '\n== Topaz bounded GCC GPU bus diagnostic build ==\n'
+NOX_GPU_BUS_PROBE=1 ./build.sh sm6225 release
+
 printf '\n== SM6225 graphics and synthetic input ==\n'
 ./build.sh sm6225_gfxtest debug
 python3 -I tools/capture_gfxtest.py

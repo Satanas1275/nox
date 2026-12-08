@@ -220,7 +220,7 @@ exige une racine arrêtée et sans opération en cours, puis
 décrit CFG, UPDATE, attente bornée, ROOT_EN et attente bornée du démarrage. Il ne
 contient aucune activation de PLL, branche, GDSC, GPU, GMU ou SMMU. Les fréquences
 d'entrée sont des exigences issues de la référence Linux, pas des mesures Nox.
-Quatorze tests GPUCC et sept tests GCC valident notamment ces encodages sans MMIO.
+Quatorze tests GPUCC et onze tests GCC valident notamment ces encodages sans MMIO.
 
 Un second plan, limité à CX puis GX, n'accepte que l'état froid mesuré par v3 :
 domaines collapsés/éteints et clamp GX actif. Il décrit la libération de CX avec
@@ -228,8 +228,50 @@ attente sur `GDS_HW_CTRL`, puis le pulse de reset GX, la libération du clamp et
 la sortie de collapse GX avec attente sur son propre `GDSCR`. Les délais et polls
 sont bornés. Tout état partiellement transitionné ou déjà alimenté est refusé au
 lieu de déclencher un power-cycle implicite. Cinq tests vérifient ces opérations.
-Leur type ne permet aucune adresse GPU, GMU, SMMU ou commande SCM, et rien n'est
-exécuté sur le téléphone.
+Leur type ne permet aucune adresse GPU, GMU, SMMU ou commande SCM. Le plan pur
+reste sans MMIO ; son exécuteur opt-in est séparé du diagnostic read-only.
+
+La variante `NOX_GPU_POWER_PROBE=1 ./build.sh sm6225 release` est le premier
+diagnostic Adreno mutable. Elle exécute uniquement ce plan froid CX/GX dans
+GPUCC : cinq read-modify-write, deux polls bornés à 2 000 lectures espacées de
+1 µs, et les courts délais prescrits. Elle refuse tout état initial autre que
+celui mesuré : domaines collapsés/éteints et clamp GX actif. Elle ne modifie
+aucun bus, PLL, RCG ou branche et n'accède ni au GPU Adreno, ni au GMU, ni au
+SMMU Adreno, ni à SCM. Elle s'arrête avant les écritures DPU, le tactile et la
+microSD. Après une erreur, elle n'effectue aucun power-off ou retry implicite.
+Même un succès ne prouve que l'état d'alimentation CX/GX attendu, pas un GPU
+opérationnel. La suite complète hôte/QEMU et le build release passent.
+
+L'image `build-output/nox-boot-gpupower-cold-v1.img` est archivée avec le SHA-256
+`e62078c0c5679df82e58b731ff8571b363f533ea595093b34eaacc90ec1de5b0`, et son kernel
+`build-output/nox-kernel-gpupower-cold-v1.elf` avec le SHA-256
+`d73b765b65558a338be4e66b6518cd0345d8270bef56e0d88e3b60a74cc124e0`. Son essai
+physique du 8 décembre 2026 par `fastboot boot`, sans flash ni modification de
+la microSD, a réussi. Le garde-fou a accepté l'état froid initial, CX/GX sont
+passés à power-on, le clamp GX a été relâché et le reset GX a donné `0 -> 0`.
+Les polls CX/GX ont pris 1/2 lectures. Les valeurs finales étaient CX
+GDSCR/status `0xf8222000/0x80001fe0`, GX GDSCR `0xf8222000` et clamp zéro.
+Cela valide uniquement l'alimentation CX/GX, pas les horloges, le firmware ou
+le rendu.
+
+La variante `NOX_GPU_BUS_PROBE=1 ./build.sh sm6225 release` est un diagnostic
+distinct limité à GCC. Elle vote la source GPLL0 principale vers GPUCC, puis
+active BIMC_GPU_AXI, MEMNOC_GFX et SNOC_DVM_GFX avec quatre écritures masquées
+préservant les autres bits. Elle n'écrit jamais GPLL0 MODE/OPMODE : la source
+GPU est une branche votable, qui n'exige pas de changer les bits globaux
+output/run. La source GPLL0 et BIMC utilisent un délai de 10 µs ; seuls MEMNOC
+et SNOC ont un poll clock-off, borné à 200 lectures espacées de 1 µs. Aucun
+write n'est autorisé si GPLL0 n'est pas actif, verrouillé et déjà voté. Le
+readback de requête BIMC n'est pas présenté comme un verdict halt-bit. Cette
+image ne change ni GPUCC, ni CX/GX, ni RCG, ni GPU/GMU/SMMU/SCM, n'a aucun
+rollback implicite et s'arrête avant CX/GX, DPU, tactile et microSD. Onze tests
+GCC couvrent les décodeurs et ce plan.
+
+Les artefacts `build-output/nox-boot-gpubus-gcc-v1.img` et
+`build-output/nox-kernel-gpubus-gcc-v1.elf` ont respectivement les SHA-256
+`d1058c5e6fe7ac90a9268e6979d6fcd845a6a6c8eaa62c9fd9a728208fd0b8e3` et
+`285078b203e199291b34237a363cffbc42162d580a7d66ebc3de86b8770083a7`. Cette
+image n'a pas encore été exécutée physiquement.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

@@ -311,9 +311,47 @@ This is an early kernel, **not a complete operating system yet**.
   state measured by v3, pulses GX reset, releases its clamp and polls CX
   `GDS_HW_CTRL` versus GX `GDSCR` with bounded waits. Partially transitioned or
   already-powered states are rejected rather than implicitly power-cycled. Its
-  operation type cannot name a GPU, GMU, SMMU or SCM access, and it is unexecuted.
-  This is inventory, not an Adreno driver, clock enablement, power-domain
-  control, firmware loading or hardware rendering.
+  operation type cannot name a GPU, GMU, SMMU or SCM access. The plan remains
+  free of MMIO; its separate opt-in executor is described below. The read-only
+  inventory is not an Adreno driver, clock enablement, power-domain control,
+  firmware loading or hardware rendering.
+- `NOX_GPU_POWER_PROBE=1 ./build.sh sm6225 release` builds the first mutable
+  Adreno power diagnostic. It executes only the audited cold CX/GX plan in
+  GPUCC: five read-modify-write operations, two bounded polls of at most 2,000
+  reads with 1 µs spacing, and the prescribed short delays. It rejects any state
+  other than the measured collapsed/clamped/off starting point. It changes no
+  bus, PLL, RCG or branch and accesses no Adreno GPU, GMU, Adreno SMMU or SCM
+  register/command. It halts before DPU writes, touch and microSD, and performs
+  no implicit power-off or retry after an error. Success would establish only
+  that CX/GX reached their expected power state, not that the GPU is operational.
+  The full host/QEMU regression suite and release build pass. Archived artifacts
+  are `build-output/nox-boot-gpupower-cold-v1.img` (SHA-256
+  `e62078c0c5679df82e58b731ff8571b363f533ea595093b34eaacc90ec1de5b0`) and
+  `build-output/nox-kernel-gpupower-cold-v1.elf` (SHA-256
+  `d73b765b65558a338be4e66b6518cd0345d8270bef56e0d88e3b60a74cc124e0`).
+  Its physical `fastboot boot` run on 2026-12-08 succeeded: the cold-state guard
+  accepted the initial state, CX/GX reached power-on, GX clamp was released,
+  GX reset read `0 -> 0`, and the CX/GX polls completed in 1/2 reads. Final raw
+  values were CX GDSCR/status `0xf8222000/0x80001fe0`, GX GDSCR `0xf8222000`
+  and clamp zero. This validates only CX/GX power-up; no clock, firmware or
+  rendering functionality is implied.
+- `NOX_GPU_BUS_PROBE=1 ./build.sh sm6225 release` builds a separate GCC-only
+  diagnostic. It sets the GPLL0-to-GPUCC main source vote, then enables
+  BIMC_GPU_AXI, MEMNOC_GFX and SNOC_DVM_GFX. Four masked writes preserve all
+  other bits. GPLL0 MODE/OPMODE are never written: the source is a votable
+  branch, so global output/run bits are not changed to enable it. GPLL0 source
+  and BIMC use 10 µs delayed-enable semantics; only MEMNOC and SNOC have
+  clock-off polls, each bounded to 200 reads at 1 µs intervals. The plan refuses
+  to write unless GPLL0 is active, locked and has its main vote. BIMC request
+  readback is not misreported as a halt-bit verdict. This image changes no
+  GPUCC, CX/GX, RCG, GPU, GMU, SMMU or SCM state, has no implicit rollback, and
+  halts before CX/GX power-up, DPU, touch and microSD. Eleven GCC host tests
+  cover the decoders and bus plan. Archived artifacts are
+  `build-output/nox-boot-gpubus-gcc-v1.img` (SHA-256
+  `d1058c5e6fe7ac90a9268e6979d6fcd845a6a6c8eaa62c9fd9a728208fd0b8e3`) and
+  `build-output/nox-kernel-gpubus-gcc-v1.elf` (SHA-256
+  `285078b203e199291b34237a363cffbc42162d580a7d66ebc3de86b8770083a7`).
+  This image has not yet run on the phone.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

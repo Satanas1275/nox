@@ -47,6 +47,10 @@ dpu_overlay = ["dpu_flip"]
 dpu_compositor = ["dpu_flip"]
 # Read-only GPUCC inventory; never reads or writes GPU/GMU/Adreno-SMMU registers.
 gpucc_probe = []
+# Bounded CX/GX cold power-up in GPUCC only; no GPU/GMU/SMMU/SCM access.
+gpu_power_probe = ["gpucc_probe"]
+# GCC-only GPLL0 source vote and BIMC/MEMNOC/SNOC bus-clock diagnostic.
+gpu_bus_probe = ["gpucc_probe"]
 # Fixed SCM64 capability/support queries only; no mutable secure-world commands.
 scm_probe = []
 

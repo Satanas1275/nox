@@ -27,6 +27,10 @@ pub mod gpucc;
 pub mod gpucc_plan;
 #[cfg(feature = "gpucc_probe")]
 pub mod gpucc_power_plan;
+#[cfg(feature = "gpu_power_probe")]
+pub mod gpucc_power;
+#[cfg(feature = "gpu_bus_probe")]
+pub mod gpu_gcc_bus;
 #[cfg(feature = "smmu_probe")]
 pub mod smmu;
 #[cfg(feature = "smmu_probe")]

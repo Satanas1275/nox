@@ -181,7 +181,131 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                 unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };
             }
         }
-        #[cfg(feature = "gpucc_probe")]
+        #[cfg(feature = "gpu_bus_probe")]
+        {
+            use arch::aarch64::drivers::{gpu_gcc, gpu_gcc_bus};
+
+            fb_println!("[ .. ] GPU GPLL0/GCC bus stage; GCC writes only");
+            fb_println!("       No GPUCC/RCG/GDSC/GPU/GMU/SMMU or SCM changes");
+            let before = gpu_gcc::probe();
+            fb_println!(
+                "       BEFORE GPLL0 mode={:#010x} op={:#010x} votes={:#010x}/{:#010x}",
+                before.gpll0_mode,
+                before.gpll0_opmode,
+                before.gpll0_enable,
+                before.gpu_gpll0_enable
+            );
+            fb_println!(
+                "       BEFORE BIMC={:#010x} MEMNOC={:#010x} SNOC={:#010x}",
+                before.bimc_gpu_axi,
+                before.gpu_memnoc_gfx,
+                before.gpu_snoc_dvm_gfx
+            );
+            match gpu_gcc_bus::enable(before) {
+                Ok(report) => {
+                    fb_console::set_color(fb_console::GREEN);
+                    fb_println!("[DONE] GPU GPLL0/GCC bus stage complete");
+                    fb_console::set_color(fb_console::WHITE);
+                    fb_println!(
+                        "       AFTER GPLL0 mode={:#010x} op={:#010x} votes={:#010x}/{:#010x}",
+                        report.after.gpll0_mode,
+                        report.after.gpll0_opmode,
+                        report.after.gpll0_enable,
+                        report.after.gpu_gpll0_enable
+                    );
+                    fb_println!(
+                        "       AFTER BIMC={:#010x} MEMNOC={:#010x} SNOC={:#010x}",
+                        report.after.bimc_gpu_axi,
+                        report.after.gpu_memnoc_gfx,
+                        report.after.gpu_snoc_dvm_gfx
+                    );
+                    fb_println!(
+                        "       Polls MEMNOC={} SNOC={}; GPUCC/CX/GX unchanged",
+                        report.memnoc_polls, report.snoc_polls
+                    );
+                }
+                Err(error) => {
+                    let after = gpu_gcc::probe();
+                    fb_console::set_color(fb_console::RED);
+                    fb_println!("[STOP] GPU GPLL0/GCC bus stage: {:?}", error);
+                    fb_console::set_color(fb_console::WHITE);
+                    fb_println!(
+                        "       STOP BIMC={:#010x} MEMNOC={:#010x} SNOC={:#010x}",
+                        after.bimc_gpu_axi,
+                        after.gpu_memnoc_gfx,
+                        after.gpu_snoc_dvm_gfx
+                    );
+                    fb_println!("       No implicit rollback; reboot through ABL");
+                }
+            }
+            fb_println!("       Bus probe halts before CX/GX, DPU, touch and microSD");
+            loop {
+                unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };
+            }
+        }
+        #[cfg(feature = "gpu_power_probe")]
+        {
+            use arch::aarch64::drivers::{gpucc_power, gpucc_power_plan};
+
+            fb_println!("[ .. ] GPU CX/GX cold power-up; GPUCC writes only");
+            fb_println!("       No bus/PLL/RCG/branch, GPU/GMU/SMMU or SCM changes");
+            let before = gpucc_power::cold_state();
+            fb_println!(
+                "       BEFORE CX={:#010x}/{:#010x} GX={:#010x} clamp={:#010x}",
+                before.cx_gdscr,
+                before.cx_gds_hw_ctrl,
+                before.gx_gdscr,
+                before.gx_clamp_io
+            );
+            match gpucc_power::power_up_cold(before) {
+                Ok(report) => {
+                    fb_console::set_color(fb_console::GREEN);
+                    fb_println!("[DONE] GPU CX/GX cold power-up complete");
+                    fb_console::set_color(fb_console::WHITE);
+                    fb_println!(
+                        "       AFTER CX={:#010x}/{:#010x} GX={:#010x} clamp={:#010x}",
+                        report.after.cx_gdscr,
+                        report.after.cx_gds_hw_ctrl,
+                        report.after.gx_gdscr,
+                        report.after.gx_clamp_io
+                    );
+                    fb_println!(
+                        "       GX reset={:#010x}->{:#010x}; polls CX={} GX={}",
+                        report.gx_reset_before,
+                        report.gx_reset_after,
+                        report.cx_polls,
+                        report.gx_polls
+                    );
+                    fb_println!(
+                        "       CX powered={} GX powered={}; clocks remain unchanged",
+                        report.after.cx_gds_hw_ctrl & gpucc_power_plan::GDSC_POWER_ON != 0,
+                        report.after.gx_gdscr & gpucc_power_plan::GDSC_POWER_ON != 0
+                    );
+                }
+                Err(error) => {
+                    let after = gpucc_power::cold_state();
+                    fb_console::set_color(fb_console::RED);
+                    fb_println!("[STOP] GPU CX/GX cold power-up: {:?}", error);
+                    fb_console::set_color(fb_console::WHITE);
+                    fb_println!(
+                        "       STOP CX={:#010x}/{:#010x} GX={:#010x} clamp={:#010x}",
+                        after.cx_gdscr,
+                        after.cx_gds_hw_ctrl,
+                        after.gx_gdscr,
+                        after.gx_clamp_io
+                    );
+                    fb_println!("       No implicit power-off or retry; reboot through ABL");
+                }
+            }
+            fb_println!("       Power probe halts before DPU writes, touch and microSD");
+            loop {
+                unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };
+            }
+        }
+        #[cfg(all(
+            feature = "gpucc_probe",
+            not(any(feature = "gpu_power_probe", feature = "gpu_bus_probe"))
+        ))]
         {
             use arch::aarch64::drivers::{gpu_gcc, gpucc, gpucc_plan};
 

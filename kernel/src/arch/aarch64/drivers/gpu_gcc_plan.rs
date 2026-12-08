@@ -93,6 +93,94 @@ impl Snapshot {
     pub const fn snoc_dvm_clock_off(&self) -> bool {
         self.gpu_snoc_dvm_gfx & (1 << 31) != 0
     }
+
+    /// The GPU source is a votable branch. Its main/div votes do not require
+    /// changing GPLL0's global OUTCTRL or OPMODE.RUN bits.
+    pub const fn bus_operations(&self) -> Result<[BusOperation; 8], BusPlanError> {
+        if !self.gpll0_active() {
+            return Err(BusPlanError::Gpll0NotActive);
+        }
+        if !self.gpll0_locked() {
+            return Err(BusPlanError::Gpll0NotLocked);
+        }
+        if !self.gpll0_vote() {
+            return Err(BusPlanError::Gpll0VoteMissing);
+        }
+        Ok([
+            BusOperation::ReadModifyWrite {
+                offset: offset::GPU_GPLL0_ENABLE,
+                mask: GPU_GPLL0_MAIN_VOTE,
+                value: GPU_GPLL0_MAIN_VOTE,
+            },
+            BusOperation::DelayUs(BRANCH_DELAY_US),
+            BusOperation::ReadModifyWrite {
+                offset: offset::BIMC_GPU_AXI,
+                mask: CBCR_ENABLE,
+                value: CBCR_ENABLE,
+            },
+            BusOperation::DelayUs(BRANCH_DELAY_US),
+            BusOperation::ReadModifyWrite {
+                offset: offset::GPU_MEMNOC_GFX,
+                mask: CBCR_ENABLE,
+                value: CBCR_ENABLE,
+            },
+            BusOperation::PollClockOff {
+                offset: offset::GPU_MEMNOC_GFX,
+                interval_us: BRANCH_POLL_INTERVAL_US,
+                limit: BRANCH_POLL_LIMIT,
+            },
+            BusOperation::ReadModifyWrite {
+                offset: offset::GPU_SNOC_DVM_GFX,
+                mask: CBCR_ENABLE,
+                value: CBCR_ENABLE,
+            },
+            BusOperation::PollClockOff {
+                offset: offset::GPU_SNOC_DVM_GFX,
+                interval_us: BRANCH_POLL_INTERVAL_US,
+                limit: BRANCH_POLL_LIMIT,
+            },
+        ])
+    }
+
+    /// BIMC and the GPLL0 source use delayed enable semantics: request readback
+    /// is all that can be verified without inventing a halt-bit verdict.
+    pub const fn bus_stage_verified(&self) -> bool {
+        self.gpu_gpll0_vote()
+            && self.bimc_gpu_axi_requested()
+            && self.memnoc_vote()
+            && !self.memnoc_clock_off()
+            && self.snoc_dvm_requested()
+            && !self.snoc_dvm_clock_off()
+    }
+}
+
+pub const CBCR_ENABLE: u32 = 1;
+pub const CBCR_CLOCK_OFF: u32 = 1 << 31;
+pub const GPU_GPLL0_MAIN_VOTE: u32 = 1 << 15;
+pub const BRANCH_DELAY_US: u16 = 10;
+pub const BRANCH_POLL_INTERVAL_US: u16 = 1;
+pub const BRANCH_POLL_LIMIT: u16 = 200;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BusPlanError {
+    Gpll0NotActive,
+    Gpll0NotLocked,
+    Gpll0VoteMissing,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BusOperation {
+    ReadModifyWrite {
+        offset: u64,
+        mask: u32,
+        value: u32,
+    },
+    DelayUs(u16),
+    PollClockOff {
+        offset: u64,
+        interval_us: u16,
+        limit: u16,
+    },
 }
 
 #[cfg(test)]
@@ -196,5 +284,126 @@ mod tests {
         assert!(!snapshot.memnoc_clock_off());
         assert!(snapshot.snoc_dvm_requested());
         assert!(snapshot.snoc_dvm_clock_off());
+    }
+
+    const PHYSICAL_BUS_START: Snapshot = Snapshot {
+        gpll0_mode: 0xd011_8005,
+        gpll0_user_control: 0x0000_0103,
+        gpll0_status: 0,
+        gpll0_opmode: 0,
+        gpll0_enable: 1,
+        gpu_gpll0_enable: 0,
+        bimc_gpu_axi: 0x8000_0000,
+        gpu_memnoc_gfx: 0x8000_4221,
+        gpu_snoc_dvm_gfx: 0x8000_0000,
+    };
+
+    #[test]
+    fn bus_plan_uses_the_gpu_vote_without_changing_global_pll_controls() {
+        let operations = PHYSICAL_BUS_START.bus_operations().unwrap();
+        assert!(!PHYSICAL_BUS_START.gpll0_output_enabled());
+        assert_eq!(operations.len(), 8);
+        assert_eq!(
+            operations[0],
+            BusOperation::ReadModifyWrite {
+                offset: offset::GPU_GPLL0_ENABLE,
+                mask: 1 << 15,
+                value: 1 << 15,
+            }
+        );
+        assert_eq!(operations[1], BusOperation::DelayUs(10));
+        assert_eq!(operations[3], BusOperation::DelayUs(10));
+        for operation in operations {
+            if let BusOperation::ReadModifyWrite { offset, mask, .. } = operation {
+                assert_ne!(offset, offset::GPLL0_MODE);
+                assert_ne!(offset, offset::GPLL0_OPMODE);
+                assert_eq!(
+                    mask,
+                    if offset == offset::GPU_GPLL0_ENABLE {
+                        1 << 15
+                    } else {
+                        1
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bus_plan_rejects_missing_pll_prerequisites_before_writing() {
+        assert_eq!(
+            Snapshot {
+                gpll0_mode: 1 << 31,
+                gpll0_enable: 1,
+                ..PHYSICAL_BUS_START
+            }
+            .bus_operations(),
+            Err(BusPlanError::Gpll0NotActive)
+        );
+        assert_eq!(
+            Snapshot {
+                gpll0_mode: 1 << 30,
+                ..PHYSICAL_BUS_START
+            }
+            .bus_operations(),
+            Err(BusPlanError::Gpll0NotLocked)
+        );
+        assert_eq!(
+            Snapshot {
+                gpll0_enable: 0,
+                ..PHYSICAL_BUS_START
+            }
+            .bus_operations(),
+            Err(BusPlanError::Gpll0VoteMissing)
+        );
+    }
+
+    #[test]
+    fn only_memnoc_and_snoc_have_bounded_clock_off_polls() {
+        let operations = PHYSICAL_BUS_START.bus_operations().unwrap();
+        for (index, offset) in [(5, offset::GPU_MEMNOC_GFX), (7, offset::GPU_SNOC_DVM_GFX)] {
+            assert_eq!(
+                operations[index],
+                BusOperation::PollClockOff {
+                    offset,
+                    interval_us: 1,
+                    limit: 200,
+                }
+            );
+        }
+        assert!(operations.iter().all(|operation| !matches!(
+            operation,
+            BusOperation::PollClockOff {
+                offset: offset::BIMC_GPU_AXI | offset::GPU_GPLL0_ENABLE,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn bus_verification_does_not_invent_a_bimc_halt_verdict() {
+        let enabled = Snapshot {
+            gpu_gpll0_enable: 1 << 15,
+            bimc_gpu_axi: 0x8000_0001,
+            gpu_memnoc_gfx: 1,
+            gpu_snoc_dvm_gfx: 1,
+            ..PHYSICAL_BUS_START
+        };
+        assert!(enabled.bus_stage_verified());
+        assert!(enabled.bimc_gpu_axi_clock_off().is_none());
+        assert!(
+            !Snapshot {
+                gpu_memnoc_gfx: 0x8000_0001,
+                ..enabled
+            }
+            .bus_stage_verified()
+        );
+        assert!(
+            !Snapshot {
+                gpu_snoc_dvm_gfx: 0x8000_0001,
+                ..enabled
+            }
+            .bus_stage_verified()
+        );
     }
 }
