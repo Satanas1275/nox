@@ -48,12 +48,13 @@ impl Snapshot {
         self.gpll0_opmode & 1 != 0 && self.gpll0_mode & 1 != 0
     }
 
+    /// Lucid/Trion reports ACTIVE and LOCK_DET in PLL_MODE, not PLL_STATUS.
     pub const fn gpll0_active(&self) -> bool {
-        self.gpll0_status & (1 << 30) != 0
+        self.gpll0_mode & (1 << 30) != 0
     }
 
     pub const fn gpll0_locked(&self) -> bool {
-        self.gpll0_status & (1 << 31) != 0
+        self.gpll0_mode & (1 << 31) != 0
     }
 
     pub const fn gpll0_vote(&self) -> bool {
@@ -119,15 +120,14 @@ mod tests {
     #[test]
     fn gpll0_run_lock_and_vote_are_separate_observations() {
         let snapshot = Snapshot {
-            gpll0_mode: 1,
+            gpll0_mode: 1 | (1 << 30),
             gpll0_opmode: 1,
-            gpll0_status: 1 << 31,
             gpll0_enable: 1,
             ..Snapshot::default()
         };
         assert!(snapshot.gpll0_output_enabled());
-        assert!(snapshot.gpll0_locked());
-        assert!(!snapshot.gpll0_active());
+        assert!(!snapshot.gpll0_locked());
+        assert!(snapshot.gpll0_active());
         assert!(snapshot.gpll0_vote());
         assert!(
             !Snapshot {
@@ -136,6 +136,20 @@ mod tests {
             }
             .gpll0_output_enabled()
         );
+    }
+
+    #[test]
+    fn physical_lucid_fixture_reads_status_bits_from_mode() {
+        let snapshot = Snapshot {
+            gpll0_mode: 0xd811_8005,
+            gpll0_user_control: 0x0000_0103,
+            gpll0_status: 0,
+            gpll0_opmode: 0,
+            ..Snapshot::default()
+        };
+        assert!(snapshot.gpll0_active());
+        assert!(snapshot.gpll0_locked());
+        assert!(!snapshot.gpll0_output_enabled());
     }
 
     #[test]
