@@ -171,12 +171,30 @@ dans `STATUS`. Pour ce PLL Lucid/Trion, ces bits sont dans `MODE` ; la fixture
 physique `MODE=0xd8118005`, `USER=0x00000103`, `OPMODE=0`, `STATUS=0` signifie
 actif et verrouillé, mais sortie/run désactivés.
 
-La correction est archivée dans
-`build-output/nox-boot-gpuclocks-readonly-v3.img`, SHA-256
-`eb3409c65cc174b38e318ae6f1aa100c5d33dcd1705d81515c3c8d63b4c08df3`, et attend
-son premier essai physique. Les versions v2 et GPUCC seule v1 restent archivées
+L'image v3 corrigée a également réussi son essai physique le 8 décembre 2026.
+GPLL0 a donné `MODE=0xd0118005`, actif=true, lock=true, sortie=false et vote=true.
+Les deux PLL GPUCC et les racines RCG restaient éteintes, CX/GX étaient toujours
+hors tension, et MEMNOC avait son vote à un tout en conservant son bit clock-off
+à un. Aucun vote isolé n'est donc interprété comme un chemin mémoire GPU utilisable.
+L'examen des types de PLL GPUCC a ensuite révélé le même défaut latent dans leur
+décodeur : PLL0 est Zonda, PLL1 est Lucid, et tous deux rapportent ACTIVE/LOCK_DET
+dans `MODE`. Leurs mesures physiques nulles ne changent pas.
+
+La correction de ce second décodeur est archivée dans
+`build-output/nox-boot-gpuclocks-readonly-v4.img`, SHA-256
+`b12f93582e0c4eaa709851876e31762795a4debe711c60ca275b7e4ca31eb849`, et attend
+son premier essai physique. Les versions v3, v2 et GPUCC seule v1 restent archivées
 séparément. Ce diagnostic n'active aucune horloge ou alimentation et ne constitue
 pas encore du rendu Adreno.
+
+Le plan RCG purement logiciel, distinct de l'image v4 archivée, encode aussi les
+plus basses entrées de la table Linux : GFX3D avec `CFG=0x100` si le parent
+PLL0_OUT_MAIN est prouvé à 320 MHz, et GMU avec `CFG=0x505` si GPLL0_OUT_MAIN est
+prouvé à 600 MHz. Il exige une racine arrêtée et sans opération en cours, puis
+décrit CFG, UPDATE, attente bornée, ROOT_EN et attente bornée du démarrage. Il ne
+contient aucune activation de PLL, branche, GDSC, GPU, GMU ou SMMU. Les fréquences
+d'entrée sont des exigences issues de la référence Linux, pas des mesures Nox.
+Treize tests GPUCC et sept tests GCC valident notamment ces encodages sans MMIO.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

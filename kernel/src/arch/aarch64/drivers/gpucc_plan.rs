@@ -83,12 +83,14 @@ impl Pll {
         self.opmode & 1 != 0 && self.mode & 1 != 0
     }
 
+    /// Both GPU PLL0 (Zonda) and PLL1 (Lucid) report status in PLL_MODE.
+    /// PLL_STATUS is a separate register and does not carry these flags.
     pub const fn active_flag(&self) -> bool {
-        self.status & (1 << 30) != 0
+        self.mode & (1 << 30) != 0
     }
 
     pub const fn locked(&self) -> bool {
-        self.status & (1 << 31) != 0
+        self.mode & (1 << 31) != 0
     }
 }
 
@@ -291,7 +293,11 @@ impl Branch {
     }
 
     pub const fn request_name(&self) -> &'static str {
-        if self.voted { "vote" } else { "enable" }
+        if self.voted {
+            "vote"
+        } else {
+            "enable"
+        }
     }
 }
 
@@ -302,6 +308,142 @@ pub const fn cx_powered_on(gds_hw_ctrl: u32) -> bool {
 
 pub const fn gx_powered_on(gdscr: u32) -> bool {
     gdscr & (1 << 31) != 0
+}
+
+pub const RCG_UPDATE_POLLS: u16 = 500;
+pub const RCG_UPDATE: u32 = 1;
+pub const RCG_ROOT_ENABLE: u32 = 1 << 1;
+pub const RCG_COMMAND_BUSY_MASK: u32 = 0xf3;
+pub const RCG_ROOT_OFF: u32 = 1 << 31;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InitialRcg {
+    Gfx3d320MHz,
+    Gmu200MHz,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RcgPlanError {
+    RootAlreadyRunning,
+    CommandBusy,
+    ParentRateMismatch,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RcgOperation {
+    /// A masked register update; CFG uses `u32::MAX` for a complete write.
+    Write {
+        offset: u64,
+        mask: u32,
+        value: u32,
+    },
+    WaitUpdateClear {
+        offset: u64,
+    },
+    WaitRootRunning {
+        offset: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RcgProgram {
+    pub kind: InitialRcg,
+    pub config: u32,
+    pub output_hz: u32,
+}
+
+impl InitialRcg {
+    pub const fn command_offset(self) -> u64 {
+        match self {
+            Self::Gfx3d320MHz => offset::GX_GFX3D_RCG_CMD,
+            Self::Gmu200MHz => offset::GMU_RCG_CMD,
+        }
+    }
+
+    pub const fn config_offset(self) -> u64 {
+        self.command_offset() + 4
+    }
+
+    /// The caller must establish the selected parent's actual rate separately.
+    /// GFX uses PLL0_OUT_MAIN (640 MHz VCO / 2); GMU uses GCC GPLL0 main.
+    pub const fn required_parent_hz(self) -> u32 {
+        match self {
+            Self::Gfx3d320MHz => 320_000_000,
+            Self::Gmu200MHz => 600_000_000,
+        }
+    }
+
+    pub const fn output_hz(self) -> u32 {
+        match self {
+            Self::Gfx3d320MHz => 320_000_000,
+            Self::Gmu200MHz => 200_000_000,
+        }
+    }
+}
+
+/// Describe the lowest SM6225 GFX/GMU rates without executing any register IO.
+/// Reprogramming is accepted only for an idle, parked root, as measured by v3.
+pub const fn initial_rcg_program(
+    kind: InitialRcg,
+    command: u32,
+    parent_hz: u32,
+) -> Result<RcgProgram, RcgPlanError> {
+    if command & RCG_ROOT_OFF == 0 {
+        return Err(RcgPlanError::RootAlreadyRunning);
+    }
+    if command & RCG_COMMAND_BUSY_MASK != 0 || command & RCG_ROOT_ENABLE != 0 {
+        return Err(RcgPlanError::CommandBusy);
+    }
+    if parent_hz != kind.required_parent_hz() {
+        return Err(RcgPlanError::ParentRateMismatch);
+    }
+    let (source_selection, half_integer_divider) = match kind {
+        // PLL0_OUT_MAIN is already 320 MHz; HID zero bypasses RCG division.
+        InitialRcg::Gfx3d320MHz => (1, 0),
+        // Linux F(200 MHz, GPLL0_OUT_MAIN, 3): HID = 2 * 3 - 1 = 5.
+        InitialRcg::Gmu200MHz => (5, 5),
+    };
+    Ok(RcgProgram {
+        kind,
+        config: half_integer_divider | (source_selection << 8),
+        output_hz: kind.output_hz(),
+    })
+}
+
+impl RcgProgram {
+    /// Each wait must use at most RCG_UPDATE_POLLS reads, one microsecond apart.
+    /// No branch, GDSC, PLL, GPU, GMU or SMMU enable operation is included.
+    pub const fn operations(&self) -> [RcgOperation; 5] {
+        let command = self.kind.command_offset();
+        [
+            RcgOperation::Write {
+                offset: self.kind.config_offset(),
+                mask: u32::MAX,
+                value: self.config,
+            },
+            RcgOperation::Write {
+                offset: command,
+                mask: RCG_UPDATE,
+                value: RCG_UPDATE,
+            },
+            RcgOperation::WaitUpdateClear { offset: command },
+            RcgOperation::Write {
+                offset: command,
+                mask: RCG_ROOT_ENABLE,
+                value: RCG_ROOT_ENABLE,
+            },
+            RcgOperation::WaitRootRunning { offset: command },
+        ]
+    }
+}
+
+pub const fn rcg_update_complete(command: u32) -> bool {
+    command & RCG_UPDATE == 0
+}
+
+/// Match Linux clk_rcg2_is_enabled: ROOT_OFF is the running verdict.
+pub const fn rcg_root_running(command: u32) -> bool {
+    command & RCG_ROOT_OFF == 0
 }
 
 #[cfg(test)]
@@ -320,16 +462,32 @@ mod tests {
     #[test]
     fn pll_output_active_and_lock_are_independent_observations() {
         let pll = Pll {
-            mode: 1,
+            mode: 1 | (1 << 30),
             opmode: 1,
             status: 1 << 31,
             ..Pll::default()
         };
         assert!(pll.output_enabled());
-        assert!(pll.locked());
-        assert!(!pll.active_flag());
+        assert!(pll.active_flag());
+        assert!(!pll.locked());
         assert!(!Pll { mode: 0, ..pll }.output_enabled());
         assert!(!Pll { opmode: 0, ..pll }.output_enabled());
+
+        // Contradictory MODE/STATUS values pin the Zonda/Lucid source register.
+        let locked = Pll {
+            mode: 1 << 31,
+            status: 0,
+            ..Pll::default()
+        };
+        assert!(locked.locked());
+        assert!(!locked.active_flag());
+        let stale_status = Pll {
+            mode: 0,
+            status: (1 << 30) | (1 << 31),
+            ..Pll::default()
+        };
+        assert!(!stale_status.locked());
+        assert!(!stale_status.active_flag());
     }
 
     #[test]
@@ -423,6 +581,75 @@ mod tests {
         assert!(gx_powered_on(1 << 31));
         assert_ne!(offset::CX_GDS_HW_CTRL, offset::CX_GDSCR);
         assert_ne!(offset::GX_GDSCR, offset::GX_CLAMP_IO);
+    }
+
+    #[test]
+    fn initial_rcg_configs_match_the_sm6225_frequency_table() {
+        let gfx = initial_rcg_program(InitialRcg::Gfx3d320MHz, 0x8000_0000, 320_000_000).unwrap();
+        assert_eq!(gfx.config, 0x100);
+        assert_eq!(gfx.output_hz, 320_000_000);
+        assert_eq!(gfx.kind.command_offset(), offset::GX_GFX3D_RCG_CMD);
+
+        let gmu = initial_rcg_program(InitialRcg::Gmu200MHz, 0x8000_0000, 600_000_000).unwrap();
+        assert_eq!(gmu.config, 0x505);
+        assert_eq!(gmu.output_hz, 200_000_000);
+        assert_eq!(gmu.kind.command_offset(), offset::GMU_RCG_CMD);
+    }
+
+    #[test]
+    fn rcg_operations_keep_waits_between_configuration_and_enable() {
+        let program = initial_rcg_program(InitialRcg::Gmu200MHz, 0x8000_0000, 600_000_000).unwrap();
+        let command = offset::GMU_RCG_CMD;
+        assert_eq!(
+            program.operations(),
+            [
+                RcgOperation::Write {
+                    offset: offset::GMU_RCG_CFG,
+                    mask: u32::MAX,
+                    value: 0x505,
+                },
+                RcgOperation::Write {
+                    offset: command,
+                    mask: RCG_UPDATE,
+                    value: RCG_UPDATE,
+                },
+                RcgOperation::WaitUpdateClear { offset: command },
+                RcgOperation::Write {
+                    offset: command,
+                    mask: RCG_ROOT_ENABLE,
+                    value: RCG_ROOT_ENABLE,
+                },
+                RcgOperation::WaitRootRunning { offset: command },
+            ]
+        );
+        assert_eq!(RCG_UPDATE_POLLS, 500);
+        assert!(rcg_update_complete(0x8000_0002));
+        assert!(!rcg_update_complete(0x8000_0003));
+        assert!(rcg_root_running(2));
+        assert!(!rcg_root_running(0x8000_0002));
+    }
+
+    #[test]
+    fn rcg_reprogramming_requires_an_idle_parked_root() {
+        let physical_v3_command = 0x8000_0000;
+        assert!(
+            initial_rcg_program(InitialRcg::Gfx3d320MHz, physical_v3_command, 320_000_000,).is_ok()
+        );
+        for command in [1, 2, 0x10, 0x80, 0] {
+            assert!(initial_rcg_program(InitialRcg::Gfx3d320MHz, command, 320_000_000,).is_err());
+        }
+    }
+
+    #[test]
+    fn rcg_parent_rates_are_required_not_inferred() {
+        assert_eq!(
+            initial_rcg_program(InitialRcg::Gfx3d320MHz, 0x8000_0000, 19_200_000,),
+            Err(RcgPlanError::ParentRateMismatch)
+        );
+        assert_eq!(
+            initial_rcg_program(InitialRcg::Gmu200MHz, 0x8000_0000, 320_000_000,),
+            Err(RcgPlanError::ParentRateMismatch)
+        );
     }
 
     #[test]

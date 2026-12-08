@@ -140,16 +140,22 @@ mod tests {
 
     #[test]
     fn physical_lucid_fixture_reads_status_bits_from_mode() {
-        let snapshot = Snapshot {
-            gpll0_mode: 0xd811_8005,
-            gpll0_user_control: 0x0000_0103,
-            gpll0_status: 0,
-            gpll0_opmode: 0,
-            ..Snapshot::default()
-        };
-        assert!(snapshot.gpll0_active());
-        assert!(snapshot.gpll0_locked());
-        assert!(!snapshot.gpll0_output_enabled());
+        // v2 and v3 differed in bit 27, but both physical MODE values have
+        // ACTIVE and LOCK_DET set while OPMODE.RUN and MODE.OUTCTRL are clear.
+        for mode in [0xd811_8005, 0xd011_8005] {
+            let snapshot = Snapshot {
+                gpll0_mode: mode,
+                gpll0_user_control: 0x0000_0103,
+                gpll0_status: 0,
+                gpll0_opmode: 0,
+                gpll0_enable: 1,
+                ..Snapshot::default()
+            };
+            assert!(snapshot.gpll0_active());
+            assert!(snapshot.gpll0_locked());
+            assert!(snapshot.gpll0_vote());
+            assert!(!snapshot.gpll0_output_enabled());
+        }
     }
 
     #[test]

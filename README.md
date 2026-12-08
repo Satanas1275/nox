@@ -268,17 +268,31 @@ This is an early kernel, **not a complete operating system yet**.
   its GDSCR at `0x100c`; unsupported branch halt bits are reported as unknown.
   The decoder identifies RCG parents and divider ratios but deliberately does
   not infer frequencies without PLL/post-divider and external-parent evidence.
-  Sixteen host tests cover the register bounds, exact layouts, parent maps,
-  conservative status decoding, votes, divider arithmetic and the physical
+  Twenty host tests cover the register bounds, exact layouts, parent maps,
+  conservative status decoding, votes, divider arithmetic, initial RCG planning
+  and the physical
   GPLL0 fixture. The GCC-extended v2 image completed its first physical run on
   2026-12-08: all 35 bounded reads succeeded. GFX3D/GMU selected XO with their
   roots off, the measured CX/GX branches were off, CX and GX were powered down,
   and no clock or domain changed. Its raw GPLL0 values were valid but v2 read
   ACTIVE/LOCK_DET from the wrong register; Lucid/Trion reports both in `MODE`.
-  The corrected decoder is archived as
-  `build-output/nox-boot-gpuclocks-readonly-v3.img` (SHA-256
-  `eb3409c65cc174b38e318ae6f1aa100c5d33dcd1705d81515c3c8d63b4c08df3`) and
-  awaits its first physical run. The earlier v2/v1 images remain separate.
+  The corrected v3 image also completed its physical run on 2026-12-08. GPLL0
+  reported `MODE=0xd0118005`, active=true, lock=true, output=false and vote=true.
+  GPUCC PLL0/PLL1 and both RCG roots remained off, CX/GX remained powered down,
+  and the MEMNOC vote was set while its clock-off bit remained set. No clock or
+  domain changed; a vote alone is not treated as a usable GPU memory path.
+  Reviewing the two GPUCC PLL types then found the same latent source-register
+  bug in their decoder: PLL0 is Zonda and PLL1 is Lucid, and both report
+  ACTIVE/LOCK_DET in `MODE`. The physical all-zero GPU PLL readings are unaffected.
+  Decoder-only v4 is archived as `build-output/nox-boot-gpuclocks-readonly-v4.img`
+  (SHA-256 `b12f93582e0c4eaa709851876e31762795a4debe711c60ca275b7e4ca31eb849`)
+  and awaits its first physical run. Earlier v3/v2/v1 images remain separate.
+  A pure, unexecuted planner also models the lowest Linux RCG table entries:
+  GFX3D `CFG=0x100` from proven 320 MHz PLL0_OUT_MAIN and GMU `CFG=0x505` from
+  proven 600 MHz GPLL0_OUT_MAIN. It requires an idle, parked root and inserts
+  bounded update/root-running waits. It never enables a PLL, branch, GDSC, GPU,
+  GMU or SMMU; the 320/600 MHz inputs are reference requirements, not measured
+  Nox frequencies.
   This is inventory, not an Adreno driver, clock enablement, power-domain
   control, firmware loading or hardware rendering.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
@@ -384,7 +398,7 @@ Run all host and QEMU checks without accessing a physical phone:
 This runs 15 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
 selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 16 DMA0 overlay/cursor
-planning/guard tests, nine read-only GPUCC decoding tests, seven read-only GCC
+planning/guard tests, 13 read-only GPUCC decoding/RCG-planning tests, seven read-only GCC
 GPU-clock decoding tests, five SCM query-only descriptor tests, 16 Adreno PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six Adreno-SMMU planning tests, six Adreno firmware
 metadata tests, seven Qualcomm MDT layout tests, 11 FocalTech decoder
 tests, and 11 shell gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
