@@ -60,6 +60,11 @@ rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_firmware.rs \
   -o build-output/nox-adreno-firmware-tests
 build-output/nox-adreno-firmware-tests
 
+printf '\n== Adreno A6xx ring-register planning tests ==\n'
+rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_hw_plan.rs \
+  -o build-output/nox-adreno-hw-plan-tests
+build-output/nox-adreno-hw-plan-tests
+
 printf '\n== Qualcomm MDT firmware-layout tests ==\n'
 rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_mdt.rs \
   -o build-output/nox-adreno-mdt-tests

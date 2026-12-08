@@ -288,6 +288,12 @@ This is an early kernel, **not a complete operating system yet**.
   This is protocol preparation only: it has no MMIO access and does not
   initialize SQE, a hardware ringbuffer, the Adreno SMMU, firmware, clocks or
   power domains, and no GPU command has been submitted.
+- A pure A6xx ring-register plan distinguishes PM4 dword register numbers from
+  byte MMIO offsets, splits 64-bit ring/RPTR-shadow IOVAs and derives the
+  reference 32 KiB ring control value (`0x20c`, plus `NO_UPDATE` without extended
+  APRIV). It validates alignment, overflow and ring/shadow overlap, and never
+  emits the SQE-enable write. Six host tests cover the exact XML offsets,
+  controls, write ordering and invalid layouts; no hardware write is performed.
 - A firmware metadata validator handles the A630-family SQE file prefix and
   security/WHERE_AM_I version policy used for A610. The local reference firmware
   `a630_sqe.fw` (SHA-256 `413dbae60f122fe682a7c5500cb8788a6c0427b4c0b76abd6b08bb8061a10129`)
@@ -346,7 +352,7 @@ This runs 14 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
 selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 16 DMA0 overlay/cursor
 planning/guard tests, nine read-only GPUCC decoding tests, six read-only GCC
-GPU-clock decoding tests, five SCM query-only descriptor tests, 16 Adreno PM4 encoding/ringbuffer tests, six Adreno firmware
+GPU-clock decoding tests, five SCM query-only descriptor tests, 16 Adreno PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six Adreno firmware
 metadata tests, seven Qualcomm MDT layout tests, 11 FocalTech decoder
 tests, and 11 shell gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF

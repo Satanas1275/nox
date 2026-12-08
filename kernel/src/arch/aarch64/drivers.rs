@@ -5,6 +5,7 @@ pub mod gpio;
 pub mod i2c;
 pub mod timer;
 pub mod adreno_firmware;
+pub mod adreno_hw_plan;
 pub mod adreno_mdt;
 pub mod adreno_pm4;
 #[cfg(feature = "scm_probe")]
