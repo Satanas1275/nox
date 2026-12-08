@@ -50,6 +50,11 @@ rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/gpu_gcc_plan.rs \
   -o build-output/nox-gpu-gcc-plan-tests
 build-output/nox-gpu-gcc-plan-tests
 
+printf '\n== Qualcomm SCM query-only descriptor tests ==\n'
+rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/qcom_scm_plan.rs \
+  -o build-output/nox-qcom-scm-plan-tests
+build-output/nox-qcom-scm-plan-tests
+
 printf '\n== Adreno firmware metadata tests ==\n'
 rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_firmware.rs \
   -o build-output/nox-adreno-firmware-tests

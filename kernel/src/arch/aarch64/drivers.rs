@@ -7,6 +7,10 @@ pub mod timer;
 pub mod adreno_firmware;
 pub mod adreno_mdt;
 pub mod adreno_pm4;
+#[cfg(feature = "scm_probe")]
+pub mod qcom_scm;
+#[cfg(feature = "scm_probe")]
+pub mod qcom_scm_plan;
 pub mod interrupt;
 pub mod dpu;
 mod dpu_plan;

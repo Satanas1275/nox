@@ -125,6 +125,20 @@ mais attend encore son premier boot physique. La version GPUCC seule v1 reste
 archivée séparément. Ce diagnostic n'active aucune horloge ou alimentation et ne
 constitue pas encore du rendu Adreno.
 
+Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
+interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
+Elle vérifie la convention SMC64, la disponibilité des commandes PAS
+d'authentification/reset et de support, la disponibilité de la commande
+d'aperture SMMU GPU, puis le support du PAS GPU 13 si cette requête existe. Elle
+n'exécute aucune de ces commandes mutantes : aucune initialisation PAS,
+préparation mémoire, authentification, reset ou modification d'aperture. Cinq
+requêtes distinctes au maximum, chacune bornée à quatre tentatives en cas de
+retour « interrupted », puis arrêt avant DPU/tactile/microSD. Cinq tests hôtes
+couvrent les encodages. L'image release `build-output/nox-boot-scm-query-readonly-v1.img`
+est archivée avec le SHA-256 `ac8c435287ef83e20f733431d9e5b9a0b4b85f5ea1459c697aa943e0951c40b5`.
+Cette sonde attend également son premier boot physique et ne charge aucun
+firmware ni ne produit de rendu Adreno.
+
 Les essais précédents ont aussi rencontré le timeout CMD8 SDHCI intermittent,
 puis réussi après un nouveau `fastboot boot`. Un boot suivant avec le kernel de
 récupération SDHCI a abouti sans timeout : la reprise CMD8 elle-même et le repli

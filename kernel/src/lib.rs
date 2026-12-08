@@ -40,6 +40,20 @@ compile_error!("the read-only GPUCC probe is exclusive with DPU diagnostics");
 #[cfg(all(feature = "gpucc_probe", not(feature = "sm6225")))]
 compile_error!("gpucc_probe requires the physical sm6225 target");
 
+#[cfg(all(
+    feature = "scm_probe",
+    any(
+        feature = "gpucc_probe",
+        feature = "dpu_probe",
+        feature = "dpu_flip",
+        feature = "overlay_probe"
+    )
+))]
+compile_error!("the query-only SCM probe is exclusive with DPU and GPUCC diagnostics");
+
+#[cfg(all(feature = "scm_probe", not(feature = "sm6225")))]
+compile_error!("scm_probe requires the physical sm6225 target");
+
 pub mod arch;
 pub mod mm;
 pub mod scheduler;
@@ -115,6 +129,58 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
 
         #[cfg(not(feature = "gfx_test"))]
         {
+        #[cfg(feature = "scm_probe")]
+        {
+            use arch::aarch64::drivers::qcom_scm::{self, Response};
+            use arch::aarch64::drivers::qcom_scm_plan::Query;
+
+            fb_println!("[ .. ] Querying SCM64 capabilities; no secure-state changes");
+            fb_println!("       No PAS init/auth/reset, memory setup or aperture command");
+            let report = |name: &str, response: Response| {
+                fb_println!(
+                    "       {:<30} status={:#x} result={:#x}",
+                    name,
+                    response.status as u64,
+                    response.results[0]
+                );
+                response.boolean_result() == Some(true)
+            };
+            let smc64 = report(
+                "SMC64 convention",
+                qcom_scm::query(Query::Smc64Convention),
+            );
+            if !smc64 {
+                fb_println!("       SCM64 self-query failed or is unavailable; stopping");
+            } else {
+                report(
+                    "PAS auth/reset available",
+                    qcom_scm::query(Query::PasAuthAndResetAvailability),
+                );
+                let support_query = report(
+                    "PAS support query available",
+                    qcom_scm::query(Query::PasIsSupportedAvailability),
+                );
+                report(
+                    "GPU SMMU aperture available",
+                    qcom_scm::query(Query::GpuSmmuApertureAvailability),
+                );
+                if support_query {
+                    report(
+                        "GPU PAS 13 supported",
+                        qcom_scm::query(Query::GpuPasSupport),
+                    );
+                } else {
+                    fb_println!("       GPU PAS 13 support not queried: command unavailable");
+                }
+            }
+            fb_console::set_color(fb_console::GREEN);
+            fb_println!("[DONE] SCM query inventory complete; no secure state changed");
+            fb_console::set_color(fb_console::WHITE);
+            fb_println!("       SCM probe halts before DPU writes, touch and microSD");
+            loop {
+                unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };
+            }
+        }
         #[cfg(feature = "gpucc_probe")]
         {
             use arch::aarch64::drivers::{gpu_gcc, gpucc, gpucc_plan};

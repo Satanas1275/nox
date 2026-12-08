@@ -47,6 +47,8 @@ dpu_overlay = ["dpu_flip"]
 dpu_compositor = ["dpu_flip"]
 # Read-only GPUCC inventory; never reads or writes GPU/GMU/Adreno-SMMU registers.
 gpucc_probe = []
+# Fixed SCM64 capability/support queries only; no mutable secure-world commands.
+scm_probe = []
 
 [profile.dev]
 panic = "abort"

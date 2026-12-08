@@ -51,11 +51,22 @@ if [[ "${NOX_GPUCC_PROBE:-0}" == "1" ]]; then
         echo "error: the read-only GPUCC probe is only valid for physical sm6225" >&2
         exit 2
     fi
-    if [[ "${NOX_DPU_PROBE:-0}" == "1" || "${NOX_DPU_SHADOW_PROBE:-0}" == "1" || "${NOX_DPU_COMMIT_PROBE:-0}" == "1" || "${NOX_SMMU_PROBE:-0}" == "1" || "${NOX_HEAP_FB_PROBE:-0}" == "1" || "${NOX_DPU_FLIP:-0}" == "1" || "${NOX_OVERLAY_PROBE:-0}" == "1" || "${NOX_DPU_OVERLAY:-0}" == "1" || "${NOX_DPU_COMPOSITOR:-0}" == "1" ]]; then
-        echo "error: the read-only GPUCC probe is exclusive with DPU diagnostics" >&2
+    if [[ "${NOX_DPU_PROBE:-0}" == "1" || "${NOX_DPU_SHADOW_PROBE:-0}" == "1" || "${NOX_DPU_COMMIT_PROBE:-0}" == "1" || "${NOX_SMMU_PROBE:-0}" == "1" || "${NOX_HEAP_FB_PROBE:-0}" == "1" || "${NOX_DPU_FLIP:-0}" == "1" || "${NOX_OVERLAY_PROBE:-0}" == "1" || "${NOX_DPU_OVERLAY:-0}" == "1" || "${NOX_DPU_COMPOSITOR:-0}" == "1" || "${NOX_SCM_PROBE:-0}" == "1" ]]; then
+        echo "error: the read-only GPUCC probe is exclusive with DPU and SCM diagnostics" >&2
         exit 2
     fi
     CARGO_ARGS+=(--features gpucc_probe)
+fi
+if [[ "${NOX_SCM_PROBE:-0}" == "1" ]]; then
+    if [[ "$TARGET" != "sm6225" ]]; then
+        echo "error: the query-only SCM probe is only valid for physical sm6225" >&2
+        exit 2
+    fi
+    if [[ "${NOX_DPU_PROBE:-0}" == "1" || "${NOX_DPU_SHADOW_PROBE:-0}" == "1" || "${NOX_DPU_COMMIT_PROBE:-0}" == "1" || "${NOX_SMMU_PROBE:-0}" == "1" || "${NOX_HEAP_FB_PROBE:-0}" == "1" || "${NOX_DPU_FLIP:-0}" == "1" || "${NOX_OVERLAY_PROBE:-0}" == "1" || "${NOX_DPU_OVERLAY:-0}" == "1" || "${NOX_DPU_COMPOSITOR:-0}" == "1" ]]; then
+        echo "error: the query-only SCM probe is exclusive with DPU diagnostics" >&2
+        exit 2
+    fi
+    CARGO_ARGS+=(--features scm_probe)
 fi
 if [[ "$PROFILE" == "release" ]]; then
     CARGO_ARGS+=(--release)
@@ -141,6 +152,10 @@ if [[ "${NOX_DPU_COMPOSITOR:-0}" == "1" ]] && ! grep -aFq "Preparing guarded dou
 fi
 if [[ "${NOX_GPUCC_PROBE:-0}" == "1" ]] && ! grep -aFq "GPUCC inventory complete; no clocks or domains changed" "$KERNEL_ELF"; then
     echo "error: gpucc_probe was requested but its kernel path is absent" >&2
+    exit 1
+fi
+if [[ "${NOX_SCM_PROBE:-0}" == "1" ]] && ! grep -aFq "SCM query inventory complete; no secure state changed" "$KERNEL_ELF"; then
+    echo "error: scm_probe was requested but its kernel path is absent" >&2
     exit 1
 fi
 python3 -I tools/check_kernel_layout.py "$KERNEL_ELF"

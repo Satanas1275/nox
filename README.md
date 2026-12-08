@@ -262,6 +262,20 @@ This is an early kernel, **not a complete operating system yet**.
   the earlier GPUCC-only v1 is retained separately. Neither image has had its
   first physical run. This is inventory, not an Adreno driver, clock enablement,
   power-domain control, firmware loading or hardware rendering.
+- `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
+  TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
+  PAS authentication/reset, PAS support queries and the GPU SMMU aperture
+  command exist, and—only if its support query exists—asks whether GPU PAS ID 13
+  is supported. Those are at most five distinct value-only queries, each with
+  four bounded attempts for the Qualcomm interrupted return. No arbitrary SCM
+  command is exposed by the driver, and no PAS initialization, memory setup,
+  authentication, reset or aperture-changing command is present. Five host tests
+  check the exact function IDs, one-value argument metadata and query encodings.
+  The probe halts before DPU-write setup, touch and microSD. Capability queries
+  are not TrustZone firmware loading or Adreno hardware rendering. The release
+  image is archived as `build-output/nox-boot-scm-query-readonly-v1.img`
+  (SHA-256 `ac8c435287ef83e20f733431d9e5b9a0b4b85f5ea1459c697aa943e0951c40b5`)
+  and still awaits its first physical run.
 - A bounded, allocation-free PM4 command-stream encoder covers type-4 register
   writes, type-7 NOP/wait packets, 64-bit-IOVA memory writes and indirect-buffer
   references. Eight host tests check golden packet headers, parity, payload and
@@ -278,7 +292,8 @@ This is an early kernel, **not a complete operating system yet**.
   the DTS reserves 8 KiB at `0x55b15000`. Six host tests cover prefix stripping,
   native and patched versions, malformed lengths and the firmware/region names.
   No firmware has been copied to GPU memory or loaded, and TrustZone/PAS image
-  authentication is not implemented. A bounded ELF32/MDT parser also validated
+  authentication is not implemented (the separate probe only queries its
+  availability). A bounded ELF32/MDT parser also validated
   the actual signed zap image on the host: entry `0x5000`, three program headers,
   packed 148-byte ELF metadata plus 6,712 hash bytes, one external 2,096-byte
   load segment, and a 4 KiB relocatable load range at `0x55b15000`. Its `.b00`
@@ -326,7 +341,7 @@ This runs 14 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
 selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 16 DMA0 overlay/cursor
 planning/guard tests, nine read-only GPUCC decoding tests, six read-only GCC
-GPU-clock decoding tests, eight Adreno PM4 encoding tests, six Adreno firmware
+GPU-clock decoding tests, five SCM query-only descriptor tests, eight Adreno PM4 encoding tests, six Adreno firmware
 metadata tests, seven Qualcomm MDT layout tests, 11 FocalTech decoder
 tests, and 11 shell gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF
