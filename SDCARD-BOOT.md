@@ -108,9 +108,51 @@ Cargo `dpu_compositor`. Toutes les anciennes images étiquetées « compositeur 
 contenaient donc le kernel par défaut. Leurs boots physiques réussis ont validé
 le shell par défaut, appui/glissement/relâchement, deux contacts simultanés
 avec IDs distincts, Display/Back et le défilement, mais **pas** le shell intégré
-VIG0+DMA0. Le vrai kernel avec la feature compile désormais et le build vérifie
-que son chemin compositeur est présent dans le binaire lié ; son premier boot
-physique reste à faire.
+VIG0+DMA0. Le build vérifie désormais que le chemin compositeur demandé est bien
+présent dans le binaire lié.
+
+Le premier vrai kernel compositeur v6 a affiché `/sbin/init: out of memory` lors
+de son essai physique du 8 décembre 2026, puis a atteint le shell après un nouvel
+essai. Ce second démarrage ne prouve pas que VIG0 et DMA0 ont tous deux été
+initialisés : un repli peut masquer une allocation partielle. La cause était
+exacte : VIG0 réservait 16 Mio, les deux surfaces DMA0 32 Mio et le grand BSS de
+secours de l'init arrondissait son allocation ELF à 16 Mio, soit la totalité du
+heap de 64 Mio avant le texte, la pile et les temporaires du loader.
+
+La version v7 supprime ce grand BSS : sans flip, l'init dessine directement dans
+le framebuffer ABL ; après un échec de flip, le buffer hors écran existant est
+copié dans ABL. Le loader accepte les `PT_LOAD` vides produits par l'éditeur de
+liens, le kernel libère les allocations DMA0 partielles en cas d'erreur et trois
+messages `[MEM]` indiquent le heap libre autour du chargement de l'init. Le build
+rejette désormais un init dont les allocations buddy dépassent 4 Mio ; l'init v7
+n'en demande que 32 Kio. Le repli ABL direct n'est pas synchronisé au vsync et
+n'est pas présenté comme tear-free.
+
+L'image et l'init correspondants sont archivés ensemble :
+
+```text
+build-output/nox-boot-compositor-build-v7.img
+SHA-256 06fdeb2ffbf7e58450eba2f8731bc1ec308694c041902877b88b72366cfd7d72
+build-output/nox-init-compositor-build-v7.elf
+SHA-256 3ff22458097faba518edc78bbf4e6dddd307effe384186441ff0bcf2dc0e6b31
+```
+
+Pour tester précisément cette version, installer cet init archivé avant de remettre
+la carte dans le téléphone, puis utiliser uniquement `fastboot boot` :
+
+```bash
+# Après avoir vérifié le périphérique et monté la partition NOX_ROOT :
+sudo install -m 755 build-output/nox-init-compositor-build-v7.elf /mnt/nox-root/sbin/init
+sync
+sudo umount /mnt/nox-root
+fastboot boot build-output/nox-boot-compositor-build-v7.img
+```
+
+Ce candidat v7 attend encore son premier essai physique. Il faudra relever les
+trois lignes `[MEM]`, l'absence d'OOM au premier démarrage et le statut VIG0+DMA0
+dans Display, puis tester appui/glissement/relâchement, multipoint, Display/Back
+et défilement. Le repli après une erreur DMA0 en cours d'utilisation et la
+récupération CMD8 restent à exercer séparément.
 
 Une variante indépendante `NOX_GPUCC_PROBE=1 ./build.sh sm6225 release` inventorie
 les horloges et domaines d'alimentation nécessaires à l'Adreno, sans aucune
@@ -118,12 +160,23 @@ les horloges et domaines d'alimentation nécessaires à l'Adreno, sans aucune
 sortie, BIMC_GPU_AXI, MEMNOC_GFX et SNOC_DVM_GFX), soit 35 lectures au total,
 puis s'arrête avant les écritures DPU, le tactile et la microSD. Elle n'accède
 ni au GPU Adreno, ni au GMU, ni au SMMU Adreno et ne prétend déduire aucune
-fréquence sans connaître les PLL, post-diviseurs et parents externes. L'image
-`build-output/nox-boot-gpuclocks-readonly-v2.img` est compilée et archivée avec
-le SHA-256 `7065ea4ddd350ce1ea57b2aeacaeff5ba9cbfc2b2a8e513d5dad52efbdd7318a`,
-mais attend encore son premier boot physique. La version GPUCC seule v1 reste
-archivée séparément. Ce diagnostic n'active aucune horloge ou alimentation et ne
-constitue pas encore du rendu Adreno.
+fréquence sans connaître les PLL, post-diviseurs et parents externes.
+
+L'essai physique du 8 décembre 2026 avec l'image v2 a réussi les 35 lectures,
+sans écriture : GFX3D et GMU étaient sur XO avec leurs racines désactivées, CX/GX
+étaient éteints et les branches mesurées étaient inactives. Aucun accès direct au
+GPU, GMU ou SMMU Adreno n'est sûr tant que cet état n'est pas résolu. Les valeurs
+brutes GPLL0 restent valables, mais v2 décodait par erreur ACTIVE et LOCK_DET
+dans `STATUS`. Pour ce PLL Lucid/Trion, ces bits sont dans `MODE` ; la fixture
+physique `MODE=0xd8118005`, `USER=0x00000103`, `OPMODE=0`, `STATUS=0` signifie
+actif et verrouillé, mais sortie/run désactivés.
+
+La correction est archivée dans
+`build-output/nox-boot-gpuclocks-readonly-v3.img`, SHA-256
+`eb3409c65cc174b38e318ae6f1aa100c5d33dcd1705d81515c3c8d63b4c08df3`, et attend
+son premier essai physique. Les versions v2 et GPUCC seule v1 restent archivées
+séparément. Ce diagnostic n'active aucune horloge ou alimentation et ne constitue
+pas encore du rendu Adreno.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
@@ -136,8 +189,15 @@ requêtes distinctes au maximum, chacune bornée à quatre tentatives en cas de
 retour « interrupted », puis arrêt avant DPU/tactile/microSD. Cinq tests hôtes
 couvrent les encodages. L'image release `build-output/nox-boot-scm-query-readonly-v1.img`
 est archivée avec le SHA-256 `ac8c435287ef83e20f733431d9e5b9a0b4b85f5ea1459c697aa943e0951c40b5`.
-Cette sonde attend également son premier boot physique et ne charge aucun
-firmware ni ne produit de rendu Adreno.
+L'essai physique du 8 décembre 2026 a confirmé SMC64 et la disponibilité des
+requêtes PAS auth/reset, PAS support et aperture SMMU GPU. La requête de support
+du PAS GPU 13 a cependant renvoyé zéro ; aucune commande mutante n'a suivi. Ce
+résultat isolé ne signifie pas que le zap Adreno est impossible : ni le chargeur
+Adreno de Linux ni le chemin Topaz de MeowOS, consultés en lecture seule,
+n'utilisent `PAS_IS_SUPPORTED` comme condition du chargement zap. MeowOS décrit
+au contraire PIL init/memory setup/auth-reset avec PAS 13. Cette référence ne
+prouve pas leur exécution sous Nox : aucun firmware n'a été chargé ou authentifié
+ici et la sonde reste strictement non mutante. Elle ne produit aucun rendu Adreno.
 
 Les essais précédents ont aussi rencontré le timeout CMD8 SDHCI intermittent,
 puis réussi après un nouveau `fastboot boot`. Un boot suivant avec le kernel de
@@ -284,7 +344,8 @@ par tracking ID : le multipoint, un relâchement partiel ou une erreur I²C ne d
 pas produire de faux appui. Les dix slots sont lus à chaque rapport ; les slots
 relâchés/vides ne ressuscitent jamais d'anciennes coordonnées. Le simple contact,
 deux contacts simultanés avec IDs distincts, les gestes et la navigation ont été
-confirmés physiquement sur le shell compositeur plein écran.
+confirmés physiquement sur le shell par défaut. À cause de l'ancien bug de feature,
+ces validations ne s'appliquent pas au vrai shell compositeur VIG0+DMA0.
 
 Ce pilote suppose que l'ABL a chargé le firmware GENI I2C. Le mode
 `sm6225_gfxtest` n'accède pas au matériel : il injecte deux contacts fictifs,

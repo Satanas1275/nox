@@ -117,6 +117,7 @@ fi
 echo "[0/5] Building freestanding userspace init..."
 cargo "${INIT_ARGS[@]}"
 cp "$ROOT_DIR/target/aarch64-unknown-none-softfloat/$PROFILE/nox-init" "$OUTPUT_DIR/nox-init.elf"
+python3 -I tools/check_init_layout.py "$OUTPUT_DIR/nox-init.elf"
 
 echo "[1/5] Building Rust kernel..."
 cargo "${CARGO_ARGS[@]}"

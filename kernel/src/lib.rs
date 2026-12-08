@@ -362,6 +362,8 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                 }
             }
         }
+        let (heap_free, _) = heap::heap_stats();
+        fb_println!("[MEM] DPU setup complete: {} KiB heap free", heap_free >> 10);
         #[cfg(all(feature = "dpu_probe", not(feature = "dpu_flip")))]
         {
         // ABL owns the live panel/DSI pipeline. Inspect it without a reset so a
@@ -853,12 +855,16 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                         fb_console::set_color(fb_console::WHITE);
 
                         // Load init from microSD
+                        let (heap_free, _) = heap::heap_stats();
+                        fb_println!("[MEM] Before init load: {} KiB heap free", heap_free >> 10);
                         fb_println!("[ .. ] Loading /sbin/init");
                         match elf::load_elf("/sbin/init") {
                             Ok(loaded) => {
                                 early_fb::block(3, 0x0000_ff00); // Green = init loaded
                                 fb_console::set_color(fb_console::CYAN);
                                 fb_println!("[LOAD] init ELF entry: {:#x}", loaded.entry_point);
+                                let (heap_free, _) = heap::heap_stats();
+                                fb_println!("[MEM] Init segments loaded: {} KiB heap free", heap_free >> 10);
                                 fb_println!("[ .. ] Enabling MMU and entering EL0");
                                 early_fb::block(4, 0x00ff_ffff); // Cyan = entering EL0
                                 match process::start(&loaded) {

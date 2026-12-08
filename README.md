@@ -71,14 +71,15 @@ This is an early kernel, **not a complete operating system yet**.
   derive an actually unmapped page from the ELF BSS boundary and reject writable
   access to read-only text mappings, address overflows, and ranges crossing the
   end of the user window.
-- By default, the shell composes frames in a 1080x2400 NOBITS back buffer in EL0
-  BSS, then copies the complete frame to the mapped display during `present`.
-  Separate RX and RW ELF load segments preserve page permissions without
-  inflating the SD file. The copy is **not vsync-synchronized** and is not
-  tear-free page flipping. An opt-in physical Topaz experiment can instead map
-  a guarded heap back buffer and alternate the VIG0 source between it and ABL;
-  see `NOX_DPU_FLIP=1` below. The user has confirmed this path on Topaz with
-  repeated shell navigation, scrolling, and touch interactions.
+- By default, the shell draws directly into the mapped ABL framebuffer. It no
+  longer reserves a panel-sized NOBITS fallback buffer in EL0 BSS, which keeps
+  the early loader from consuming another 16 MiB buddy allocation. Direct ABL
+  presentation is **not vsync-synchronized** and is not tear-free page flipping.
+  An opt-in physical Topaz experiment can instead map a guarded heap back buffer
+  and alternate the VIG0 source between it and ABL; see `NOX_DPU_FLIP=1` below.
+  If flipping was active and a commit fails, the retained off-screen buffer is
+  copied to ABL on subsequent presentations. The user has confirmed the flip
+  path on Topaz with repeated shell navigation, scrolling, and touch interactions.
 - Kernel and init use Rust's `aarch64-unknown-none-softfloat` target. The build
   rejects NEON vector instructions until exception frames preserve FP/SIMD state;
   this also prevents release-only vectorized stores during early heap setup.
@@ -137,8 +138,9 @@ This is an early kernel, **not a complete operating system yet**.
   waits for the flush to finish and the interface frame counter to advance, then
   lets userspace exchange its front/back pointers. This removes the 10,368,000-
   byte full-frame copy; all pixels are still rendered by the CPU. If guards fail,
-  the old BSS/copy path is used. A failed commit disables further flips after a
-  bounded restoration attempt. This build requires the new `/sbin/init` from the
+  the direct-ABL path is used. A failed commit disables further flips after a
+  bounded restoration attempt; later frames are copied from the retained
+  off-screen buffer into ABL. This build requires the new `/sbin/init` from the
   same build on microSD; an older init ignores the second alias and uses the copy
   fallback. On Topaz, this flip-enabled kernel was first booted with the previous
   microSD init, confirming the shell and touch through the copy fallback. After
@@ -237,12 +239,23 @@ This is an early kernel, **not a complete operating system yet**.
   the default kernel. Their successful physical boots therefore validated the
   default shell, touch/drag/release, two simultaneous contacts with distinct
   IDs, Display/Back navigation and scrolling, **not** the integrated VIG0+DMA0
-  shell. The feature-enabled kernel now builds and the build rejects a linked
-  kernel that lacks its compositor path, but this integrated shell still awaits
-  its first physical boot. The earlier attempts also observed the intermittent
-  SDHCI CMD8 timeout and successful retries; the subsequent recovery-kernel
-  boot had no timeout, so neither actual CMD8 recovery nor runtime DMA0-error
-  fallback has been exercised on hardware.
+  shell. The corrected v6 image reached `/sbin/init: out of memory` on its first
+  physical run on 2026-12-08 and reached the shell after a retry. That retry did
+  not establish whether every DPU allocation succeeded or a fallback was used.
+  The cause was the init's 10,368,000-byte NOBITS fallback buffer: its ELF LOAD
+  allocation rounded to 16 MiB, on top of 16 MiB for VIG0 and 32 MiB for DMA0,
+  before the text, stack and loader allocations. The fallback now renders
+  directly into ABL when no flip exists; the large static buffer is gone, empty
+  ELF data segments are accepted, partial DMA0 reservations are released on
+  errors, and boot logs report heap headroom. A build-time ELF budget check
+  prevents this regression. Compositor v7 is archived as
+  `build-output/nox-boot-compositor-build-v7.img` (SHA-256
+  `06fdeb2ffbf7e58450eba2f8731bc1ec308694c041902877b88b72366cfd7d72`) with
+  matching `build-output/nox-init-compositor-build-v7.elf` (SHA-256
+  `3ff22458097faba518edc78bbf4e6dddd307effe384186441ff0bcf2dc0e6b31`).
+  It awaits its first physical run with that matching init. Full VIG0+DMA0
+  interaction, runtime DMA0-error fallback and actual CMD8 recovery remain
+  unproven on hardware.
 - `NOX_GPUCC_PROBE=1 ./build.sh sm6225 release` builds an independent, strictly
   read-only GPU clock-controller inventory. It reads 35 explicitly listed,
   aligned registers: 26 inside GPUCC `0x05990000..0x05999000` and nine inside
@@ -255,13 +268,19 @@ This is an early kernel, **not a complete operating system yet**.
   its GDSCR at `0x100c`; unsupported branch halt bits are reported as unknown.
   The decoder identifies RCG parents and divider ratios but deliberately does
   not infer frequencies without PLL/post-divider and external-parent evidence.
-  Fifteen host tests cover the register bounds, exact layouts, parent maps,
-  conservative status decoding, votes and divider arithmetic. The GCC-extended
-  physical image is archived as `build-output/nox-boot-gpuclocks-readonly-v2.img`
-  (SHA-256 `7065ea4ddd350ce1ea57b2aeacaeff5ba9cbfc2b2a8e513d5dad52efbdd7318a`);
-  the earlier GPUCC-only v1 is retained separately. Neither image has had its
-  first physical run. This is inventory, not an Adreno driver, clock enablement,
-  power-domain control, firmware loading or hardware rendering.
+  Sixteen host tests cover the register bounds, exact layouts, parent maps,
+  conservative status decoding, votes, divider arithmetic and the physical
+  GPLL0 fixture. The GCC-extended v2 image completed its first physical run on
+  2026-12-08: all 35 bounded reads succeeded. GFX3D/GMU selected XO with their
+  roots off, the measured CX/GX branches were off, CX and GX were powered down,
+  and no clock or domain changed. Its raw GPLL0 values were valid but v2 read
+  ACTIVE/LOCK_DET from the wrong register; Lucid/Trion reports both in `MODE`.
+  The corrected decoder is archived as
+  `build-output/nox-boot-gpuclocks-readonly-v3.img` (SHA-256
+  `eb3409c65cc174b38e318ae6f1aa100c5d33dcd1705d81515c3c8d63b4c08df3`) and
+  awaits its first physical run. The earlier v2/v1 images remain separate.
+  This is inventory, not an Adreno driver, clock enablement, power-domain
+  control, firmware loading or hardware rendering.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
@@ -274,8 +293,15 @@ This is an early kernel, **not a complete operating system yet**.
   The probe halts before DPU-write setup, touch and microSD. Capability queries
   are not TrustZone firmware loading or Adreno hardware rendering. The release
   image is archived as `build-output/nox-boot-scm-query-readonly-v1.img`
-  (SHA-256 `ac8c435287ef83e20f733431d9e5b9a0b4b85f5ea1459c697aa943e0951c40b5`)
-  and still awaits its first physical run.
+  (SHA-256 `ac8c435287ef83e20f733431d9e5b9a0b4b85f5ea1459c697aa943e0951c40b5`).
+  Its physical run on 2026-12-08 confirmed SMC64 and returned available=1 for
+  PAS auth/reset, PAS support queries and the GPU SMMU aperture command, but
+  supported=0 for GPU PAS 13. No mutable command followed. This zero is not a
+  verdict that Adreno cannot work: neither Linux's Adreno loader nor the
+  read-only MeowOS reference uses `PAS_IS_SUPPORTED` as its zap-load gate. The
+  MeowOS Topaz driver implements PIL init/memory setup/auth-reset for PAS 13;
+  that reference does not prove those operations on Nox, and they remain
+  unexecuted here.
 - A bounded, allocation-free PM4 command-stream encoder covers type-4 register
   writes, type-7 NOP/wait packets, 64-bit-IOVA memory writes and indirect-buffer
   references. Its power-of-two CPU-side ringbuffer accepts only encoder-produced
@@ -324,10 +350,11 @@ CPU-rendered into the ABL framebuffer or, in the opt-in flip build, a guarded
 heap back buffer while retaining ABL's display pipeline. A one-shot DMA0-over-VIG0
 composition diagnostic is physically validated. The opt-in persistent DMA0 touch
 cursor has also passed a physical display/drag/release test, while its runtime
-fallback remains untested on hardware. The two-layer fullscreen shell now has a
-real feature-enabled build, but still awaits its first physical boot after the
-build-feature bug was corrected; there is no general 2D accelerator or Adreno 3D
-driver. Wi-Fi, Bluetooth,
+fallback remains untested on hardware. The two-layer fullscreen shell reached
+userspace after a retry on physical hardware, but its first attempt hit the now
+fixed init-memory exhaustion and that run did not validate the complete VIG0+DMA0
+path. The memory-fixed v7 candidate still awaits its first physical run. There
+is no general 2D accelerator or Adreno 3D driver. Wi-Fi, Bluetooth,
 modem/mobile data, GPS, motion, and ambient-light sensing are not implemented. Multiple processes,
 preemptive scheduling, and a full application environment are not implemented.
 
@@ -354,10 +381,10 @@ Run all host and QEMU checks without accessing a physical phone:
 ./tools/check.sh
 ```
 
-This runs 14 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
+This runs 15 ELF parser tests, 14 ext4 parser/driver tests, eight DPU
 selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 16 DMA0 overlay/cursor
-planning/guard tests, nine read-only GPUCC decoding tests, six read-only GCC
+planning/guard tests, nine read-only GPUCC decoding tests, seven read-only GCC
 GPU-clock decoding tests, five SCM query-only descriptor tests, 16 Adreno PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six Adreno-SMMU planning tests, six Adreno firmware
 metadata tests, seven Qualcomm MDT layout tests, 11 FocalTech decoder
 tests, and 11 shell gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
@@ -411,8 +438,9 @@ through syscall 6, moves and releases them, opens System, activates Back, then
 scrolls to Radios and Sensors. It checks framebuffer structure and completed
 redraws; it does not emulate or validate GENI I2C, the physical touchscreen, the
 Topaz panel, or microSD boot. Syscall 5 remains available as a single-contact
-interface. Two-contact physical input and the fullscreen shell have since been
-confirmed separately by the user on Topaz.
+interface. Two-contact physical input has since been confirmed separately by the
+user on the default Topaz shell. Older images mislabeled as compositor builds did
+not contain that feature, so those reports do not validate the VIG0+DMA0 shell.
 
 ### ELF64 parser tests
 

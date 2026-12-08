@@ -158,6 +158,14 @@ fn restoration_plan(snapshot: &dpu::Snapshot) -> overlay_plan::OverlayPlan {
     }
 }
 
+fn release_allocations(allocations: &[u64; 2]) {
+    for &allocation in allocations {
+        if allocation != 0 {
+            heap::free_pages(allocation, overlay_plan::FULLSCREEN_ALLOCATION_ORDER);
+        }
+    }
+}
+
 /// Reserve two surfaces and capture ABL state without any display register write.
 pub fn initialize() -> Result<[u32; 2], StartError> {
     let dpu = dpu::probe();
@@ -174,23 +182,33 @@ pub fn initialize() -> Result<[u32; 2], StartError> {
             heap_fb_plan::GuardError::DisplayStreamMissing,
         ))?;
 
+    let mut allocations = [0u64; 2];
     let mut heap_addresses = [0u32; 2];
     for index in 0..2 {
-        let allocation = heap::alloc_pages(overlay_plan::FULLSCREEN_ALLOCATION_ORDER)
-            .ok_or(StartError::OutOfMemory)?;
+        let Some(allocation) = heap::alloc_pages(overlay_plan::FULLSCREEN_ALLOCATION_ORDER) else {
+            release_allocations(&allocations);
+            return Err(StartError::OutOfMemory);
+        };
+        allocations[index] = allocation;
         let Ok(address) = u32::try_from(allocation) else {
-            heap::free_pages(allocation, overlay_plan::FULLSCREEN_ALLOCATION_ORDER);
+            release_allocations(&allocations);
             return Err(StartError::Plane(overlay_plan::RectangleError::Address));
         };
         if let Err(error) = overlay_plan::plan_fullscreen(&describe_compositor(&dpu), address) {
-            heap::free_pages(allocation, overlay_plan::FULLSCREEN_ALLOCATION_ORDER);
+            release_allocations(&allocations);
             return Err(StartError::Plane(error));
         }
         heap_addresses[index] = address;
     }
 
-    let template = overlay_plan::plan_fullscreen(&describe_compositor(&dpu), heap_addresses[0])
-        .map_err(StartError::Plane)?;
+    let template =
+        match overlay_plan::plan_fullscreen(&describe_compositor(&dpu), heap_addresses[0]) {
+            Ok(plan) => plan,
+            Err(error) => {
+                release_allocations(&allocations);
+                return Err(StartError::Plane(error));
+            }
+        };
     let mut state = STATE.lock();
     state.heap_addresses = heap_addresses;
     state.context_address = stream.context_address;

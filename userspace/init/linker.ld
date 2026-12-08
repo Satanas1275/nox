@@ -4,7 +4,7 @@ ENTRY(_start)
 PHDRS
 {
     text PT_LOAD FLAGS(5); /* R-X: code and read-only data */
-    data PT_LOAD FLAGS(6); /* RW-: mutable data and NOBITS back buffer */
+    data PT_LOAD FLAGS(6); /* RW-: mutable data */
     stack PT_GNU_STACK FLAGS(6);
 }
 

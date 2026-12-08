@@ -3,9 +3,9 @@
 
 extern crate alloc;
 
-use alloc::vec::Vec;
 #[cfg(not(test))]
 use crate::heap;
+use alloc::vec::Vec;
 
 /// ELF Magic
 const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
@@ -122,9 +122,7 @@ impl ElfBinary {
         }
 
         // Parse header
-        let header = unsafe {
-            core::ptr::read_unaligned(data.as_ptr() as *const Elf64Header)
-        };
+        let header = unsafe { core::ptr::read_unaligned(data.as_ptr() as *const Elf64Header) };
 
         // Verify ELF64
         if header.e_ident[4] != ElfClass::Elf64 as u8 {
@@ -159,27 +157,35 @@ impl ElfBinary {
 
         for i in 0..phdr_count {
             let relative = i.checked_mul(phdr_size).ok_or(ElfError::InvalidPhdr)?;
-            let offset = phdr_offset.checked_add(relative).ok_or(ElfError::InvalidPhdr)?;
+            let offset = phdr_offset
+                .checked_add(relative)
+                .ok_or(ElfError::InvalidPhdr)?;
             let end = offset.checked_add(phdr_size).ok_or(ElfError::InvalidPhdr)?;
             if end > data.len() {
                 return Err(ElfError::InvalidPhdr);
             }
 
-            let phdr = unsafe {
-                core::ptr::read_unaligned(data[offset..].as_ptr() as *const Elf64Phdr)
-            };
+            let phdr =
+                unsafe { core::ptr::read_unaligned(data[offset..].as_ptr() as *const Elf64Phdr) };
 
             // Only load PT_LOAD segments. All integer arithmetic stays checked:
             // a corrupt SD file must never wrap an offset or copy past an
             // allocation sized by p_memsz.
             if phdr.p_type == PhdrType::Load as u32 {
+                // Empty PT_LOAD entries have no mapping, address or alignment
+                // semantics. Some linkers emit one for an empty data PHDR.
+                if phdr.p_memsz == 0 {
+                    if phdr.p_filesz != 0 {
+                        return Err(ElfError::InvalidSegment);
+                    }
+                    continue;
+                }
                 // User code never needs a writable and executable mapping.
                 // p_align is either unspecified (0/1) or a power of two, and
                 // file/memory offsets must be congruent modulo that alignment.
                 let invalid_alignment = phdr.p_align > 1
                     && (!phdr.p_align.is_power_of_two()
-                        || phdr.p_vaddr & (phdr.p_align - 1)
-                            != phdr.p_offset & (phdr.p_align - 1));
+                        || phdr.p_vaddr & (phdr.p_align - 1) != phdr.p_offset & (phdr.p_align - 1));
                 if phdr.p_flags & 0x3 == 0x3
                     || phdr.p_filesz > phdr.p_memsz
                     || phdr.p_vaddr.checked_add(phdr.p_memsz).is_none()
@@ -252,11 +258,15 @@ impl ElfBinary {
             let mapped_size = page_offset
                 .checked_add(segment.memsz)
                 .ok_or(ElfError::InvalidSegment)?;
-            let pages = mapped_size.checked_add(4095).ok_or(ElfError::InvalidSegment)? / 4096;
+            let pages = mapped_size
+                .checked_add(4095)
+                .ok_or(ElfError::InvalidSegment)?
+                / 4096;
             if pages == 0 {
                 continue;
             }
-            let order = pages.checked_next_power_of_two()
+            let order = pages
+                .checked_next_power_of_two()
                 .ok_or(ElfError::OutOfMemory)?
                 .ilog2() as usize;
             let base = heap::alloc_pages(order).ok_or(ElfError::OutOfMemory)?;
@@ -265,11 +275,7 @@ impl ElfBinary {
             // Copy segment data and zero its BSS tail. alloc_pages already
             // zeroed the complete allocation, including padding pages.
             unsafe {
-                core::ptr::copy_nonoverlapping(
-                    segment.data.as_ptr(),
-                    dest,
-                    segment.data.len()
-                );
+                core::ptr::copy_nonoverlapping(segment.data.as_ptr(), dest, segment.data.len());
 
                 // Zero BSS (memsz > filesz)
                 if segment.memsz > segment.data.len() as u64 {
@@ -334,8 +340,7 @@ pub fn load_bytes(data: &[u8]) -> Result<LoadedElf, ElfError> {
 #[cfg(not(test))]
 pub fn load_elf(path: &str) -> Result<LoadedElf, ElfError> {
     // Read file from filesystem
-    let data = crate::fs::ext4::read_file(path)
-        .map_err(|_| ElfError::InvalidSegment)?;
+    let data = crate::fs::ext4::read_file(path).map_err(|_| ElfError::InvalidSegment)?;
 
     // Parse ELF
     let elf = ElfBinary::parse(&data)?;
@@ -407,16 +412,25 @@ mod tests {
         for (offset, value) in [(16, ElfType::Rel as u16), (52, 63)] {
             let mut data = image();
             put16(&mut data, offset, value);
-            assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidHeader);
+            assert_eq!(
+                ElfBinary::parse(&data).unwrap_err(),
+                ElfError::InvalidHeader
+            );
         }
         for (offset, value) in [(6, 0), (6, 2)] {
             let mut data = image();
             data[offset] = value;
-            assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidHeader);
+            assert_eq!(
+                ElfBinary::parse(&data).unwrap_err(),
+                ElfError::InvalidHeader
+            );
         }
         let mut data = image();
         put32(&mut data, 20, 0);
-        assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidHeader);
+        assert_eq!(
+            ElfBinary::parse(&data).unwrap_err(),
+            ElfError::InvalidHeader
+        );
     }
 
     #[test]
@@ -424,14 +438,20 @@ mod tests {
         let mut data = image();
         load_segment(&mut data, 120, 4, 8);
         put32(&mut data, 68, 7);
-        assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidSegment);
+        assert_eq!(
+            ElfBinary::parse(&data).unwrap_err(),
+            ElfError::InvalidSegment
+        );
     }
 
     #[test]
     fn rejects_file_data_larger_than_the_memory_segment() {
         let mut data = image();
         load_segment(&mut data, 120, 9, 8);
-        assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidSegment);
+        assert_eq!(
+            ElfBinary::parse(&data).unwrap_err(),
+            ElfError::InvalidSegment
+        );
     }
 
     #[test]
@@ -445,7 +465,10 @@ mod tests {
     fn rejects_segment_file_range_overflow() {
         let mut data = image();
         load_segment(&mut data, u64::MAX - 3, 8, 8);
-        assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidSegment);
+        assert_eq!(
+            ElfBinary::parse(&data).unwrap_err(),
+            ElfError::InvalidSegment
+        );
     }
 
     #[test]
@@ -467,14 +490,20 @@ mod tests {
         let mut data = image();
         load_segment(&mut data, 120, 4, 8);
         put64(&mut data, 80, u64::MAX - 3);
-        assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidSegment);
+        assert_eq!(
+            ElfBinary::parse(&data).unwrap_err(),
+            ElfError::InvalidSegment
+        );
     }
 
     #[test]
     fn rejects_a_segment_beyond_the_file() {
         let mut data = image();
         load_segment(&mut data, 132, 8, 8);
-        assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidSegment);
+        assert_eq!(
+            ElfBinary::parse(&data).unwrap_err(),
+            ElfError::InvalidSegment
+        );
     }
 
     #[test]
@@ -482,18 +511,45 @@ mod tests {
         let mut data = image();
         load_segment(&mut data, 120, 4, 8);
         put64(&mut data, 112, 4096);
-        assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidSegment);
+        assert_eq!(
+            ElfBinary::parse(&data).unwrap_err(),
+            ElfError::InvalidSegment
+        );
 
         let mut data = image();
         load_segment(&mut data, 120, 4, 8);
         put64(&mut data, 112, 3);
-        assert_eq!(ElfBinary::parse(&data).unwrap_err(), ElfError::InvalidSegment);
+        assert_eq!(
+            ElfBinary::parse(&data).unwrap_err(),
+            ElfError::InvalidSegment
+        );
 
         let mut data = vec![0u8; 8192];
         data[..136].copy_from_slice(&image());
         load_segment(&mut data, 4096, 4, 8);
         put64(&mut data, 112, 4096);
         assert!(ElfBinary::parse(&data).is_ok());
+    }
+
+    #[test]
+    fn ignores_an_empty_data_load_segment() {
+        let mut data = vec![0u8; 256];
+        data[..136].copy_from_slice(&image());
+        put16(&mut data, 56, 2);
+        load_segment(&mut data, 192, 4, 4);
+
+        let second = 120;
+        put32(&mut data, second, PhdrType::Load as u32);
+        put32(&mut data, second + 4, 6);
+        put64(&mut data, second + 8, 0xe8);
+        put64(&mut data, second + 16, 0);
+        put64(&mut data, second + 32, 0);
+        put64(&mut data, second + 40, 0);
+        put64(&mut data, second + 48, 0x10000);
+
+        let elf = ElfBinary::parse(&data).unwrap();
+        assert_eq!(elf.segments.len(), 1);
+        assert_eq!(elf.entry_point, 0x0040_0000);
     }
 
     #[test]

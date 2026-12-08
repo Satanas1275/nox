@@ -7,10 +7,7 @@ const USER_CURSOR_BASE: usize = 0x0400_0000;
 const USER_COMPOSITOR_FLIP_BASE: usize = 0x0500_0000;
 const COMPOSITOR_STRIDE: usize = 1088;
 const CURSOR_SIZE: usize = 64;
-const RENDER_BUFFER_PIXELS: usize = 1080 * 2400;
-// A NOBITS BSS allocation keeps this buffer out of boot.img and the SD file.
-// The ELF loader zeroes it and process::start maps it below the EL0 stack.
-static mut RENDER_BUFFER: [u32; RENDER_BUFFER_PIXELS] = [0; RENDER_BUFFER_PIXELS];
+const MAX_FRAMEBUFFER_PIXELS: usize = 1080 * 2400;
 const SYS_FB_INFO: u64 = 3;
 const SYS_FB_PRESENT: u64 = 4;
 const SYS_TOUCH_READ: u64 = 6;
@@ -91,7 +88,7 @@ impl Framebuffer {
             || stride < width
             || size < stride_bytes.saturating_mul(height as u64)
             || size > USER_FRAMEBUFFER_SIZE as u64
-            || pixel_count > RENDER_BUFFER_PIXELS
+            || pixel_count > MAX_FRAMEBUFFER_PIXELS
         {
             return None;
         }
@@ -104,10 +101,12 @@ impl Framebuffer {
         if cursor_enabled > 2 || (cursor_enabled != 0 && !cursor_available && !compositing) {
             return None;
         }
+        // The no-flip fallback renders directly into ABL. A second panel-sized
+        // NOBITS buffer would consume a 16 MiB ELF allocation even when unused.
         let back_buffer = if flipping {
             USER_FLIP_FRAMEBUFFER_BASE as *mut u32
         } else {
-            core::ptr::addr_of_mut!(RENDER_BUFFER).cast::<u32>()
+            USER_FRAMEBUFFER_BASE as *mut u32
         };
         Some(Self {
             back_buffer,
@@ -308,9 +307,12 @@ impl Framebuffer {
             self.base_valid = false;
         }
 
-        // Fallback: compose in the current back buffer and copy into ABL.
-        unsafe {
-            core::ptr::copy_nonoverlapping(self.back_buffer, self.display, self.pixel_count);
+        // Fallback: copy a retained off-screen buffer after a failed flip. The
+        // ordinary no-flip path already rendered directly into the ABL display.
+        if self.back_buffer != self.display {
+            unsafe {
+                core::ptr::copy_nonoverlapping(self.back_buffer, self.display, self.pixel_count);
+            }
         }
         let mut result: i64;
         unsafe {
