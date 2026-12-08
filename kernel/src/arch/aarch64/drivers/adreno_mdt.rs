@@ -179,8 +179,13 @@ impl<'a> Image<'a> {
         })
     }
 
+    /// Resolve a loadable segment only. ELF/hash metadata in a split MDT uses
+    /// packed_metadata(); its file offsets do not name external .bXX segments.
     pub fn segment_source(&self, index: usize) -> Result<SegmentSource<'a>, MdtError> {
         let header = *self.headers.get(index).ok_or(MdtError::InvalidSegment)?;
+        if !header.is_loadable() {
+            return Err(MdtError::InvalidSegment);
+        }
         if header.file_size == 0 {
             return Ok(SegmentSource::Inline(&[]));
         }
@@ -337,6 +342,19 @@ mod tests {
                 size: 0x830
             }
         );
+    }
+
+    #[test]
+    fn split_metadata_is_not_misclassified_as_external_segments() {
+        let bytes = topaz_image();
+        let image = Image::parse(&bytes).unwrap();
+        assert!(image.is_split());
+        assert_eq!(image.segment_source(0), Err(MdtError::InvalidSegment));
+        assert_eq!(image.segment_source(1), Err(MdtError::InvalidSegment));
+        assert!(matches!(
+            image.segment_source(2),
+            Ok(SegmentSource::External { index: 2, .. })
+        ));
     }
 
     #[test]

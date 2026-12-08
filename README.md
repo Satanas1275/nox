@@ -365,8 +365,11 @@ This is an early kernel, **not a complete operating system yet**.
   packed 148-byte ELF metadata plus 6,712 hash bytes, one external 2,096-byte
   load segment, and a 4 KiB relocatable load range at `0x55b15000`. Its `.b00`
   and `.b01` files exactly match the packed MDT metadata and `.b02` matches the
-  external load-segment size. Seven more tests cover split/inline sources,
-  relocation, reserved-region bounds, malformed ELF tables and missing hashes.
+  external load-segment size. Rechecking that real split image exposed and fixed
+  an API ambiguity: `segment_source` now rejects non-loadable ELF/hash headers
+  instead of misclassifying them as external `.b00/.b01` segments. Eight more
+  tests cover split/inline sources, this metadata/load separation, relocation,
+  reserved-region bounds, malformed ELF tables and missing hashes.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
@@ -412,7 +415,7 @@ planning/guard tests, 13 read-only GPUCC decoding/RCG-planning tests, five pure
 CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, five
 SCM query-only descriptor tests, seven pure zap PAS-planning tests, 16 Adreno
 PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six
-Adreno-SMMU planning tests, six Adreno firmware metadata tests, seven Qualcomm
+Adreno-SMMU planning tests, six Adreno firmware metadata tests, eight Qualcomm
 MDT layout tests, 11 FocalTech decoder
 tests, and 11 shell gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF

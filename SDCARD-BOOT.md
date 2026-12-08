@@ -236,6 +236,14 @@ ne contient aucune instruction SMC ni copie firmware, n'utilise pas le résultat
 PAS_IS_SUPPORTED comme gate et n'est pas relié à la sonde query-only. Aucun appel
 PAS mutant n'a donc été ajouté au chemin exécuté sur le téléphone.
 
+Le parser MDT a également été revérifié contre le vrai firmware : seuls les
+`PT_LOAD` peuvent maintenant produire un segment externe. Les en-têtes ELF/hash
+sont refusés par `segment_source` et passent exclusivement par `packed_metadata`,
+au lieu d'être confondus avec `.b00/.b01`. Le vrai `.b00` (148 octets) et `.b01`
+(6 712 octets) correspondent exactement aux métadonnées MDT, `.b02` contient le
+seul segment de 2 096 octets à `0x55b15000`, et le SQE réel reste accepté en
+version `0x206`. Huit tests MDT couvrent désormais cette séparation.
+
 Les essais précédents ont aussi rencontré le timeout CMD8 SDHCI intermittent,
 puis réussi après un nouveau `fastboot boot`. Un boot suivant avec le kernel de
 récupération SDHCI a abouti sans timeout : la reprise CMD8 elle-même et le repli
