@@ -226,6 +226,16 @@ au contraire PIL init/memory setup/auth-reset avec PAS 13. Cette référence ne
 prouve pas leur exécution sous Nox : aucun firmware n'a été chargé ou authentifié
 ici et la sonde reste strictement non mutante. Elle ne produit aucun rendu Adreno.
 
+Un plan zap distinct et non exécutable encode maintenant INIT_IMAGE, MEM_SETUP et
+AUTH_AND_RESET avec la convention SMC64. Sa machine à états exige que le statut
+SCM et le résultat PAS soient tous deux nuls, puis que l'effacement de la région,
+toutes les copies de segments validées et la barrière système finale soient
+terminés avant d'accepter AUTH_AND_RESET. Un échec INIT_IMAGE ou MEM_SETUP ferme
+le chemin. Sept tests couvrent les descripteurs, bornes et transitions. Ce module
+ne contient aucune instruction SMC ni copie firmware, n'utilise pas le résultat
+PAS_IS_SUPPORTED comme gate et n'est pas relié à la sonde query-only. Aucun appel
+PAS mutant n'a donc été ajouté au chemin exécuté sur le téléphone.
+
 Les essais précédents ont aussi rencontré le timeout CMD8 SDHCI intermittent,
 puis réussi après un nouveau `fastboot boot`. Un boot suivant avec le kernel de
 récupération SDHCI a abouti sans timeout : la reprise CMD8 elle-même et le repli

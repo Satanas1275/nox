@@ -320,7 +320,12 @@ This is an early kernel, **not a complete operating system yet**.
   read-only MeowOS reference uses `PAS_IS_SUPPORTED` as its zap-load gate. The
   MeowOS Topaz driver implements PIL init/memory setup/auth-reset for PAS 13;
   that reference does not prove those operations on Nox, and they remain
-  unexecuted here.
+  unexecuted here. A separate seven-test, non-executable zap plan describes the
+  exact SMC64 INIT_IMAGE, MEM_SETUP and AUTH_AND_RESET descriptors and requires
+  both SCM status and PAS result to be zero. Its state machine cannot reach
+  authentication before validated segment copies and the final system DSB are
+  recorded. It has no SMC instruction or firmware-copy implementation, does not
+  gate on PAS_IS_SUPPORTED and is not connected to the query-only SCM probe.
 - A bounded, allocation-free PM4 command-stream encoder covers type-4 register
   writes, type-7 NOP/wait packets, 64-bit-IOVA memory writes and indirect-buffer
   references. Its power-of-two CPU-side ringbuffer accepts only encoder-produced
@@ -405,8 +410,10 @@ selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 16 DMA0 overlay/cursor
 planning/guard tests, 13 read-only GPUCC decoding/RCG-planning tests, five pure
 CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, five
-SCM query-only descriptor tests, 16 Adreno PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six Adreno-SMMU planning tests, six Adreno firmware
-metadata tests, seven Qualcomm MDT layout tests, 11 FocalTech decoder
+SCM query-only descriptor tests, seven pure zap PAS-planning tests, 16 Adreno
+PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six
+Adreno-SMMU planning tests, six Adreno firmware metadata tests, seven Qualcomm
+MDT layout tests, 11 FocalTech decoder
 tests, and 11 shell gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF
 layouts, creates the production Topaz image, and checks four graphical shell

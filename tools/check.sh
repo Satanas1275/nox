@@ -75,6 +75,11 @@ rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_mdt.rs \
   -o build-output/nox-adreno-mdt-tests
 build-output/nox-adreno-mdt-tests
 
+printf '\n== Pure Adreno zap PAS planning tests ==\n'
+rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_zap_plan.rs \
+  -o build-output/nox-adreno-zap-plan-tests
+build-output/nox-adreno-zap-plan-tests
+
 printf '\n== Adreno SMMU stream and register-window tests ==\n'
 rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_smmu_plan.rs \
   -o build-output/nox-adreno-smmu-plan-tests
