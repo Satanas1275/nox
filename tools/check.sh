@@ -70,6 +70,11 @@ rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_mdt.rs \
   -o build-output/nox-adreno-mdt-tests
 build-output/nox-adreno-mdt-tests
 
+printf '\n== Adreno SMMU stream and register-window tests ==\n'
+rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_smmu_plan.rs \
+  -o build-output/nox-adreno-smmu-plan-tests
+build-output/nox-adreno-smmu-plan-tests
+
 printf '\n== Adreno PM4 command-stream encoding tests ==\n'
 rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_pm4.rs \
   -o build-output/nox-adreno-pm4-tests

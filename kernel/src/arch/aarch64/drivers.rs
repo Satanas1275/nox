@@ -8,6 +8,7 @@ pub mod adreno_firmware;
 pub mod adreno_hw_plan;
 pub mod adreno_mdt;
 pub mod adreno_pm4;
+pub mod adreno_smmu_plan;
 #[cfg(feature = "scm_probe")]
 pub mod qcom_scm;
 #[cfg(feature = "scm_probe")]
