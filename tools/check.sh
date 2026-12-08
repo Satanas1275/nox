@@ -55,6 +55,11 @@ rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_firmware.rs \
   -o build-output/nox-adreno-firmware-tests
 build-output/nox-adreno-firmware-tests
 
+printf '\n== Qualcomm MDT firmware-layout tests ==\n'
+rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_mdt.rs \
+  -o build-output/nox-adreno-mdt-tests
+build-output/nox-adreno-mdt-tests
+
 printf '\n== Adreno PM4 command-stream encoding tests ==\n'
 rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_pm4.rs \
   -o build-output/nox-adreno-pm4-tests

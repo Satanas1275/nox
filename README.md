@@ -278,7 +278,13 @@ This is an early kernel, **not a complete operating system yet**.
   the DTS reserves 8 KiB at `0x55b15000`. Six host tests cover prefix stripping,
   native and patched versions, malformed lengths and the firmware/region names.
   No firmware has been copied to GPU memory or loaded, and TrustZone/PAS image
-  authentication is not implemented.
+  authentication is not implemented. A bounded ELF32/MDT parser also validated
+  the actual signed zap image on the host: entry `0x5000`, three program headers,
+  packed 148-byte ELF metadata plus 6,712 hash bytes, one external 2,096-byte
+  load segment, and a 4 KiB relocatable load range at `0x55b15000`. Its `.b00`
+  and `.b01` files exactly match the packed MDT metadata and `.b02` matches the
+  external load-segment size. Seven more tests cover split/inline sources,
+  relocation, reserved-region bounds, malformed ELF tables and missing hashes.
 - Skeletons for scheduling, VFS, GICv3, timers, and other drivers.
 
 The SD driver currently relies on bootloader-configured regulators. Graphics are
@@ -321,7 +327,7 @@ selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 16 DMA0 overlay/cursor
 planning/guard tests, nine read-only GPUCC decoding tests, six read-only GCC
 GPU-clock decoding tests, eight Adreno PM4 encoding tests, six Adreno firmware
-metadata tests, 11 FocalTech decoder
+metadata tests, seven Qualcomm MDT layout tests, 11 FocalTech decoder
 tests, and 11 shell gesture/navigation tests. It builds and boots the QEMU kernel through EL0,
 verifies its SVC messages, invalid-pointer rejection and kernel/init RX/RW ELF
 layouts, creates the production Topaz image, and checks four graphical shell
