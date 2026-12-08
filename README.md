@@ -351,7 +351,14 @@ This is an early kernel, **not a complete operating system yet**.
   `d1058c5e6fe7ac90a9268e6979d6fcd845a6a6c8eaa62c9fd9a728208fd0b8e3`) and
   `build-output/nox-kernel-gpubus-gcc-v1.elf` (SHA-256
   `285078b203e199291b34237a363cffbc42162d580a7d66ebc3de86b8770083a7`).
-  This image has not yet run on the phone.
+  Its physical `fastboot boot` run on 2026-12-08 stopped at MEMNOC_GFX offset
+  `0x3600c`: after all 200 polls, the observed value was still `0x80004221`.
+  The vote/request bit was already set, but clock-off bit 31 remained set and
+  the RMW produced no visible change. The GPLL0 source-vote and BIMC writes had
+  already executed; SNOC was not enabled and no GPUCC or Adreno step followed.
+  No rollback was attempted. This is a failed prerequisite, not evidence of a
+  working memory bus, and subsequent RCG, firmware, SMMU or PM4 work must not
+  assume the MEMNOC path is active.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

@@ -270,8 +270,16 @@ GCC couvrent les décodeurs et ce plan.
 Les artefacts `build-output/nox-boot-gpubus-gcc-v1.img` et
 `build-output/nox-kernel-gpubus-gcc-v1.elf` ont respectivement les SHA-256
 `d1058c5e6fe7ac90a9268e6979d6fcd845a6a6c8eaa62c9fd9a728208fd0b8e3` et
-`285078b203e199291b34237a363cffbc42162d580a7d66ebc3de86b8770083a7`. Cette
-image n'a pas encore été exécutée physiquement.
+`285078b203e199291b34237a363cffbc42162d580a7d66ebc3de86b8770083a7`. Son essai
+physique du 8 décembre 2026 par `fastboot boot` s'est arrêté sur MEMNOC_GFX à
+l'offset `0x3600c` : après les 200 polls, la valeur observée restait
+`0x80004221`. Le bit de vote/requête était déjà présent, mais le bit 31
+clock-off restait actif et le read-modify-write n'a produit aucun changement
+visible. Les écritures de vote source GPLL0 et de BIMC avaient déjà été
+exécutées ; SNOC n'a pas été activé et aucune étape GPUCC ou Adreno n'a suivi.
+Aucun rollback n'a été tenté. Ce timeout est un prérequis non satisfait, pas
+la preuve d'un bus mémoire utilisable : les RCG, le firmware, le SMMU et PM4 ne
+doivent pas supposer que MEMNOC est actif.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
