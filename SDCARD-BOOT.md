@@ -302,6 +302,17 @@ Les artefacts `build-output/nox-boot-rpm-readonly-v1.img` et
 `e72ef8ecfc0a54511644b6b2365674a8177fa7ee85418ccbcdf4a69ea6d77ad3`. Cette
 image n'a pas encore été exécutée physiquement.
 
+Un plan de ressources pur, sans transport ni exécution matérielle, consigne le
+mappage exact : `sm6225.dtsi` inclut `qcom,sm6115.h` et sélectionne
+`qcom,sm6115-bimc`. Le chemin gfx-mem relie donc le nœud BIMC 4 au nœud EBI 6 ;
+les IDs 0/165/266 du provider GPU virtuel ne s'appliquent pas. La ressource
+esclave RPM d'EBI est `slv` id 0 et l'horloge BIMC est `clk2` id 0. L'OPP GPU à
+320 MHz exige VDDCX `rwcx` id 0 au niveau low-SVS 64 et contribue pour
+1 068 359 kHz au maximum BIMC agrégé dans chaque contexte. Cette contribution
+doit être combinée avec celles des autres clients, jamais écrite seule comme un
+vote global. Huit tests supplémentaires couvrent les descripteurs, conversions,
+bornes et dépassements.
+
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
 Elle vérifie la convention SMC64, la disponibilité des commandes PAS

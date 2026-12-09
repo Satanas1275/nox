@@ -376,7 +376,15 @@ This is an early kernel, **not a complete operating system yet**.
   `44ddf2f326b1d3a5dd237a75d9fecc44512e19a840182e9f25c4f349fafb0b6b`) and
   `build-output/nox-kernel-rpm-readonly-v1.elf` (SHA-256
   `e72ef8ecfc0a54511644b6b2365674a8177fa7ee85418ccbcdf4a69ea6d77ad3`).
-  This image has not yet run on the phone.
+  This image has not yet run on the phone. A separate pure resource plan now
+  records the exact DT mapping without sending requests: `sm6225.dtsi` includes
+  `qcom,sm6115.h` and selects `qcom,sm6115-bimc`, so gfx-mem is BIMC node 4 to
+  EBI node 6. The GPU-virtual IDs 0/165/266 do not apply. The EBI RPM slave
+  resource is `slv` id 0; the BIMC clock is `clk2` id 0. The 320 MHz OPP requires
+  VDDCX `rwcx` id 0 at low-SVS level 64 and contributes 1,068,359 kHz to the
+  provider-wide BIMC maximum in each context. That contribution must be combined
+  with other clients, not written as an autonomous global vote. Eight additional
+  host tests cover these descriptors, conversions, clamping and overflow.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
@@ -493,7 +501,7 @@ selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 17 DMA0 overlay/cursor
 planning/guard tests, 14 read-only GPUCC decoding/RCG-planning tests, five pure
 CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, eight
-read-only RPM message-RAM tests, five
+read-only RPM message-RAM tests, eight pure GPU RPM resource-plan tests, five
 SCM query-only descriptor tests, seven pure zap PAS-planning tests, 16 Adreno
 PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six
 Adreno-SMMU planning tests, six Adreno firmware metadata tests, eight Qualcomm

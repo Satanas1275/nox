@@ -1,0 +1,255 @@
+//! Pure SM6225 GPU RPM resource descriptors; no transport or hardware access.
+//!
+//! The Topaz DT includes qcom,sm6115.h and selects "qcom,sm6115-bimc". Its
+//! gfx-mem path is therefore BIMC node 4 (qnm_gpu) to node 6 (EBI), not the
+//! similarly named nodes in the unused SM6225 GPU-virtual provider.
+//!
+//! None of these constructors opens GLINK, writes a FIFO or kicks a doorbell.
+//! A future executor must first establish and acknowledge the RPM transport.
+//! BIMC rates are provider-wide maxima, never a GPU-only value to write blindly.
+
+pub const BIMC_MASTER_GRAPHICS_3D: u32 = 4;
+pub const BIMC_SLAVE_EBI_CH0: u32 = 6;
+
+pub const RPM_BUS_SLAVE_REQ: u32 = 0x766c_7362; // "slv"
+pub const EBI_RPM_SLAVE_ID: u32 = 0;
+pub const RPM_KEY_BW: u32 = 0x0000_7762; // "bw\0"
+
+pub const RPM_MEM_CLK: u32 = 0x326b_6c63; // "clk2"
+pub const BIMC_RPM_CLOCK_ID: u32 = 0;
+pub const RPM_KEY_RATE_KHZ: u32 = 0x007a_484b; // "KHz\0"
+
+pub const RPMPD_RWCX: u32 = 0x7863_7772; // "rwcx"
+pub const VDDCX_RPM_RESOURCE_ID: u32 = 0;
+pub const RPMPD_KEY_ENABLE: u32 = 0x6e65_7773; // "swen"
+pub const RPMPD_KEY_LEVEL: u32 = 0x6c76_6c76; // "vlvl"
+pub const RPM_SMD_LEVEL_LOW_SVS: u32 = 64;
+
+pub const GPU_LOWEST_OPP_HZ: u64 = 320_000_000;
+pub const GPU_LOWEST_OPP_PEAK_KBPS: u64 = 4_273_437;
+pub const EBI_CHANNELS: u64 = 2;
+pub const EBI_BUS_WIDTH: u64 = 4;
+pub const BIMC_AB_COEFF_PERCENT: u64 = 153;
+pub const RPM_MAX_CLOCK_RATE_KHZ: u64 = i32::MAX as u64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum State {
+    Active = 0,
+    Sleep = 1,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Value {
+    U32(u32),
+    U64(u64),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Request {
+    pub state: State,
+    pub resource_type: u32,
+    pub resource_id: u32,
+    pub key: u32,
+    pub value: Value,
+}
+
+impl Request {
+    pub const fn payload_bytes(&self) -> u32 {
+        match self.value {
+            Value::U32(_) => 4,
+            Value::U64(_) => 8,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlanError {
+    BandwidthOverflow,
+}
+
+/// Linux rpmpd powers VDDCX on in the active context before applying levels.
+pub const fn vddcx_enable() -> Request {
+    Request {
+        state: State::Active,
+        resource_type: RPMPD_RWCX,
+        resource_id: VDDCX_RPM_RESOURCE_ID,
+        key: RPMPD_KEY_ENABLE,
+        value: Value::U32(1),
+    }
+}
+
+/// The 320 MHz GPU OPP requires low-SVS. The non-AO VDDCX domain votes in both
+/// active and sleep contexts. This descriptor does not bypass the enable step.
+pub const fn vddcx_low_svs(state: State) -> Request {
+    Request {
+        state,
+        resource_type: RPMPD_RWCX,
+        resource_id: VDDCX_RPM_RESOURCE_ID,
+        key: RPMPD_KEY_LEVEL,
+        value: Value::U32(RPM_SMD_LEVEL_LOW_SVS),
+    }
+}
+
+/// icc-rpm sends only the path's aggregate average to the EBI slave resource.
+/// Peak bandwidth affects the BIMC clock calculation below, not this request.
+pub fn ebi_average_bandwidth(state: State, average_kbps: u64) -> Result<Request, PlanError> {
+    let average_bps = average_kbps
+        .checked_mul(1000)
+        .ok_or(PlanError::BandwidthOverflow)?;
+    Ok(Request {
+        state,
+        resource_type: RPM_BUS_SLAVE_REQ,
+        resource_id: EBI_RPM_SLAVE_ID,
+        key: RPM_KEY_BW,
+        value: Value::U64(average_bps),
+    })
+}
+
+const fn qcom_bw_div(value: u64, divisor: u64) -> u64 {
+    if value != 0 && value < divisor {
+        1
+    } else {
+        value / divisor
+    }
+}
+
+/// Compute this GPU path's contribution to the provider-wide BIMC maximum.
+/// The caller must combine it with every other BIMC client's contribution.
+pub fn bimc_rate_contribution_khz(
+    average_kbps: u64,
+    peak_kbps: u64,
+) -> Result<u64, PlanError> {
+    let compensated_average = qcom_bw_div(average_kbps, EBI_CHANNELS)
+        .checked_mul(BIMC_AB_COEFF_PERCENT)
+        .ok_or(PlanError::BandwidthOverflow)?
+        / 100;
+    let aggregate = if compensated_average > peak_kbps {
+        compensated_average
+    } else {
+        peak_kbps
+    };
+    Ok(qcom_bw_div(aggregate, EBI_BUS_WIDTH))
+}
+
+/// Encode an already aggregated BIMC clock vote. Linux clamps the RPM value to
+/// INT_MAX kHz; this function deliberately does not invent the aggregation.
+pub const fn bimc_clock_rate(state: State, aggregate_rate_khz: u64) -> Request {
+    let clamped = if aggregate_rate_khz > RPM_MAX_CLOCK_RATE_KHZ {
+        RPM_MAX_CLOCK_RATE_KHZ
+    } else {
+        aggregate_rate_khz
+    };
+    Request {
+        state,
+        resource_type: RPM_MEM_CLK,
+        resource_id: BIMC_RPM_CLOCK_ID,
+        key: RPM_KEY_RATE_KHZ,
+        value: Value::U32(clamped as u32),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dt_path_uses_sm6115_bimc_not_gpu_virtual_ids() {
+        assert_eq!(BIMC_MASTER_GRAPHICS_3D, 4);
+        assert_eq!(BIMC_SLAVE_EBI_CH0, 6);
+        assert_eq!(EBI_RPM_SLAVE_ID, 0);
+        assert_ne!(EBI_RPM_SLAVE_ID, 6);
+        assert_ne!(EBI_RPM_SLAVE_ID, 165);
+        assert_ne!(EBI_RPM_SLAVE_ID, 266);
+    }
+
+    #[test]
+    fn lowest_gpu_opp_has_exact_vddcx_descriptors() {
+        assert_eq!(GPU_LOWEST_OPP_HZ, 320_000_000);
+        assert_eq!(
+            vddcx_enable(),
+            Request {
+                state: State::Active,
+                resource_type: 0x7863_7772,
+                resource_id: 0,
+                key: 0x6e65_7773,
+                value: Value::U32(1),
+            }
+        );
+        for state in [State::Active, State::Sleep] {
+            let request = vddcx_low_svs(state);
+            assert_eq!(request.state, state);
+            assert_eq!(request.resource_type, RPMPD_RWCX);
+            assert_eq!(request.resource_id, 0);
+            assert_eq!(request.key, RPMPD_KEY_LEVEL);
+            assert_eq!(request.value, Value::U32(64));
+            assert_eq!(request.payload_bytes(), 4);
+        }
+    }
+
+    #[test]
+    fn ebi_request_uses_average_kilobytes_converted_to_bytes() {
+        let request = ebi_average_bandwidth(State::Active, 123_456).unwrap();
+        assert_eq!(request.resource_type, RPM_BUS_SLAVE_REQ);
+        assert_eq!(request.resource_id, 0);
+        assert_eq!(request.key, RPM_KEY_BW);
+        assert_eq!(request.value, Value::U64(123_456_000));
+        assert_eq!(request.payload_bytes(), 8);
+    }
+
+    #[test]
+    fn peak_only_gpu_opp_leaves_the_ebi_average_vote_at_zero() {
+        for state in [State::Active, State::Sleep] {
+            assert_eq!(
+                ebi_average_bandwidth(state, 0).unwrap().value,
+                Value::U64(0)
+            );
+        }
+    }
+
+    #[test]
+    fn lowest_opp_bimc_contribution_matches_icc_rpm() {
+        assert_eq!(
+            bimc_rate_contribution_khz(0, GPU_LOWEST_OPP_PEAK_KBPS).unwrap(),
+            1_068_359
+        );
+        for state in [State::Active, State::Sleep] {
+            let request = bimc_clock_rate(state, 1_068_359);
+            assert_eq!(request.state, state);
+            assert_eq!(request.resource_type, RPM_MEM_CLK);
+            assert_eq!(request.resource_id, 0);
+            assert_eq!(request.key, RPM_KEY_RATE_KHZ);
+            assert_eq!(request.value, Value::U32(1_068_359));
+        }
+    }
+
+    #[test]
+    fn bimc_contribution_applies_channels_coefficient_and_width() {
+        // average: ((1000 / 2) * 153 / 100) / 4 = 191 kHz;
+        // peak: 900 / 4 = 225 kHz, so the peak wins.
+        assert_eq!(bimc_rate_contribution_khz(1000, 900).unwrap(), 225);
+        assert_eq!(bimc_rate_contribution_khz(4000, 900).unwrap(), 765);
+        assert_eq!(qcom_bw_div(1, 4), 1);
+        assert_eq!(qcom_bw_div(0, 4), 0);
+    }
+
+    #[test]
+    fn bimc_clock_rate_clamps_only_the_final_rpm_value() {
+        assert_eq!(
+            bimc_clock_rate(State::Sleep, u64::MAX).value,
+            Value::U32(i32::MAX as u32)
+        );
+    }
+
+    #[test]
+    fn bandwidth_and_coefficient_overflows_are_explicit() {
+        assert_eq!(
+            ebi_average_bandwidth(State::Active, u64::MAX),
+            Err(PlanError::BandwidthOverflow)
+        );
+        assert_eq!(
+            bimc_rate_contribution_khz(u64::MAX, 0),
+            Err(PlanError::BandwidthOverflow)
+        );
+    }
+}
