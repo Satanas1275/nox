@@ -22,6 +22,8 @@ pub mod rpm_msg_ram_plan;
 pub mod rpm_gpu_path_plan;
 #[cfg(feature = "rpm_probe")]
 pub mod rpm_glink_handshake_plan;
+#[cfg(feature = "rpm_probe")]
+pub mod rpm_glink_transport_plan;
 pub mod interrupt;
 pub mod dpu;
 mod dpu_plan;

@@ -399,7 +399,15 @@ This is an early kernel, **not a complete operating system yet**.
   timeout loop or RPM resource request. Twelve host tests cover its exact wire
   words, bounded decoding, untouched-FIFO gate and both opening orders. Physical
   execution remains blocked until the read-only image above proves both FIFOs
-  untouched.
+  untouched. The opened state retains the remote channel ID for response routing.
+  A separate pure transport plan computes wrapped TX/RX availability, reserves
+  aligned writes with one free slot, describes two-segment copies and validates
+  complete RX consumption. It encodes single-fragment TX_DATA on local channel 1
+  with intent zero: 40/44-byte RPM chunks occupy exactly 56/64 FIFO bytes. RX
+  decoding checks the remote channel ID, rejects continuations, fragmentation,
+  bad lengths and chunks over 256 bytes, and excludes alignment padding. Eleven
+  host tests cover ring wrap-around, capacity guards and exact TX_DATA layouts.
+  This module likewise performs no FIFO read/write, head/tail update or doorbell.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
@@ -517,7 +525,8 @@ heap-framebuffer guard tests, three DPU flip-alias tests, 17 DMA0 overlay/cursor
 planning/guard tests, 14 read-only GPUCC decoding/RCG-planning tests, five pure
 CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, eight
 read-only RPM message-RAM tests, 15 pure GPU RPM resource/packet-plan tests, 12 pure
-RPM GLINK handshake-plan tests, five SCM query-only descriptor tests, seven pure
+RPM GLINK handshake-plan tests, 11 pure RPM GLINK transport-plan tests, five SCM
+query-only descriptor tests, seven pure
 zap PAS-planning tests, 16 Adreno
 PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six
 Adreno-SMMU planning tests, six Adreno firmware metadata tests, eight Qualcomm

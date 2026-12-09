@@ -328,7 +328,17 @@ inconnue. Ce plan ne contient aucune écriture FIFO/MMIO, doorbell APCS, boucle 
 timeout ou requête de ressource RPM. Douze tests hôtes couvrent ses mots exacts,
 le décodage borné, le garde-fou des FIFO vierges et les deux ordres d'ouverture.
 Son exécution physique reste bloquée tant que l'image en lecture seule ci-dessus
-n'a pas prouvé que les deux FIFO sont intactes.
+n'a pas prouvé que les deux FIFO sont intactes. L'état ouvert conserve l'identifiant
+du canal distant pour router les réponses. Un plan de transport pur calcule les
+disponibilités TX/RX avec wrap-around, réserve des écritures alignées en gardant
+une case libre, décrit les copies en deux segments et valide la consommation RX
+complète. Il encode TX_DATA sans fragmentation sur le canal local 1 avec intent
+zéro : les chunks RPM de 40/44 octets occupent exactement 56/64 octets de FIFO.
+Le décodage RX vérifie le canal distant, rejette continuations, fragments,
+longueurs invalides et chunks de plus de 256 octets, puis exclut le padding
+d'alignement. Onze tests hôtes couvrent wrap-around, capacité et mots TX_DATA
+exacts. Ce module ne lit ni n'écrit la FIFO, ne met pas à jour head/tail et ne
+déclenche aucun doorbell.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

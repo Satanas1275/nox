@@ -168,6 +168,7 @@ pub struct Handshake {
     phase: Phase,
     open_ack: bool,
     remote_open: bool,
+    remote_channel_id: Option<u16>,
 }
 
 impl Handshake {
@@ -186,6 +187,7 @@ impl Handshake {
             phase: Phase::AwaitVersion,
             open_ack: false,
             remote_open: false,
+            remote_channel_id: None,
         })
     }
 
@@ -199,6 +201,10 @@ impl Handshake {
 
     pub const fn is_open(&self) -> bool {
         matches!(self.phase, Phase::Open)
+    }
+
+    pub const fn remote_channel_id(&self) -> Option<u16> {
+        self.remote_channel_id
     }
 
     const fn check_version(version: u16, features: u32) -> Result<(), HandshakeError> {
@@ -247,6 +253,7 @@ impl Handshake {
                     return Err(HandshakeError::WrongChannel);
                 }
                 self.remote_open = true;
+                self.remote_channel_id = Some(remote_channel_id);
                 self.finish_if_ready();
                 Ok(Action::SendOpenAck(remote_channel_id))
             }
@@ -433,6 +440,7 @@ mod tests {
             Ok(Action::SendOpenAck(9))
         );
         assert!(ack_first.is_open());
+        assert_eq!(ack_first.remote_channel_id(), Some(9));
 
         let mut remote_first = after_version();
         assert_eq!(
@@ -447,6 +455,7 @@ mod tests {
             Ok(Action::None)
         );
         assert!(remote_first.is_open());
+        assert_eq!(remote_first.remote_channel_id(), Some(9));
     }
 
     #[test]
