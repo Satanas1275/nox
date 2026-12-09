@@ -338,7 +338,15 @@ Le décodage RX vérifie le canal distant, rejette continuations, fragments,
 longueurs invalides et chunks de plus de 256 octets, puis exclut le padding
 d'alignement. Onze tests hôtes couvrent wrap-around, capacité et mots TX_DATA
 exacts. Ce module ne lit ni n'écrit la FIFO, ne met pas à jour head/tail et ne
-déclenche aucun doorbell.
+déclenche aucun doorbell. Un composeur de pipeline pur relie désormais ces
+étapes : la préparation échoue tant que les deux conditions d'ouverture ne sont
+pas réunies, conserve l'identifiant distant négocié et consomme la transaction
+en attente lors de la validation. Seule une trame complète, non fragmentée, sur
+ce canal et avec un `msg#` correspondant sans erreur produit une complétion et
+sa longueur alignée de consommation RX. Mauvais canal ou identifiant, erreur RPM
+et fragment ne donnent ni complétion ni autorisation d'avancer RX. Sept tests
+d'intégration couvrent ce chemin combiné ; leur harnais hôte exécute 45 tests en
+incluant les suites des modules sous-jacents. Aucun exécuteur n'est ajouté.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

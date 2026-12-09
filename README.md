@@ -408,6 +408,14 @@ This is an early kernel, **not a complete operating system yet**.
   bad lengths and chunks over 256 bytes, and excludes alignment padding. Eleven
   host tests cover ring wrap-around, capacity guards and exact TX_DATA layouts.
   This module likewise performs no FIFO read/write, head/tail update or doorbell.
+  A pure pipeline composer now connects these stages: request preparation fails
+  before both opening conditions are complete, retains the negotiated remote ID,
+  and consumes a pending transaction during response validation. Only a complete
+  unfragmented frame on that channel with a matching, error-free `msg#` yields a
+  completion and its aligned RX consumption length. Wrong channels/IDs, RPM
+  errors and fragments return no completion and no permission to advance RX.
+  Seven integration tests cover the combined path; their host harness runs 45
+  tests including the underlying module suites. No executor is added.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
@@ -525,8 +533,9 @@ heap-framebuffer guard tests, three DPU flip-alias tests, 17 DMA0 overlay/cursor
 planning/guard tests, 14 read-only GPUCC decoding/RCG-planning tests, five pure
 CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, eight
 read-only RPM message-RAM tests, 15 pure GPU RPM resource/packet-plan tests, 12 pure
-RPM GLINK handshake-plan tests, 11 pure RPM GLINK transport-plan tests, five SCM
-query-only descriptor tests, seven pure
+RPM GLINK handshake-plan tests, 11 pure RPM GLINK transport-plan tests, seven
+end-to-end RPM pipeline integration tests, five SCM query-only descriptor tests,
+seven pure
 zap PAS-planning tests, 16 Adreno
 PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six
 Adreno-SMMU planning tests, six Adreno firmware metadata tests, eight Qualcomm

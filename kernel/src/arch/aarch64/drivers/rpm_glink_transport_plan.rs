@@ -135,7 +135,6 @@ pub fn segments(size: u32, offset: u32, length: u32) -> Result<Segments, RingErr
 pub enum DataError {
     WrongCommand(u16),
     ContinuationUnsupported,
-    WrongLocalChannel(u16),
     WrongRemoteChannel { expected: u16, observed: u16 },
     InvalidRequestWords(usize),
     EmptyChunk,
