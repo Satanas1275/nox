@@ -383,8 +383,12 @@ This is an early kernel, **not a complete operating system yet**.
   resource is `slv` id 0; the BIMC clock is `clk2` id 0. The 320 MHz OPP requires
   VDDCX `rwcx` id 0 at low-SVS level 64 and contributes 1,068,359 kHz to the
   provider-wide BIMC maximum in each context. That contribution must be combined
-  with other clients, not written as an autonomous global vote. Eight additional
-  host tests cover these descriptors, conversions, clamping and overflow. A separate
+  with other clients, not written as an autonomous global vote. Fifteen host tests
+  cover the descriptors, conversions, clamping, overflow, exact 40/44-byte RPM
+  request words and strict response decoding. The response decoder accepts a
+  matching `msg#` acknowledgement only after checking all lengths and records;
+  absent, duplicate or mismatched IDs, RPM `err` records and unknown types fail.
+  Serialization performs no transport operation. A separate
   pure GLINK handshake plan is also present, with no hardware executor. Its
   constructor rejects any nonzero AP2R/R2AP head or tail before producing the
   initial VERSION(1) action. It encodes OPEN(lcid=1, "rpm_requests"), accepts
@@ -512,7 +516,7 @@ selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 17 DMA0 overlay/cursor
 planning/guard tests, 14 read-only GPUCC decoding/RCG-planning tests, five pure
 CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, eight
-read-only RPM message-RAM tests, eight pure GPU RPM resource-plan tests, 12 pure
+read-only RPM message-RAM tests, 15 pure GPU RPM resource/packet-plan tests, 12 pure
 RPM GLINK handshake-plan tests, five SCM query-only descriptor tests, seven pure
 zap PAS-planning tests, 16 Adreno
 PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six

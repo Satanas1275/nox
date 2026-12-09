@@ -149,9 +149,187 @@ pub const fn bimc_clock_rate(state: State, aggregate_rate_khz: u64) -> Request {
     }
 }
 
+pub const RPM_SERVICE_TYPE_REQUEST: u32 = 0x0071_6572; // "req\0"
+pub const RPM_MSG_TYPE_MESSAGE_ID: u32 = 0x2367_736d; // "msg#"
+pub const RPM_MSG_TYPE_ERROR: u32 = 0x0072_7265; // "err\0"
+pub const MAX_RPM_MESSAGE_BYTES: usize = 256;
+pub const MAX_ENCODED_REQUEST_WORDS: usize = 11;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PacketError {
+    InvalidMessageId,
+}
+
+/// One RPM request excluding its GLINK TX_DATA envelope. The unused tail words
+/// are never exposed. All multi-byte fields use the RPM's little-endian layout.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EncodedRequest {
+    words: [u32; MAX_ENCODED_REQUEST_WORDS],
+    word_count: usize,
+}
+
+impl EncodedRequest {
+    pub fn as_words(&self) -> &[u32] {
+        &self.words[..self.word_count]
+    }
+
+    pub const fn byte_len(&self) -> usize {
+        self.word_count * 4
+    }
+}
+
+/// Serialize a resource descriptor without opening a channel or sending it.
+/// Message ID zero is reserved as an invalid/absent response identifier by Nox.
+pub fn encode_rpm_request(
+    message_id: u32,
+    request: Request,
+) -> Result<EncodedRequest, PacketError> {
+    if message_id == 0 {
+        return Err(PacketError::InvalidMessageId);
+    }
+    let value_bytes = request.payload_bytes() as usize;
+    let payload_bytes = 8 + value_bytes;
+    let mut words = [0; MAX_ENCODED_REQUEST_WORDS];
+    words[0] = RPM_SERVICE_TYPE_REQUEST;
+    words[1] = (20 + payload_bytes) as u32;
+    words[2] = message_id;
+    words[3] = request.state as u32;
+    words[4] = request.resource_type;
+    words[5] = request.resource_id;
+    words[6] = payload_bytes as u32;
+    words[7] = request.key;
+    words[8] = value_bytes as u32;
+    let word_count = match request.value {
+        Value::U32(value) => {
+            words[9] = value;
+            10
+        }
+        Value::U64(value) => {
+            words[9] = value as u32;
+            words[10] = (value >> 32) as u32;
+            11
+        }
+    };
+    let packet = EncodedRequest { words, word_count };
+    // The two Value variants produce 40 or 44 bytes, strictly below 256.
+    Ok(packet)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AckError {
+    InvalidMessageId,
+    PacketTooLarge(usize),
+    TooShort,
+    WrongService(u32),
+    LengthMismatch,
+    TruncatedMessage,
+    InvalidAckLength(u32),
+    InvalidErrorLength,
+    UnexpectedMessageType(u32),
+    DuplicateMessageId,
+    MessageIdMismatch { expected: u32, observed: u32 },
+    MissingMessageId,
+    RemoteError,
+}
+
+fn read_le32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let end = offset.checked_add(4)?;
+    Some(u32::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
+}
+
+/// Validate exactly one RPM response payload (not its aligned GLINK padding).
+/// Stacked msg#/err records are accepted, but unknown types and absent,
+/// duplicate or mismatched message IDs are terminal errors for the future caller.
+pub fn decode_rpm_ack(bytes: &[u8], expected_message_id: u32) -> Result<(), AckError> {
+    if expected_message_id == 0 {
+        return Err(AckError::InvalidMessageId);
+    }
+    if bytes.len() > MAX_RPM_MESSAGE_BYTES {
+        return Err(AckError::PacketTooLarge(bytes.len()));
+    }
+    if bytes.len() < 8 {
+        return Err(AckError::TooShort);
+    }
+    let service = read_le32(bytes, 0).ok_or(AckError::TooShort)?;
+    if service != RPM_SERVICE_TYPE_REQUEST {
+        return Err(AckError::WrongService(service));
+    }
+    let payload_len = read_le32(bytes, 4).ok_or(AckError::TooShort)? as usize;
+    let end = payload_len.checked_add(8).ok_or(AckError::LengthMismatch)?;
+    if end != bytes.len() || payload_len < 12 {
+        return Err(AckError::LengthMismatch);
+    }
+
+    let mut offset = 8usize;
+    let mut acknowledged_id = None;
+    let mut remote_error = false;
+    while offset < end {
+        let msg_type = read_le32(bytes, offset).ok_or(AckError::TruncatedMessage)?;
+        let msg_len = read_le32(bytes, offset + 4).ok_or(AckError::TruncatedMessage)? as usize;
+        let content = offset.checked_add(8).ok_or(AckError::TruncatedMessage)?;
+        let record_end = content
+            .checked_add(msg_len)
+            .ok_or(AckError::TruncatedMessage)?;
+        let aligned_end = record_end
+            .checked_add(3)
+            .ok_or(AckError::TruncatedMessage)?
+            & !3;
+        if aligned_end > end {
+            return Err(AckError::TruncatedMessage);
+        }
+        match msg_type {
+            RPM_MSG_TYPE_MESSAGE_ID => {
+                if msg_len != 4 {
+                    return Err(AckError::InvalidAckLength(msg_len as u32));
+                }
+                if acknowledged_id.is_some() {
+                    return Err(AckError::DuplicateMessageId);
+                }
+                let observed = read_le32(bytes, content).ok_or(AckError::TruncatedMessage)?;
+                if observed != expected_message_id {
+                    return Err(AckError::MessageIdMismatch {
+                        expected: expected_message_id,
+                        observed,
+                    });
+                }
+                acknowledged_id = Some(observed);
+            }
+            RPM_MSG_TYPE_ERROR => {
+                if msg_len == 0 {
+                    return Err(AckError::InvalidErrorLength);
+                }
+                remote_error = true;
+            }
+            other => return Err(AckError::UnexpectedMessageType(other)),
+        }
+        offset = aligned_end;
+    }
+    if acknowledged_id.is_none() {
+        return Err(AckError::MissingMessageId);
+    }
+    if remote_error {
+        return Err(AckError::RemoteError);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn packet_bytes(words: &[u32]) -> Vec<u8> {
+        words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    fn valid_ack(message_id: u32) -> Vec<u8> {
+        packet_bytes(&[
+            RPM_SERVICE_TYPE_REQUEST,
+            12,
+            RPM_MSG_TYPE_MESSAGE_ID,
+            4,
+            message_id,
+        ])
+    }
 
     #[test]
     fn dt_path_uses_sm6115_bimc_not_gpu_virtual_ids() {
@@ -251,5 +429,167 @@ mod tests {
             bimc_rate_contribution_khz(u64::MAX, 0),
             Err(PlanError::BandwidthOverflow)
         );
+    }
+
+    #[test]
+    fn u32_request_has_the_exact_40_byte_rpm_layout() {
+        let packet = encode_rpm_request(7, vddcx_enable()).unwrap();
+        assert_eq!(packet.byte_len(), 40);
+        assert_eq!(
+            packet.as_words(),
+            &[
+                RPM_SERVICE_TYPE_REQUEST,
+                32,
+                7,
+                0,
+                RPMPD_RWCX,
+                0,
+                12,
+                RPMPD_KEY_ENABLE,
+                4,
+                1,
+            ]
+        );
+    }
+
+    #[test]
+    fn u64_request_encodes_both_value_words_and_exact_lengths() {
+        let request = Request {
+            state: State::Sleep,
+            resource_type: RPM_BUS_SLAVE_REQ,
+            resource_id: 0,
+            key: RPM_KEY_BW,
+            value: Value::U64(0x1122_3344_5566_7788),
+        };
+        let packet = encode_rpm_request(9, request).unwrap();
+        assert_eq!(packet.byte_len(), 44);
+        assert_eq!(
+            packet.as_words(),
+            &[
+                RPM_SERVICE_TYPE_REQUEST,
+                36,
+                9,
+                1,
+                RPM_BUS_SLAVE_REQ,
+                0,
+                16,
+                RPM_KEY_BW,
+                8,
+                0x5566_7788,
+                0x1122_3344,
+            ]
+        );
+    }
+
+    #[test]
+    fn request_message_id_zero_is_not_serializable() {
+        assert_eq!(
+            encode_rpm_request(0, vddcx_enable()),
+            Err(PacketError::InvalidMessageId)
+        );
+        assert_eq!(
+            decode_rpm_ack(&valid_ack(0), 0),
+            Err(AckError::InvalidMessageId)
+        );
+    }
+
+    #[test]
+    fn matching_rpm_message_id_ack_is_accepted() {
+        assert_eq!(decode_rpm_ack(&valid_ack(0x1234_5678), 0x1234_5678), Ok(()));
+    }
+
+    #[test]
+    fn response_service_lengths_and_bounds_are_strict() {
+        let mut wrong_service = valid_ack(7);
+        wrong_service[0] = 0;
+        assert_eq!(
+            decode_rpm_ack(&wrong_service, 7),
+            Err(AckError::WrongService(0x0071_6500))
+        );
+        let mut short = valid_ack(7);
+        short.pop();
+        assert_eq!(decode_rpm_ack(&short, 7), Err(AckError::LengthMismatch));
+        assert_eq!(decode_rpm_ack(&[0; 7], 7), Err(AckError::TooShort));
+        assert_eq!(
+            decode_rpm_ack(&[0; 257], 7),
+            Err(AckError::PacketTooLarge(257))
+        );
+        let truncated = packet_bytes(&[
+            RPM_SERVICE_TYPE_REQUEST,
+            12,
+            RPM_MSG_TYPE_MESSAGE_ID,
+            8,
+            7,
+        ]);
+        assert_eq!(decode_rpm_ack(&truncated, 7), Err(AckError::TruncatedMessage));
+    }
+
+    #[test]
+    fn missing_mismatched_duplicate_and_malformed_acks_are_rejected() {
+        assert_eq!(
+            decode_rpm_ack(&valid_ack(8), 7),
+            Err(AckError::MessageIdMismatch {
+                expected: 7,
+                observed: 8,
+            })
+        );
+        let duplicate = packet_bytes(&[
+            RPM_SERVICE_TYPE_REQUEST,
+            24,
+            RPM_MSG_TYPE_MESSAGE_ID,
+            4,
+            7,
+            RPM_MSG_TYPE_MESSAGE_ID,
+            4,
+            7,
+        ]);
+        assert_eq!(decode_rpm_ack(&duplicate, 7), Err(AckError::DuplicateMessageId));
+        let malformed = packet_bytes(&[
+            RPM_SERVICE_TYPE_REQUEST,
+            16,
+            RPM_MSG_TYPE_MESSAGE_ID,
+            8,
+            7,
+            0,
+        ]);
+        assert_eq!(decode_rpm_ack(&malformed, 7), Err(AckError::InvalidAckLength(8)));
+        let missing = packet_bytes(&[
+            RPM_SERVICE_TYPE_REQUEST,
+            12,
+            RPM_MSG_TYPE_ERROR,
+            4,
+            u32::from_le_bytes(*b"bad\0"),
+        ]);
+        assert_eq!(decode_rpm_ack(&missing, 7), Err(AckError::MissingMessageId));
+    }
+
+    #[test]
+    fn rpm_error_records_and_unknown_types_never_mean_success() {
+        let remote_error = packet_bytes(&[
+            RPM_SERVICE_TYPE_REQUEST,
+            24,
+            RPM_MSG_TYPE_MESSAGE_ID,
+            4,
+            7,
+            RPM_MSG_TYPE_ERROR,
+            4,
+            u32::from_le_bytes(*b"bad\0"),
+        ]);
+        assert_eq!(decode_rpm_ack(&remote_error, 7), Err(AckError::RemoteError));
+        let unknown = packet_bytes(&[RPM_SERVICE_TYPE_REQUEST, 12, 0x5555_5555, 4, 7]);
+        assert_eq!(
+            decode_rpm_ack(&unknown, 7),
+            Err(AckError::UnexpectedMessageType(0x5555_5555))
+        );
+        let empty_error = packet_bytes(&[
+            RPM_SERVICE_TYPE_REQUEST,
+            20,
+            RPM_MSG_TYPE_MESSAGE_ID,
+            4,
+            7,
+            RPM_MSG_TYPE_ERROR,
+            0,
+        ]);
+        assert_eq!(decode_rpm_ack(&empty_error, 7), Err(AckError::InvalidErrorLength));
     }
 }

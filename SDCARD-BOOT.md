@@ -310,8 +310,12 @@ esclave RPM d'EBI est `slv` id 0 et l'horloge BIMC est `clk2` id 0. L'OPP GPU à
 320 MHz exige VDDCX `rwcx` id 0 au niveau low-SVS 64 et contribue pour
 1 068 359 kHz au maximum BIMC agrégé dans chaque contexte. Cette contribution
 doit être combinée avec celles des autres clients, jamais écrite seule comme un
-vote global. Huit tests supplémentaires couvrent les descripteurs, conversions,
-bornes et dépassements.
+vote global. Quinze tests hôtes couvrent les descripteurs, conversions, bornes,
+dépassements, mots exacts des requêtes RPM de 40/44 octets et décodage strict des
+réponses. Ce dernier n'accepte un acquittement `msg#` correspondant qu'après
+validation de toutes les longueurs et de tous les enregistrements ; identifiant
+absent, dupliqué ou différent, erreur RPM `err` et type inconnu sont rejetés. La
+sérialisation n'effectue aucune opération de transport.
 
 Un plan de handshake GLINK distinct reste purement descriptif, sans exécuteur
 matériel. Son constructeur refuse tout head/tail AP2R ou R2AP non nul avant de

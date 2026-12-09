@@ -60,7 +60,7 @@ rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/rpm_msg_ram_plan.rs 
   -o build-output/nox-rpm-msg-ram-plan-tests
 build-output/nox-rpm-msg-ram-plan-tests
 
-printf '\n== Pure SM6225 GPU RPM resource-plan tests ==\n'
+printf '\n== Pure SM6225 GPU RPM resource/packet-plan tests ==\n'
 rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/rpm_gpu_path_plan.rs \
   -o build-output/nox-rpm-gpu-path-plan-tests
 build-output/nox-rpm-gpu-path-plan-tests
