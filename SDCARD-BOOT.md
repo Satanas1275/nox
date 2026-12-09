@@ -313,6 +313,19 @@ doit être combinée avec celles des autres clients, jamais écrite seule comme 
 vote global. Huit tests supplémentaires couvrent les descripteurs, conversions,
 bornes et dépassements.
 
+Un plan de handshake GLINK distinct reste purement descriptif, sans exécuteur
+matériel. Son constructeur refuse tout head/tail AP2R ou R2AP non nul avant de
+produire l'action initiale VERSION(1). Il encode OPEN(lcid=1, "rpm_requests"),
+accepte les deux ordres d'arrivée de l'OPEN distant et de l'OPEN_ACK local, puis
+produit l'OPEN_ACK du canal distant. Versions ou features non prises en charge,
+mauvais nom ou identifiant de canal, doublons, trames de données et commandes
+inattendues provoquent un échec terminal ; Nox ne vide jamais une trame RX
+inconnue. Ce plan ne contient aucune écriture FIFO/MMIO, doorbell APCS, boucle de
+timeout ou requête de ressource RPM. Douze tests hôtes couvrent ses mots exacts,
+le décodage borné, le garde-fou des FIFO vierges et les deux ordres d'ouverture.
+Son exécution physique reste bloquée tant que l'image en lecture seule ci-dessus
+n'a pas prouvé que les deux FIFO sont intactes.
+
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
 Elle vérifie la convention SMC64, la disponibilité des commandes PAS

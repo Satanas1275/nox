@@ -384,7 +384,18 @@ This is an early kernel, **not a complete operating system yet**.
   VDDCX `rwcx` id 0 at low-SVS level 64 and contributes 1,068,359 kHz to the
   provider-wide BIMC maximum in each context. That contribution must be combined
   with other clients, not written as an autonomous global vote. Eight additional
-  host tests cover these descriptors, conversions, clamping and overflow.
+  host tests cover these descriptors, conversions, clamping and overflow. A separate
+  pure GLINK handshake plan is also present, with no hardware executor. Its
+  constructor rejects any nonzero AP2R/R2AP head or tail before producing the
+  initial VERSION(1) action. It encodes OPEN(lcid=1, "rpm_requests"), accepts
+  either arrival order for the remote OPEN and local OPEN_ACK, and emits the
+  remote-channel OPEN_ACK. Unsupported versions/features, wrong channel names or
+  IDs, duplicates, data frames and unexpected commands fail terminally; Nox never
+  purges an unknown RX frame. The plan contains no FIFO/MMIO write, APCS doorbell,
+  timeout loop or RPM resource request. Twelve host tests cover its exact wire
+  words, bounded decoding, untouched-FIFO gate and both opening orders. Physical
+  execution remains blocked until the read-only image above proves both FIFOs
+  untouched.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
@@ -501,8 +512,9 @@ selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 17 DMA0 overlay/cursor
 planning/guard tests, 14 read-only GPUCC decoding/RCG-planning tests, five pure
 CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, eight
-read-only RPM message-RAM tests, eight pure GPU RPM resource-plan tests, five
-SCM query-only descriptor tests, seven pure zap PAS-planning tests, 16 Adreno
+read-only RPM message-RAM tests, eight pure GPU RPM resource-plan tests, 12 pure
+RPM GLINK handshake-plan tests, five SCM query-only descriptor tests, seven pure
+zap PAS-planning tests, 16 Adreno
 PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six
 Adreno-SMMU planning tests, six Adreno firmware metadata tests, eight Qualcomm
 MDT layout tests, 11 FocalTech decoder
