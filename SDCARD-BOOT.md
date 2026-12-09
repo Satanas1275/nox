@@ -299,8 +299,12 @@ invalides, dupliquées ou absentes et la détection des en-têtes utilisés.
 Les artefacts `build-output/nox-boot-rpm-readonly-v1.img` et
 `build-output/nox-kernel-rpm-readonly-v1.elf` ont respectivement les SHA-256
 `44ddf2f326b1d3a5dd237a75d9fecc44512e19a840182e9f25c4f349fafb0b6b` et
-`e72ef8ecfc0a54511644b6b2365674a8177fa7ee85418ccbcdf4a69ea6d77ad3`. Cette
-image n'a pas encore été exécutée physiquement.
+`e72ef8ecfc0a54511644b6b2365674a8177fa7ee85418ccbcdf4a69ea6d77ad3`. Son
+exécution physique du 2026-12-09 a décodé 10 entrées de TOC, AP2R à `0x200` et
+R2AP à `0x900`, avec une zone de données de `0x6f8` chacune ; les quatre mots
+head/tail étaient nuls. Le verdict kernel `BOTH FIFOS UNTOUCHED=TRUE` exige ces
+quatre zéros et lève la contradiction des chiffres OCR de la transcription photo.
+Aucun handshake ni aucune écriture n'a suivi.
 
 Un plan de ressources pur, sans transport ni exécution matérielle, consigne le
 mappage exact : `sm6225.dtsi` inclut `qcom,sm6115.h` et sélectionne
@@ -317,18 +321,17 @@ validation de toutes les longueurs et de tous les enregistrements ; identifiant
 absent, dupliqué ou différent, erreur RPM `err` et type inconnu sont rejetés. La
 sérialisation n'effectue aucune opération de transport.
 
-Un plan de handshake GLINK distinct reste purement descriptif, sans exécuteur
-matériel. Son constructeur refuse tout head/tail AP2R ou R2AP non nul avant de
+Un plan de handshake GLINK distinct fournit la machine d'état de contrôle. Son
+constructeur refuse tout head/tail AP2R ou R2AP non nul avant de
 produire l'action initiale VERSION(1). Il encode OPEN(lcid=1, "rpm_requests"),
 accepte les deux ordres d'arrivée de l'OPEN distant et de l'OPEN_ACK local, puis
 produit l'OPEN_ACK du canal distant. Versions ou features non prises en charge,
 mauvais nom ou identifiant de canal, doublons, trames de données et commandes
 inattendues provoquent un échec terminal ; Nox ne vide jamais une trame RX
-inconnue. Ce plan ne contient aucune écriture FIFO/MMIO, doorbell APCS, boucle de
-timeout ou requête de ressource RPM. Douze tests hôtes couvrent ses mots exacts,
-le décodage borné, le garde-fou des FIFO vierges et les deux ordres d'ouverture.
-Son exécution physique reste bloquée tant que l'image en lecture seule ci-dessus
-n'a pas prouvé que les deux FIFO sont intactes. L'état ouvert conserve l'identifiant
+inconnue. Ce plan pur ne contient lui-même aucune écriture FIFO/MMIO, doorbell
+APCS, boucle de timeout ou requête de ressource RPM. Treize tests hôtes couvrent
+ses mots exacts, le dimensionnement et le décodage bornés des trames, le garde-fou
+des FIFO vierges et les deux ordres d'ouverture. L'état ouvert conserve l'identifiant
 du canal distant pour router les réponses. Un plan de transport pur calcule les
 disponibilités TX/RX avec wrap-around, réserve des écritures alignées en gardant
 une case libre, décrit les copies en deux segments et valide la consommation RX
@@ -345,8 +348,33 @@ en attente lors de la validation. Seule une trame complète, non fragmentée, su
 ce canal et avec un `msg#` correspondant sans erreur produit une complétion et
 sa longueur alignée de consommation RX. Mauvais canal ou identifiant, erreur RPM
 et fragment ne donnent ni complétion ni autorisation d'avancer RX. Sept tests
-d'intégration couvrent ce chemin combiné ; leur harnais hôte exécute 45 tests en
-incluant les suites des modules sous-jacents. Aucun exécuteur n'est ajouté.
+d'intégration couvrent ce chemin combiné ; leur harnais hôte exécute 46 tests en
+incluant les suites des modules sous-jacents. La variante de handshake seul
+ci-dessous n'invoque pas ce pipeline de transactions de ressources.
+
+La variante exclusive `NOX_RPM_HANDSHAKE_PROBE=1 ./build.sh sm6225 release`
+exécute uniquement le contrôle GLINK. À chaque boot, elle refait l'inventaire
+borné, exige quatre compteurs FIFO nuls et les relit immédiatement avant la
+première écriture. Elle envoie VERSION(1), traite VERSION ou VERSION_ACK, ouvre
+`rpm_requests` sur LCID 1, acquitte le canal distant et s'arrête dès que les deux
+conditions d'ouverture sont réunies. Les phases version et ouverture ont chacune
+une borne de 1000 polls. Les copies AP2R utilisent deux segments validés avec
+wrap, `dsb sy`, publication du head, puis uniquement le bit mailbox RPM 0 à
+l'adresse physique `0x0f111008` (base globale `0x0f111000`, offset IPC 8). Le tail
+R2AP n'avance qu'après validation de l'événement et réussite de toutes les
+réponses requises. Trames inconnues, malformées, fragmentées ou de données ne
+sont jamais purgées ; erreur et timeout n'entraînent aucun retry. Cette image
+n'appelle aucun exécuteur TX_DATA, requête VDDCX/EBI/BIMC, RCG, SMMU, zap ou PM4,
+et s'arrête avant DPU, tactile et microSD. Huit tests de session couvrent les deux
+ordres d'ouverture, les wraps TX/RX, le refus initial d'une FIFO utilisée, les
+trames inconnues ou tronquées, la conservation RX après échec de réponse et le
+budget exact de timeout ; leur harnais combiné exécute 40 tests.
+
+Les artefacts `build-output/nox-boot-rpm-handshake-v1.img` et
+`build-output/nox-kernel-rpm-handshake-v1.elf` ont respectivement les SHA-256
+`1daaaa8cf887e8d9de5d75a8e8f8fc508379138eb61f6217076eb66bf47dcaa7` et
+`b9fc04bb5f50c841b5943deb3c58f970a625918773e13d31e6556149d1695b`. Cette image
+est construite et testée sur hôte, mais n'a pas encore été exécutée physiquement.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

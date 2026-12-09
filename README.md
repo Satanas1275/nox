@@ -376,7 +376,11 @@ This is an early kernel, **not a complete operating system yet**.
   `44ddf2f326b1d3a5dd237a75d9fecc44512e19a840182e9f25c4f349fafb0b6b`) and
   `build-output/nox-kernel-rpm-readonly-v1.elf` (SHA-256
   `e72ef8ecfc0a54511644b6b2365674a8177fa7ee85418ccbcdf4a69ea6d77ad3`).
-  This image has not yet run on the phone. A separate pure resource plan now
+  Its physical run on 2026-12-09 decoded 10 TOC entries, AP2R at `0x200` and
+  R2AP at `0x900`, both with data size `0x6f8`; all four head/tail words were
+  zero. The kernel's `BOTH FIFOS UNTOUCHED=TRUE` verdict requires those four
+  zeroes and resolves contradictory OCR digits in the phone-photo transcription.
+  No handshake or write followed. A separate pure resource plan now
   records the exact DT mapping without sending requests: `sm6225.dtsi` includes
   `qcom,sm6115.h` and selects `qcom,sm6115-bimc`, so gfx-mem is BIMC node 4 to
   EBI node 6. The GPU-virtual IDs 0/165/266 do not apply. The EBI RPM slave
@@ -389,17 +393,16 @@ This is an early kernel, **not a complete operating system yet**.
   matching `msg#` acknowledgement only after checking all lengths and records;
   absent, duplicate or mismatched IDs, RPM `err` records and unknown types fail.
   Serialization performs no transport operation. A separate
-  pure GLINK handshake plan is also present, with no hardware executor. Its
+  pure GLINK handshake plan supplies the control state machine. Its
   constructor rejects any nonzero AP2R/R2AP head or tail before producing the
   initial VERSION(1) action. It encodes OPEN(lcid=1, "rpm_requests"), accepts
   either arrival order for the remote OPEN and local OPEN_ACK, and emits the
   remote-channel OPEN_ACK. Unsupported versions/features, wrong channel names or
   IDs, duplicates, data frames and unexpected commands fail terminally; Nox never
-  purges an unknown RX frame. The plan contains no FIFO/MMIO write, APCS doorbell,
-  timeout loop or RPM resource request. Twelve host tests cover its exact wire
-  words, bounded decoding, untouched-FIFO gate and both opening orders. Physical
-  execution remains blocked until the read-only image above proves both FIFOs
-  untouched. The opened state retains the remote channel ID for response routing.
+  purges an unknown RX frame. The plan itself contains no FIFO/MMIO write, APCS
+  doorbell, timeout loop or RPM resource request. Thirteen host tests cover its
+  exact wire words, bounded frame sizing/decoding, untouched-FIFO gate and both
+  opening orders. The opened state retains the remote channel ID for response routing.
   A separate pure transport plan computes wrapped TX/RX availability, reserves
   aligned writes with one free slot, describes two-segment copies and validates
   complete RX consumption. It encodes single-fragment TX_DATA on local channel 1
@@ -414,8 +417,30 @@ This is an early kernel, **not a complete operating system yet**.
   unfragmented frame on that channel with a matching, error-free `msg#` yields a
   completion and its aligned RX consumption length. Wrong channels/IDs, RPM
   errors and fragments return no completion and no permission to advance RX.
-  Seven integration tests cover the combined path; their host harness runs 45
-  tests including the underlying module suites. No executor is added.
+  Seven integration tests cover the combined path; their host harness runs 46
+  tests including the underlying module suites. The handshake-only image below
+  does not invoke this resource-transaction pipeline.
+- `NOX_RPM_HANDSHAKE_PROBE=1 ./build.sh sm6225 release` builds a separate,
+  exclusive GLINK control-only diagnostic. It repeats the bounded inventory on
+  every boot, requires all four FIFO counters to be zero, and reads them again
+  immediately before the first write. It sends VERSION(1), negotiates VERSION or
+  VERSION_ACK, opens `rpm_requests` on LCID 1, acknowledges the remote channel,
+  and stops after both open conditions hold. Two independent 1000-poll budgets
+  bound version and opening waits. AP2R copies use validated two-segment wrap
+  handling, `dsb sy`, head publication, then only APCS mailbox bit 0 at physical
+  `0x0f111008` (global base `0x0f111000`, IPC offset 8). R2AP tail advances only
+  after a valid event and every required response succeed. Unknown, malformed,
+  fragmented or data frames are not purged; errors and timeouts have no retry.
+  This image contains no executor call for TX_DATA, VDDCX/EBI/BIMC requests, RCG,
+  SMMU, zap or PM4, and halts before DPU, touch and microSD. Eight session tests
+  cover both opening orders, TX/RX wrap, initial used-FIFO rejection, unknown and
+  truncated frames, failed-response preservation and the exact timeout budget;
+  their combined harness runs 40 tests. Archived artifacts are
+  `build-output/nox-boot-rpm-handshake-v1.img` (SHA-256
+  `1daaaa8cf887e8d9de5d75a8e8f8fc508379138eb61f6217076eb66bf47dcaa7`) and
+  `build-output/nox-kernel-rpm-handshake-v1.elf` (SHA-256
+  `b9fc04bb5f50c841b5943deb3c58f970a625918773e13d31e6556149d1695b`).
+  This image is built and host-tested but has not yet run on the phone.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
@@ -532,9 +557,10 @@ selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 17 DMA0 overlay/cursor
 planning/guard tests, 14 read-only GPUCC decoding/RCG-planning tests, five pure
 CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, eight
-read-only RPM message-RAM tests, 15 pure GPU RPM resource/packet-plan tests, 12 pure
+read-only RPM message-RAM tests, 15 pure GPU RPM resource/packet-plan tests, 13 pure
 RPM GLINK handshake-plan tests, 11 pure RPM GLINK transport-plan tests, seven
-end-to-end RPM pipeline integration tests, five SCM query-only descriptor tests,
+end-to-end RPM pipeline integration tests (46 in their combined harness), eight
+bounded RPM GLINK session tests (40 in their combined harness), five SCM query-only descriptor tests,
 seven pure
 zap PAS-planning tests, 16 Adreno
 PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six

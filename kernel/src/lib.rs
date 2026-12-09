@@ -66,7 +66,7 @@ compile_error!("rpm_probe requires the physical sm6225 target");
         feature = "scm_probe"
     )
 ))]
-compile_error!("the read-only RPM probe is exclusive with DPU, GPUCC and SCM diagnostics");
+compile_error!("RPM diagnostics are exclusive with DPU, GPUCC and SCM diagnostics");
 
 pub mod arch;
 pub mod mm;
@@ -143,7 +143,54 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
 
         #[cfg(not(feature = "gfx_test"))]
         {
-        #[cfg(feature = "rpm_probe")]
+        #[cfg(feature = "rpm_handshake_probe")]
+        {
+            use arch::aarch64::drivers::rpm_glink;
+
+            fb_println!("[ .. ] RPM GLINK handshake only; 1000 polls per phase");
+            fb_println!("       Fresh FIFO guard; VERSION/OPEN rpm_requests; no TX_DATA");
+            fb_println!("       No VDDCX/EBI/BIMC vote, GPU clock, SMMU or zap");
+            match rpm_glink::handshake_only() {
+                Ok(report) => {
+                    fb_console::set_color(fb_console::GREEN);
+                    fb_println!("[DONE] RPM GLINK rpm_requests channel open");
+                    fb_console::set_color(fb_console::WHITE);
+                    fb_println!(
+                        "       RCID={} LCID=1; entries={} AP2R={:#x}/{:#x} R2AP={:#x}/{:#x}",
+                        report.remote_channel_id,
+                        report.initial.declared_entries,
+                        report.initial.tx.offset,
+                        report.initial.tx.size,
+                        report.initial.rx.offset,
+                        report.initial.rx.size
+                    );
+                    fb_println!(
+                        "       Polls version={} open={}; frames TX={} RX={}",
+                        report.version_polls,
+                        report.open_polls,
+                        report.tx_frames,
+                        report.rx_frames
+                    );
+                    fb_println!(
+                        "       Final AP2R head={:#x} R2AP tail={:#x}; no resource request sent",
+                        report.final_tx_head,
+                        report.final_rx_tail
+                    );
+                }
+                Err(error) => {
+                    fb_console::set_color(fb_console::RED);
+                    fb_println!("[STOP] RPM GLINK handshake-only: {:?}", error);
+                    fb_console::set_color(fb_console::WHITE);
+                    fb_println!("       No retry, FIFO purge or resource vote followed");
+                    fb_println!("       Reboot through ABL before any new handshake attempt");
+                }
+            }
+            fb_println!("       Handshake probe halts before DPU, touch and microSD");
+            loop {
+                unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };
+            }
+        }
+        #[cfg(all(feature = "rpm_probe", not(feature = "rpm_handshake_probe")))]
         {
             use arch::aarch64::drivers::rpm_msg_ram;
 

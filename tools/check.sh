@@ -80,6 +80,11 @@ rustc --edition=2024 --test tools/rpm_pipeline_plan_tests.rs \
   -o build-output/nox-rpm-pipeline-plan-tests
 build-output/nox-rpm-pipeline-plan-tests
 
+printf '\n== Bounded resource-free RPM GLINK session tests ==\n'
+rustc --edition=2024 --test tools/rpm_glink_session_plan_tests.rs \
+  -o build-output/nox-rpm-glink-session-plan-tests
+build-output/nox-rpm-glink-session-plan-tests
+
 printf '\n== Qualcomm SCM query-only descriptor tests ==\n'
 rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/qcom_scm_plan.rs \
   -o build-output/nox-qcom-scm-plan-tests
@@ -135,6 +140,9 @@ printf '\n== Topaz production image ==\n'
 
 printf '\n== Topaz read-only RPM message-RAM diagnostic build ==\n'
 NOX_RPM_PROBE=1 ./build.sh sm6225 release
+
+printf '\n== Topaz bounded RPM GLINK handshake-only diagnostic build ==\n'
+NOX_RPM_HANDSHAKE_PROBE=1 ./build.sh sm6225 release
 
 printf '\n== Topaz bounded GPU power diagnostic build ==\n'
 NOX_GPU_POWER_PROBE=1 ./build.sh sm6225 release

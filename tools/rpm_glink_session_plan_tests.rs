@@ -1,0 +1,243 @@
+// Host-only execution tests for the resource-free RPM GLINK control session.
+
+#[path = "../kernel/src/arch/aarch64/drivers/rpm_glink_handshake_plan.rs"]
+mod rpm_glink_handshake_plan;
+#[path = "../kernel/src/arch/aarch64/drivers/rpm_glink_session_plan.rs"]
+mod rpm_glink_session_plan;
+#[path = "../kernel/src/arch/aarch64/drivers/rpm_glink_transport_plan.rs"]
+mod rpm_glink_transport_plan;
+#[path = "../kernel/src/arch/aarch64/drivers/rpm_msg_ram_plan.rs"]
+mod rpm_msg_ram_plan;
+
+#[cfg(test)]
+mod tests {
+    use super::rpm_glink_handshake_plan::{
+        CMD_OPEN, DecodeError, HandshakeError, OPEN_REQUEST, Phase, VERSION_ACK, VERSION_REQUEST,
+        command_word, open_ack,
+    };
+    use super::rpm_glink_session_plan::{Io, PHASE_TIMEOUT_POLLS, SessionError, run};
+    use super::rpm_glink_transport_plan::RingError;
+    use super::rpm_msg_ram_plan::{FIFO_AP2R, FIFO_R2AP, MESSAGE_RAM_BYTES, TOC_MAGIC, TOC_OFFSET};
+
+    const TX_OFFSET: u64 = 0x200;
+    const RX_OFFSET: u64 = 0x400;
+
+    struct Fake {
+        words: Vec<u32>,
+        ring_size: u32,
+        scripts: Vec<(u32, Vec<u32>)>,
+        next_script: usize,
+        consume_tx: bool,
+        doorbells: u32,
+        waits: u32,
+        syncs: u32,
+        writes: Vec<(u64, u32)>,
+    }
+
+    impl Fake {
+        fn new(ring_size: u32) -> Self {
+            let mut fake = Self {
+                words: vec![0; MESSAGE_RAM_BYTES as usize / 4],
+                ring_size,
+                scripts: Vec::new(),
+                next_script: 0,
+                consume_tx: true,
+                doorbells: 0,
+                waits: 0,
+                syncs: 0,
+                writes: Vec::new(),
+            };
+            fake.put(TOC_OFFSET, TOC_MAGIC);
+            fake.put(TOC_OFFSET + 4, 2);
+            fake.put(TOC_OFFSET + 8, FIFO_AP2R);
+            fake.put(TOC_OFFSET + 12, TX_OFFSET as u32);
+            fake.put(TOC_OFFSET + 16, ring_size);
+            fake.put(TOC_OFFSET + 20, FIFO_R2AP);
+            fake.put(TOC_OFFSET + 24, RX_OFFSET as u32);
+            fake.put(TOC_OFFSET + 28, ring_size);
+            fake
+        }
+
+        fn get(&self, offset: u64) -> u32 {
+            self.words[offset as usize / 4]
+        }
+
+        fn put(&mut self, offset: u64, value: u32) {
+            self.words[offset as usize / 4] = value;
+        }
+
+        fn respond(&mut self, doorbell: u32, words: &[u32]) {
+            self.scripts.push((doorbell, words.to_vec()));
+        }
+
+        fn queue_rx(&mut self, words: &[u32]) {
+            let tail = self.get(RX_OFFSET);
+            let head = self.get(RX_OFFSET + 4);
+            let available = if head >= tail {
+                head - tail
+            } else {
+                self.ring_size - tail + head
+            };
+            assert!(words.len() as u32 * 4 <= self.ring_size - available);
+            for (index, word) in words.iter().enumerate() {
+                let at = (head as usize + index * 4) % self.ring_size as usize;
+                self.put(RX_OFFSET + 8 + at as u64, *word);
+            }
+            self.put(
+                RX_OFFSET + 4,
+                (head as usize + words.len() * 4) as u32 % self.ring_size,
+            );
+        }
+    }
+
+    impl Io for Fake {
+        fn read32(&mut self, offset: u64) -> u32 {
+            self.get(offset)
+        }
+
+        fn write32(&mut self, offset: u64, value: u32) {
+            self.writes.push((offset, value));
+            self.put(offset, value);
+        }
+
+        fn sync(&mut self) {
+            self.syncs += 1;
+        }
+
+        fn doorbell(&mut self) {
+            self.doorbells += 1;
+            if self.consume_tx {
+                let head = self.get(TX_OFFSET + 4);
+                self.put(TX_OFFSET, head);
+            }
+            while self.next_script < self.scripts.len()
+                && self.scripts[self.next_script].0 == self.doorbells
+            {
+                let frame = self.scripts[self.next_script].1.clone();
+                self.next_script += 1;
+                self.queue_rx(&frame);
+            }
+        }
+
+        fn wait_1ms(&mut self) {
+            self.waits += 1;
+        }
+    }
+
+    fn remote_open(remote_channel_id: u16) -> [u32; 6] {
+        let mut frame = OPEN_REQUEST;
+        frame[0] = command_word(CMD_OPEN, remote_channel_id);
+        frame
+    }
+
+    #[test]
+    fn version_ack_open_ack_then_remote_open_completes_without_data() {
+        let mut fake = Fake::new(64);
+        fake.respond(1, &VERSION_ACK);
+        fake.respond(2, &open_ack(1));
+        fake.respond(2, &remote_open(7));
+        let report = run(&mut fake).unwrap();
+        assert_eq!(report.remote_channel_id, 7);
+        assert_eq!(report.tx_frames, 3);
+        assert_eq!(report.rx_frames, 3);
+        assert_eq!(report.final_tx_head, 40);
+        assert_eq!(report.final_rx_tail, 40);
+        assert_eq!(fake.doorbells, 3);
+        assert_eq!(fake.waits, 0);
+        assert!(fake.writes.iter().all(|(offset, value)| {
+            *offset < TX_OFFSET || *offset >= TX_OFFSET + 8 + 64 || *value & 0xffff != 9
+        }));
+    }
+
+    #[test]
+    fn remote_version_and_open_before_ack_use_the_same_bounded_session() {
+        let mut fake = Fake::new(64);
+        fake.respond(1, &VERSION_REQUEST);
+        fake.respond(3, &remote_open(11));
+        fake.respond(3, &open_ack(1));
+        let report = run(&mut fake).unwrap();
+        assert_eq!(report.remote_channel_id, 11);
+        assert_eq!(report.tx_frames, 4);
+        assert_eq!(report.rx_frames, 3);
+        assert_eq!(fake.doorbells, 4);
+    }
+
+    #[test]
+    fn tiny_rings_exercise_tx_and_rx_wrap_without_aliasing() {
+        let mut fake = Fake::new(32);
+        fake.respond(1, &VERSION_REQUEST);
+        fake.respond(3, &remote_open(5));
+        fake.respond(4, &open_ack(1));
+        let report = run(&mut fake).unwrap();
+        assert_eq!(report.remote_channel_id, 5);
+        assert_eq!(report.tx_frames, 4);
+        assert_eq!(report.rx_frames, 3);
+        assert_eq!(report.final_tx_head, 16);
+        assert_eq!(report.final_rx_tail, 8);
+        assert_eq!(fake.get(RX_OFFSET), 8);
+    }
+
+    #[test]
+    fn any_initially_used_fifo_blocks_every_write_and_doorbell() {
+        let mut fake = Fake::new(64);
+        fake.put(RX_OFFSET + 4, 8);
+        assert_eq!(
+            run(&mut fake),
+            Err(SessionError::Handshake(HandshakeError::FifoNotUntouched))
+        );
+        assert!(fake.writes.is_empty());
+        assert_eq!(fake.doorbells, 0);
+    }
+
+    #[test]
+    fn unknown_frame_is_an_error_and_is_never_purged() {
+        let mut fake = Fake::new(64);
+        fake.respond(1, &[command_word(9, 1), 0]);
+        assert!(matches!(
+            run(&mut fake),
+            Err(SessionError::Decode(DecodeError::UnsupportedCommand(9)))
+        ));
+        assert_eq!(fake.get(RX_OFFSET), 0);
+        assert_eq!(fake.get(RX_OFFSET + 4), 8);
+        assert_eq!(fake.doorbells, 1);
+    }
+
+    #[test]
+    fn truncated_frame_does_not_wait_or_advance_rx() {
+        let mut fake = Fake::new(64);
+        fake.respond(1, &[VERSION_REQUEST[0]]);
+        assert_eq!(
+            run(&mut fake),
+            Err(SessionError::TruncatedFrame {
+                available: 4,
+                frame_len: 8,
+            })
+        );
+        assert_eq!(fake.get(RX_OFFSET), 0);
+        assert_eq!(fake.waits, 0);
+    }
+
+    #[test]
+    fn failed_response_write_leaves_the_triggering_frame_pending() {
+        let mut fake = Fake::new(32);
+        fake.consume_tx = false;
+        fake.respond(1, &VERSION_REQUEST);
+        assert_eq!(run(&mut fake), Err(SessionError::Ring(RingError::Full)));
+        assert_eq!(fake.get(RX_OFFSET), 0);
+        assert_eq!(fake.get(RX_OFFSET + 4), 8);
+        assert_eq!(fake.doorbells, 2);
+    }
+
+    #[test]
+    fn missing_version_response_stops_after_exactly_one_phase_budget() {
+        let mut fake = Fake::new(64);
+        assert_eq!(
+            run(&mut fake),
+            Err(SessionError::Timeout(Phase::AwaitVersion))
+        );
+        assert_eq!(fake.waits, PHASE_TIMEOUT_POLLS);
+        assert_eq!(fake.doorbells, 1);
+        assert_eq!(fake.get(TX_OFFSET + 4), 8);
+        assert_eq!(fake.get(RX_OFFSET), 0);
+    }
+}

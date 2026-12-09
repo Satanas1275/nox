@@ -65,6 +65,26 @@ pub enum DecodeError {
     NonzeroPadding,
 }
 
+/// Determine the complete FIFO size from the first two words. Unknown commands,
+/// malformed OPEN lengths and data frames are rejected before a consumer can
+/// advance its tail. The result is at most 24 bytes for this strict dialect.
+pub fn control_frame_len(header: &[u32; 2]) -> Result<usize, DecodeError> {
+    match header[0] as u16 {
+        CMD_VERSION | CMD_VERSION_ACK | CMD_OPEN_ACK => Ok(8),
+        CMD_OPEN => {
+            if header[1] >> 16 != 0 {
+                return Err(DecodeError::NonzeroParameter);
+            }
+            let name_len = header[1] & 0xffff;
+            if name_len == 0 || name_len as usize > MAX_NAME_BYTES {
+                return Err(DecodeError::InvalidNameLength(name_len));
+            }
+            Ok((8 + name_len as usize + 7) & !7)
+        }
+        command => Err(DecodeError::UnsupportedCommand(command)),
+    }
+}
+
 /// Decode exactly one control frame, including its aligned padding. Data frames
 /// and unknown commands are rejected rather than consumed or silently discarded.
 pub fn decode_frame(words: &[u32]) -> Result<Event, DecodeError> {
@@ -73,6 +93,10 @@ pub fn decode_frame(words: &[u32]) -> Result<Event, DecodeError> {
     }
     let command = words[0] as u16;
     let parameter = (words[0] >> 16) as u16;
+    let frame_len = control_frame_len(&[words[0], words[1]])?;
+    if words.len() * 4 != frame_len {
+        return Err(DecodeError::WrongLength);
+    }
     match command {
         CMD_VERSION | CMD_VERSION_ACK => {
             if words.len() != 2 {
@@ -358,6 +382,25 @@ mod tests {
     }
 
     #[test]
+    fn frame_header_sizes_are_bounded_before_fifo_consumption() {
+        assert_eq!(control_frame_len(&VERSION_REQUEST), Ok(8));
+        assert_eq!(control_frame_len(&VERSION_ACK), Ok(8));
+        assert_eq!(control_frame_len(&open_ack(1)), Ok(8));
+        assert_eq!(
+            control_frame_len(&[OPEN_REQUEST[0], OPEN_REQUEST[1]]),
+            Ok(24)
+        );
+        assert_eq!(
+            control_frame_len(&[command_word(CMD_OPEN, 1), 17]),
+            Err(DecodeError::InvalidNameLength(17))
+        );
+        assert_eq!(
+            control_frame_len(&[command_word(9, 1), 0]),
+            Err(DecodeError::UnsupportedCommand(9))
+        );
+    }
+
+    #[test]
     fn decoder_rejects_truncation_bad_lengths_and_unknown_commands() {
         assert_eq!(decode_frame(&[0]), Err(DecodeError::TooShort));
         assert_eq!(
@@ -370,10 +413,7 @@ mod tests {
         );
         let mut open = OPEN_REQUEST;
         open[1] = 17;
-        assert_eq!(
-            decode_frame(&open),
-            Err(DecodeError::InvalidNameLength(17))
-        );
+        assert_eq!(decode_frame(&open), Err(DecodeError::InvalidNameLength(17)));
     }
 
     #[test]
@@ -435,10 +475,7 @@ mod tests {
             Ok(Action::None)
         );
         assert!(!ack_first.is_open());
-        assert_eq!(
-            ack_first.handle(remote_open(9)),
-            Ok(Action::SendOpenAck(9))
-        );
+        assert_eq!(ack_first.handle(remote_open(9)), Ok(Action::SendOpenAck(9)));
         assert!(ack_first.is_open());
         assert_eq!(ack_first.remote_channel_id(), Some(9));
 
@@ -461,10 +498,7 @@ mod tests {
     #[test]
     fn remote_open_may_arrive_while_version_is_pending() {
         let mut handshake = Handshake::new(0, 0, 0, 0).unwrap();
-        assert_eq!(
-            handshake.handle(remote_open(3)),
-            Ok(Action::SendOpenAck(3))
-        );
+        assert_eq!(handshake.handle(remote_open(3)), Ok(Action::SendOpenAck(3)));
         assert_eq!(handshake.handle(VERSION_REPLY), Ok(Action::SendOpen));
         assert!(!handshake.is_open());
         assert_eq!(
@@ -494,7 +528,10 @@ mod tests {
             let mut handshake = Handshake::new(0, 0, 0, 0).unwrap();
             assert!(handshake.handle(event).is_err());
             assert_eq!(handshake.phase(), Phase::Failed);
-            assert_eq!(handshake.handle(VERSION_REPLY), Err(HandshakeError::Finished));
+            assert_eq!(
+                handshake.handle(VERSION_REPLY),
+                Err(HandshakeError::Finished)
+            );
         }
 
         let mut wrong_name = after_version();
@@ -524,7 +561,10 @@ mod tests {
             }),
             Ok(Action::None)
         );
-        assert_eq!(complete.handle(VERSION_REPLY), Err(HandshakeError::Finished));
+        assert_eq!(
+            complete.handle(VERSION_REPLY),
+            Err(HandshakeError::Finished)
+        );
         assert!(complete.is_open());
     }
 }

@@ -55,6 +55,8 @@ gpu_bus_probe = ["gpucc_probe"]
 scm_probe = []
 # Read-only RPM GLINK message-RAM TOC/FIFO inventory; no handshake or doorbell.
 rpm_probe = []
+# Fresh-FIFO GLINK v1/open diagnostic only; no TX_DATA or RPM resource vote.
+rpm_handshake_probe = ["rpm_probe"]
 
 [profile.dev]
 panic = "abort"

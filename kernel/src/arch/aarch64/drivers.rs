@@ -26,6 +26,10 @@ pub mod rpm_glink_handshake_plan;
 pub mod rpm_glink_transport_plan;
 #[cfg(feature = "rpm_probe")]
 pub mod rpm_pipeline_plan;
+#[cfg(feature = "rpm_handshake_probe")]
+pub mod rpm_glink_session_plan;
+#[cfg(feature = "rpm_handshake_probe")]
+pub mod rpm_glink;
 pub mod interrupt;
 pub mod dpu;
 mod dpu_plan;
