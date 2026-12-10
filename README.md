@@ -400,7 +400,7 @@ This is an early kernel, **not a complete operating system yet**.
   remote-channel OPEN_ACK. Unsupported versions/features, wrong channel names or
   IDs, duplicates, data frames and unexpected commands fail terminally; Nox never
   purges an unknown RX frame. The plan itself contains no FIFO/MMIO write, APCS
-  doorbell, timeout loop or RPM resource request. Thirteen host tests cover its
+  doorbell, timeout loop or RPM resource request. Fourteen host tests cover its
   exact wire words, bounded frame sizing/decoding, untouched-FIFO gate and both
   opening orders. The opened state retains the remote channel ID for response routing.
   A separate pure transport plan computes wrapped TX/RX availability, reserves
@@ -435,12 +435,22 @@ This is an early kernel, **not a complete operating system yet**.
   SMMU, zap or PM4, and halts before DPU, touch and microSD. Eight session tests
   cover both opening orders, TX/RX wrap, initial used-FIFO rejection, unknown and
   truncated frames, failed-response preservation and the exact timeout budget;
-  their combined harness runs 40 tests. Archived artifacts are
+  their combined harness runs 41 tests. Archived v1 artifacts are
   `build-output/nox-boot-rpm-handshake-v1.img` (SHA-256
   `1daaaa8cf887e8d9de5d75a8e8f8fc508379138eb61f6217076eb66bf47dcaa7`) and
   `build-output/nox-kernel-rpm-handshake-v1.elf` (SHA-256
   `b9fc04bb5f50c841b5943deb3c58f970a625918773e13d31e6556149d1695b`).
-  This image is built and host-tested but has not yet run on the phone.
+  Its physical run on 2026-12-09 stopped with `HANDSHAKE(UnexpectedEvent)`;
+  no retry, FIFO purge or resource vote followed. That error did not identify
+  the offending control event, so no protocol relaxation is inferred from it.
+  Diagnostic v2 keeps the same state machine and adds the exact phase and event
+  kind to this error. Its archived artifacts are
+  `build-output/nox-boot-rpm-handshake-diag-v2.img` (SHA-256
+  `d7acd2e7fc7774a9a1268e0201add9c4d74dac291a6073fee17108fd6440da00`) and
+  `build-output/nox-kernel-rpm-handshake-diag-v2.elf` (SHA-256
+  `a529489adfdd83c782971ff12c4e118d07702356fee0d7fb0ce4b12546881122`).
+  It was sent through `fastboot boot` on 2026-12-10; the successful transfer
+  does not establish the on-device handshake result.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
@@ -557,10 +567,10 @@ selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 17 DMA0 overlay/cursor
 planning/guard tests, 14 read-only GPUCC decoding/RCG-planning tests, five pure
 CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, eight
-read-only RPM message-RAM tests, 15 pure GPU RPM resource/packet-plan tests, 13 pure
+read-only RPM message-RAM tests, 15 pure GPU RPM resource/packet-plan tests, 14 pure
 RPM GLINK handshake-plan tests, 11 pure RPM GLINK transport-plan tests, seven
 end-to-end RPM pipeline integration tests (46 in their combined harness), eight
-bounded RPM GLINK session tests (40 in their combined harness), five SCM query-only descriptor tests,
+bounded RPM GLINK session tests (41 in their combined harness), five SCM query-only descriptor tests,
 seven pure
 zap PAS-planning tests, 16 Adreno
 PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six

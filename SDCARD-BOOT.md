@@ -329,7 +329,7 @@ produit l'OPEN_ACK du canal distant. Versions ou features non prises en charge,
 mauvais nom ou identifiant de canal, doublons, trames de données et commandes
 inattendues provoquent un échec terminal ; Nox ne vide jamais une trame RX
 inconnue. Ce plan pur ne contient lui-même aucune écriture FIFO/MMIO, doorbell
-APCS, boucle de timeout ou requête de ressource RPM. Treize tests hôtes couvrent
+APCS, boucle de timeout ou requête de ressource RPM. Quatorze tests hôtes couvrent
 ses mots exacts, le dimensionnement et le décodage bornés des trames, le garde-fou
 des FIFO vierges et les deux ordres d'ouverture. L'état ouvert conserve l'identifiant
 du canal distant pour router les réponses. Un plan de transport pur calcule les
@@ -368,13 +368,23 @@ n'appelle aucun exécuteur TX_DATA, requête VDDCX/EBI/BIMC, RCG, SMMU, zap ou P
 et s'arrête avant DPU, tactile et microSD. Huit tests de session couvrent les deux
 ordres d'ouverture, les wraps TX/RX, le refus initial d'une FIFO utilisée, les
 trames inconnues ou tronquées, la conservation RX après échec de réponse et le
-budget exact de timeout ; leur harnais combiné exécute 40 tests.
+budget exact de timeout ; leur harnais combiné exécute 41 tests.
 
-Les artefacts `build-output/nox-boot-rpm-handshake-v1.img` et
+Les artefacts v1 `build-output/nox-boot-rpm-handshake-v1.img` et
 `build-output/nox-kernel-rpm-handshake-v1.elf` ont respectivement les SHA-256
 `1daaaa8cf887e8d9de5d75a8e8f8fc508379138eb61f6217076eb66bf47dcaa7` et
-`b9fc04bb5f50c841b5943deb3c58f970a625918773e13d31e6556149d1695b`. Cette image
-est construite et testée sur hôte, mais n'a pas encore été exécutée physiquement.
+`b9fc04bb5f50c841b5943deb3c58f970a625918773e13d31e6556149d1695b`. Son exécution
+physique du 2026-12-09 s'est arrêtée sur `HANDSHAKE(UnexpectedEvent)`, sans retry,
+purge de FIFO ni vote de ressource. Cette erreur ne nommait pas l'événement de
+contrôle fautif : aucun assouplissement du protocole n'en est déduit. La v2 de
+diagnostic conserve la même machine d'états et ajoute la phase exacte et le type
+d'événement à cette erreur. Ses artefacts sont
+`build-output/nox-boot-rpm-handshake-diag-v2.img` (SHA-256
+`d7acd2e7fc7774a9a1268e0201add9c4d74dac291a6073fee17108fd6440da00`) et
+`build-output/nox-kernel-rpm-handshake-diag-v2.elf` (SHA-256
+`a529489adfdd83c782971ff12c4e118d07702356fee0d7fb0ce4b12546881122`).
+Elle a été transmise par `fastboot boot` le 2026-12-10 ; la réussite du transfert
+ne constitue pas un résultat du handshake sur le téléphone.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

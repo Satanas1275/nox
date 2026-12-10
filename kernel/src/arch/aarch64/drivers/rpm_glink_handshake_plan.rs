@@ -55,6 +55,25 @@ pub enum Event {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EventKind {
+    Version,
+    VersionAck,
+    Open,
+    OpenAck,
+}
+
+impl Event {
+    pub const fn kind(&self) -> EventKind {
+        match self {
+            Self::Version { .. } => EventKind::Version,
+            Self::VersionAck { .. } => EventKind::VersionAck,
+            Self::Open { .. } => EventKind::Open,
+            Self::OpenAck { .. } => EventKind::OpenAck,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DecodeError {
     TooShort,
     WrongLength,
@@ -179,7 +198,7 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HandshakeError {
     FifoNotUntouched,
-    UnexpectedEvent,
+    UnexpectedEvent { phase: Phase, event: EventKind },
     UnsupportedVersion(u16),
     UnsupportedFeatures(u32),
     WrongChannel,
@@ -251,7 +270,10 @@ impl Handshake {
         match event {
             Event::Version { version, features } => {
                 if self.phase != Phase::AwaitVersion {
-                    return Err(HandshakeError::UnexpectedEvent);
+                    return Err(HandshakeError::UnexpectedEvent {
+                        phase: self.phase,
+                        event: event.kind(),
+                    });
                 }
                 Self::check_version(version, features)?;
                 self.phase = Phase::AwaitOpen;
@@ -259,7 +281,10 @@ impl Handshake {
             }
             Event::VersionAck { version, features } => {
                 if self.phase != Phase::AwaitVersion {
-                    return Err(HandshakeError::UnexpectedEvent);
+                    return Err(HandshakeError::UnexpectedEvent {
+                        phase: self.phase,
+                        event: event.kind(),
+                    });
                 }
                 Self::check_version(version, features)?;
                 self.phase = Phase::AwaitOpen;
@@ -271,7 +296,10 @@ impl Handshake {
                 name_len,
             } => {
                 if self.phase != Phase::AwaitVersion && self.phase != Phase::AwaitOpen {
-                    return Err(HandshakeError::UnexpectedEvent);
+                    return Err(HandshakeError::UnexpectedEvent {
+                        phase: self.phase,
+                        event: event.kind(),
+                    });
                 }
                 if self.remote_open || &name[..name_len] != CHANNEL_NAME {
                     return Err(HandshakeError::WrongChannel);
@@ -283,7 +311,10 @@ impl Handshake {
             }
             Event::OpenAck { local_channel_id } => {
                 if self.phase != Phase::AwaitOpen {
-                    return Err(HandshakeError::UnexpectedEvent);
+                    return Err(HandshakeError::UnexpectedEvent {
+                        phase: self.phase,
+                        event: event.kind(),
+                    });
                 }
                 if local_channel_id != LOCAL_CHANNEL_ID || self.open_ack {
                     return Err(HandshakeError::WrongLocalChannel(local_channel_id));
@@ -508,6 +539,27 @@ mod tests {
             Ok(Action::None)
         );
         assert!(handshake.is_open());
+    }
+
+    #[test]
+    fn unexpected_event_reports_its_exact_phase_and_kind() {
+        let mut handshake = Handshake::new(0, 0, 0, 0).unwrap();
+        assert_eq!(
+            handshake.handle(Event::OpenAck { local_channel_id: 1 }),
+            Err(HandshakeError::UnexpectedEvent {
+                phase: Phase::AwaitVersion,
+                event: EventKind::OpenAck,
+            })
+        );
+
+        let mut handshake = after_version();
+        assert_eq!(
+            handshake.handle(VERSION_REPLY),
+            Err(HandshakeError::UnexpectedEvent {
+                phase: Phase::AwaitOpen,
+                event: EventKind::VersionAck,
+            })
+        );
     }
 
     #[test]
