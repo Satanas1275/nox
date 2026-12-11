@@ -326,12 +326,13 @@ constructeur refuse tout head/tail AP2R ou R2AP non nul avant de
 produire l'action initiale VERSION(1). Il encode OPEN(lcid=1, "rpm_requests"),
 accepte les deux ordres d'arrivée de l'OPEN distant et de l'OPEN_ACK local, puis
 produit l'OPEN_ACK du canal distant. Un VERSION_ACK identique reçu en doublon
-pendant l'ouverture est ignoré sans réponse. Les OPEN valides répétés sont
-acquittés et le dernier RCID est conservé pour ce diagnostic de contrôle ; un
-futur exécuteur de données devra conserver tous les RCID acquittés. Versions ou
-features non prises en charge, mauvais nom ou identifiant de canal, trames de
-données et commandes inattendues provoquent un échec terminal ; Nox ne vide
-jamais une trame RX inconnue. Ce plan pur ne contient lui-même aucune écriture
+pendant l'ouverture est ignoré sans réponse. Les OPEN RPM valides répétés sont
+acquittés et le dernier RCID RPM est conservé pour ce diagnostic de contrôle ; un
+futur exécuteur de données devra conserver tous les RCID RPM acquittés. Un OPEN
+valide pour un autre service est consommé sans acquittement ni changement de
+l'état RPM. Versions ou features non prises en charge, mauvais identifiant de
+canal local, trames de données et commandes inattendues provoquent un échec
+terminal ; Nox ne vide jamais une commande inconnue. Ce plan pur ne contient lui-même aucune écriture
 FIFO/MMIO, doorbell APCS, boucle de timeout ou requête de ressource RPM. Quinze
 tests hôtes couvrent ses mots exacts, le dimensionnement et le décodage bornés
 des trames, le garde-fou des FIFO vierges, les OPEN répétés et les deux ordres
@@ -370,8 +371,8 @@ sont jamais purgées ; erreur et timeout n'entraînent aucun retry. Cette image
 n'appelle aucun exécuteur TX_DATA, requête VDDCX/EBI/BIMC, RCG, SMMU, zap ou PM4,
 et s'arrête avant DPU, tactile et microSD. Dix tests de session couvrent les deux
 ordres d'ouverture, un VERSION_ACK dupliqué après OPEN sans nouvelle écriture TX,
-les OPEN répétés avec acquittement et dernier RCID, les wraps TX/RX, le refus
-initial d'une FIFO utilisée, les trames inconnues ou tronquées, la conservation
+un OPEN GLINK_SSR sans acquittement et avec conservation du RCID RPM, les wraps
+TX/RX, le refus initial d'une FIFO utilisée, les trames inconnues ou tronquées, la conservation
 RX après échec de réponse et le budget exact de timeout ; leur harnais combiné
 exécute 44 tests.
 
@@ -403,12 +404,20 @@ artefacts sont `build-output/nox-boot-rpm-handshake-diag-v4.img` (SHA-256
 `build-output/nox-kernel-rpm-handshake-diag-v4.elf` (SHA-256
 `dcfdcc1c0884c282bca6c4164fb5a3fb2111a635b1ae68bd47c125fcbccb95c0`).
 Son exécution physique du 2026-12-11 a identifié `DuplicateOpen` pour le RCID 2
-suivi du RCID 3. La v5 acquitte chaque OPEN valide pour le même nom de canal,
-conserve le dernier RCID pour le rapport et refuse toujours tout nom différent.
-Ses artefacts sont `build-output/nox-boot-rpm-handshake-diag-v5.img` (SHA-256
+suivi du RCID 3, mais cette erreur ne conservait pas le nom du second canal. La
+v5 acquittait les OPEN répétés uniquement pour le nom RPM et refusait les autres
+services. Son exécution physique a ensuite identifié le RCID 3 comme `GLINK_SSR`,
+de longueur 10 ; aucun OPEN_ACK n'a été envoyé pour ce service. Ses artefacts sont
+`build-output/nox-boot-rpm-handshake-diag-v5.img` (SHA-256
 `59b4b3650cdaaebf94ed29b36f4dd617674ce8938a679b38a1e8a826bfba707f`) et
 `build-output/nox-kernel-rpm-handshake-diag-v5.elf` (SHA-256
 `c655997ca6b350269252b0be0d9ed06799e6fff4478fe522284a504b56fa6b99`).
+La v6 consomme un OPEN valide d'un autre service sans acquittement ni changement
+de l'état RPM, en conservant le RCID RPM 2. Ses artefacts sont
+`build-output/nox-boot-rpm-handshake-diag-v6.img` (SHA-256
+`cfd549dc4e2a0bd7eb22640f5ef9c1927ff17e17fa9a5a57aa924a561727fb65`) et
+`build-output/nox-kernel-rpm-handshake-diag-v6.elf` (SHA-256
+`d3ee7355a2752031e8bd3b7587f06a64d40f889eefb66c63297d089cfb9950cc`).
 Elle a été transmise par `fastboot boot` le 2026-12-11 ; son résultat physique
 n'est pas encore enregistré.
 

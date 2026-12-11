@@ -73,31 +73,6 @@ impl Event {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub struct ChannelName {
-    bytes: [u8; MAX_NAME_BYTES],
-    len: usize,
-}
-
-impl ChannelName {
-    const fn new(bytes: [u8; MAX_NAME_BYTES], len: usize) -> Self {
-        Self { bytes, len }
-    }
-}
-
-impl core::fmt::Debug for ChannelName {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let text_len = self.len.saturating_sub(1).min(self.bytes.len());
-        match core::str::from_utf8(&self.bytes[..text_len]) {
-            Ok(name) => core::fmt::Debug::fmt(name, formatter),
-            Err(_) => formatter
-                .debug_list()
-                .entries(&self.bytes[..text_len])
-                .finish(),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DecodeError {
     TooShort,
@@ -226,11 +201,6 @@ pub enum HandshakeError {
     UnexpectedEvent { phase: Phase, event: EventKind },
     UnsupportedVersion(u16),
     UnsupportedFeatures(u32),
-    WrongChannel {
-        remote_channel_id: u16,
-        name_len: usize,
-        name: ChannelName,
-    },
     WrongLocalChannel(u16),
     Finished,
 }
@@ -336,16 +306,15 @@ impl Handshake {
                     });
                 }
                 if &name[..name_len] != CHANNEL_NAME {
-                    return Err(HandshakeError::WrongChannel {
-                        remote_channel_id,
-                        name_len,
-                        name: ChannelName::new(name, name_len),
-                    });
+                    // Other services share this transport. A well-formed OPEN
+                    // for one of them is not an RPM-channel failure: consume it
+                    // without an ACK or any change to the RPM opening state.
+                    return Ok(Action::None);
                 }
-                // Both references acknowledge every valid OPEN for this name.
-                // Linux also replaces the channel's current RCID with the most
-                // recently received one. A future data executor must retain all
-                // acknowledged IDs; this control-only report keeps the latest.
+                // Acknowledge every valid OPEN for the RPM name. Linux replaces
+                // the channel's current RCID with the most recently received
+                // one. A future data executor must retain all acknowledged RPM
+                // IDs; this control-only report keeps the latest.
                 self.remote_open = true;
                 self.remote_channel_id = Some(remote_channel_id);
                 self.finish_if_ready();
@@ -391,14 +360,18 @@ mod tests {
         features: 0,
     };
 
-    fn remote_open(remote_channel_id: u16) -> Event {
+    fn remote_open_named(remote_channel_id: u16, channel_name: &[u8]) -> Event {
         let mut name = [0; MAX_NAME_BYTES];
-        name[..CHANNEL_NAME.len()].copy_from_slice(CHANNEL_NAME);
+        name[..channel_name.len()].copy_from_slice(channel_name);
         Event::Open {
             remote_channel_id,
             name,
-            name_len: CHANNEL_NAME.len(),
+            name_len: channel_name.len(),
         }
+    }
+
+    fn remote_open(remote_channel_id: u16) -> Event {
+        remote_open_named(remote_channel_id, CHANNEL_NAME)
     }
 
     fn after_version() -> Handshake {
@@ -639,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_negotiation_and_wrong_channel_are_terminal() {
+    fn unsupported_negotiation_and_wrong_local_channel_are_terminal() {
         for event in [
             Event::VersionAck {
                 version: 0,
@@ -661,42 +634,25 @@ mod tests {
                 Err(HandshakeError::Finished)
             );
         }
-
-        let mut wrong_name = after_version();
-        assert_eq!(
-            wrong_name.handle(remote_open(2)),
-            Ok(Action::SendOpenAck(2))
-        );
-        let mut event = remote_open(4);
-        if let Event::Open { name, .. } = &mut event {
-            name[0] = b'X';
-        }
-        let error = wrong_name.handle(event);
-        assert!(matches!(
-            error,
-            Err(HandshakeError::WrongChannel {
-                remote_channel_id: 4,
-                name_len: 13,
-                ..
-            })
-        ));
-        let diagnostic = std::format!("{error:?}");
-        assert!(diagnostic.contains("\"Xpm_requests\""));
-        assert_eq!(wrong_name.phase(), Phase::Failed);
     }
 
     #[test]
-    fn repeated_remote_open_uses_latest_id_and_post_open_is_finished() {
+    fn unrelated_open_is_ignored_and_repeated_rpm_open_uses_latest_id() {
         let mut complete = after_version();
         assert_eq!(
             complete.handle(remote_open(2)),
             Ok(Action::SendOpenAck(2))
         );
         assert_eq!(
-            complete.handle(remote_open(3)),
-            Ok(Action::SendOpenAck(3))
+            complete.handle(remote_open_named(3, b"GLINK_SSR\0")),
+            Ok(Action::None)
         );
-        assert_eq!(complete.remote_channel_id(), Some(3));
+        assert_eq!(complete.remote_channel_id(), Some(2));
+        assert_eq!(
+            complete.handle(remote_open(4)),
+            Ok(Action::SendOpenAck(4))
+        );
+        assert_eq!(complete.remote_channel_id(), Some(4));
         assert!(!complete.is_open());
         assert_eq!(
             complete.handle(Event::OpenAck {

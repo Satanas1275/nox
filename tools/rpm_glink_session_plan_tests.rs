@@ -124,10 +124,19 @@ mod tests {
         }
     }
 
-    fn remote_open(remote_channel_id: u16) -> [u32; 6] {
+    fn remote_open_named(remote_channel_id: u16, name: &[u8]) -> [u32; 6] {
         let mut frame = OPEN_REQUEST;
         frame[0] = command_word(CMD_OPEN, remote_channel_id);
+        frame[1] = name.len() as u32;
+        frame[2..].fill(0);
+        for (index, byte) in name.iter().enumerate() {
+            frame[2 + index / 4] |= (*byte as u32) << ((index % 4) * 8);
+        }
         frame
+    }
+
+    fn remote_open(remote_channel_id: u16) -> [u32; 6] {
+        remote_open_named(remote_channel_id, b"rpm_requests\0")
     }
 
     #[test]
@@ -167,20 +176,20 @@ mod tests {
     }
 
     #[test]
-    fn repeated_remote_open_is_acknowledged_and_reports_latest_rcid() {
+    fn unrelated_glink_ssr_open_is_consumed_without_ack() {
         let mut fake = Fake::new(128);
         fake.respond(1, &VERSION_ACK);
         fake.respond(2, &VERSION_ACK);
         fake.respond(2, &remote_open(2));
-        fake.respond(2, &remote_open(3));
+        fake.respond(2, &remote_open_named(3, b"GLINK_SSR\0"));
         fake.respond(2, &open_ack(1));
         let report = run(&mut fake).unwrap();
-        assert_eq!(report.remote_channel_id, 3);
-        assert_eq!(report.tx_frames, 4);
+        assert_eq!(report.remote_channel_id, 2);
+        assert_eq!(report.tx_frames, 3);
         assert_eq!(report.rx_frames, 5);
-        assert_eq!(report.final_tx_head, 48);
+        assert_eq!(report.final_tx_head, 40);
         assert_eq!(report.final_rx_tail, 72);
-        assert_eq!(fake.doorbells, 4);
+        assert_eq!(fake.doorbells, 3);
         assert_eq!(fake.waits, 0);
     }
 

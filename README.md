@@ -398,11 +398,12 @@ This is an early kernel, **not a complete operating system yet**.
   initial VERSION(1) action. It encodes OPEN(lcid=1, "rpm_requests"), accepts
   either arrival order for the remote OPEN and local OPEN_ACK, and emits the
   remote-channel OPEN_ACK. An identical duplicate VERSION_ACK while opening is a
-  no-op. Repeated valid OPEN events are acknowledged and the latest RCID is kept
-  for this control-only report; a future data executor must retain every
-  acknowledged RCID. Unsupported versions/features, wrong channel names or IDs,
-  data frames and unexpected commands fail terminally. Nox never purges an
-  unknown RX frame. The plan itself contains no FIFO/MMIO write, APCS doorbell,
+  no-op. Repeated valid RPM OPEN events are acknowledged and the latest RPM RCID
+  is kept for this control-only report; a future data executor must retain every
+  acknowledged RPM RCID. A well-formed OPEN for another service is consumed
+  without an ACK or RPM-state change. Unsupported versions/features, wrong local
+  channel IDs, data frames and unexpected commands fail terminally. Nox never
+  purges an unknown command. The plan itself contains no FIFO/MMIO write, APCS doorbell,
   timeout loop or RPM resource request. Fifteen host tests cover its exact wire
   words, bounded frame sizing/decoding, untouched-FIFO gate, repeated OPEN and
   both opening orders.
@@ -437,8 +438,8 @@ This is an early kernel, **not a complete operating system yet**.
   This image contains no executor call for TX_DATA, VDDCX/EBI/BIMC requests, RCG,
   SMMU, zap or PM4, and halts before DPU, touch and microSD. Ten session tests
   cover both opening orders, a duplicate VERSION_ACK after OPEN without new TX,
-  repeated OPEN acknowledgements with the latest RCID, TX/RX wrap, initial
-  used-FIFO rejection, unknown and truncated frames, failed-response preservation
+  an unrelated GLINK_SSR OPEN without ACK and with the RPM RCID retained, TX/RX
+  wrap, initial used-FIFO rejection, unknown and truncated frames, failed-response preservation
   and the exact timeout budget; their combined harness runs 44 tests. Archived
   v1 artifacts are
   `build-output/nox-boot-rpm-handshake-v1.img` (SHA-256
@@ -469,12 +470,20 @@ This is an early kernel, **not a complete operating system yet**.
   `build-output/nox-kernel-rpm-handshake-diag-v4.elf` (SHA-256
   `dcfdcc1c0884c282bca6c4164fb5a3fb2111a635b1ae68bd47c125fcbccb95c0`).
   Its physical run on 2026-12-11 identified `DuplicateOpen` for RCID 2 followed
-  by RCID 3. Diagnostic v5 acknowledges every valid OPEN for the same channel,
-  reports the latest RCID and still rejects a different name. Its artifacts are
+  by RCID 3, but that error did not record the second channel name. Diagnostic
+  v5 acknowledged repeated OPEN events only for the RPM name and rejected other
+  services. Its physical run then identified RCID 3 as `GLINK_SSR`, name length
+  10; no OPEN_ACK was sent for that service. Its artifacts are
   `build-output/nox-boot-rpm-handshake-diag-v5.img` (SHA-256
   `59b4b3650cdaaebf94ed29b36f4dd617674ce8938a679b38a1e8a826bfba707f`) and
   `build-output/nox-kernel-rpm-handshake-diag-v5.elf` (SHA-256
   `c655997ca6b350269252b0be0d9ed06799e6fff4478fe522284a504b56fa6b99`).
+  Diagnostic v6 consumes a well-formed unrelated OPEN without an ACK or RPM-state
+  change, preserving RPM RCID 2. Its artifacts are
+  `build-output/nox-boot-rpm-handshake-diag-v6.img` (SHA-256
+  `cfd549dc4e2a0bd7eb22640f5ef9c1927ff17e17fa9a5a57aa924a561727fb65`) and
+  `build-output/nox-kernel-rpm-handshake-diag-v6.elf` (SHA-256
+  `d3ee7355a2752031e8bd3b7587f06a64d40f889eefb66c63297d089cfb9950cc`).
   It was sent through `fastboot boot` on 2026-12-11; its physical result is not
   yet recorded.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
