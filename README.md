@@ -484,8 +484,11 @@ This is an early kernel, **not a complete operating system yet**.
   `cfd549dc4e2a0bd7eb22640f5ef9c1927ff17e17fa9a5a57aa924a561727fb65`) and
   `build-output/nox-kernel-rpm-handshake-diag-v6.elf` (SHA-256
   `d3ee7355a2752031e8bd3b7587f06a64d40f889eefb66c63297d089cfb9950cc`).
-  It was sent through `fastboot boot` on 2026-12-11; its physical result is not
-  yet recorded.
+  Its physical run on 2026-12-11 completed successfully: RPM RCID 2, LCID 1,
+  version/open polls 2/5, four TX and five RX frames, final AP2R head `0x30` and
+  R2AP tail `0x48`. The exact sequence was VERSION, a duplicate VERSION_ACK,
+  RPM OPEN 2, GLINK_SSR OPEN 3 and local OPEN_ACK. No resource request, retry or
+  FIFO purge followed, and the probe halted before DPU, touch and microSD.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

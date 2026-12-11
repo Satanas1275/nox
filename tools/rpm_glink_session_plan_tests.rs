@@ -178,18 +178,18 @@ mod tests {
     #[test]
     fn unrelated_glink_ssr_open_is_consumed_without_ack() {
         let mut fake = Fake::new(128);
-        fake.respond(1, &VERSION_ACK);
-        fake.respond(2, &VERSION_ACK);
-        fake.respond(2, &remote_open(2));
-        fake.respond(2, &remote_open_named(3, b"GLINK_SSR\0"));
-        fake.respond(2, &open_ack(1));
+        fake.respond(1, &VERSION_REQUEST);
+        fake.respond(3, &VERSION_ACK);
+        fake.respond(3, &remote_open(2));
+        fake.respond(3, &remote_open_named(3, b"GLINK_SSR\0"));
+        fake.respond(3, &open_ack(1));
         let report = run(&mut fake).unwrap();
         assert_eq!(report.remote_channel_id, 2);
-        assert_eq!(report.tx_frames, 3);
+        assert_eq!(report.tx_frames, 4);
         assert_eq!(report.rx_frames, 5);
-        assert_eq!(report.final_tx_head, 40);
+        assert_eq!(report.final_tx_head, 48);
         assert_eq!(report.final_rx_tail, 72);
-        assert_eq!(fake.doorbells, 3);
+        assert_eq!(fake.doorbells, 4);
         assert_eq!(fake.waits, 0);
     }
 

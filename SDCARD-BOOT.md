@@ -418,8 +418,11 @@ de l'état RPM, en conservant le RCID RPM 2. Ses artefacts sont
 `cfd549dc4e2a0bd7eb22640f5ef9c1927ff17e17fa9a5a57aa924a561727fb65`) et
 `build-output/nox-kernel-rpm-handshake-diag-v6.elf` (SHA-256
 `d3ee7355a2752031e8bd3b7587f06a64d40f889eefb66c63297d089cfb9950cc`).
-Elle a été transmise par `fastboot boot` le 2026-12-11 ; son résultat physique
-n'est pas encore enregistré.
+Son exécution physique du 2026-12-11 a réussi : RCID RPM 2, LCID 1, polls
+version/open 2/5, quatre trames TX et cinq RX, head AP2R final `0x30` et tail
+R2AP final `0x48`. La séquence exacte était VERSION, VERSION_ACK dupliqué, OPEN
+RPM 2, OPEN GLINK_SSR 3 puis OPEN_ACK local. Aucune requête de ressource, retry
+ou purge de FIFO n'a suivi, et la sonde s'est arrêtée avant DPU, tactile et microSD.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
