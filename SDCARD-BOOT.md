@@ -448,11 +448,15 @@ tactile et microSD. Les artefacts v2 corrigés sont
 `build-output/nox-kernel-rpm-vddcx-enable-v2.elf` (SHA-256
 `2a710da231ee86f9b749b56a1c094452341c2fb1239d5d7b2a714e9a4dfb2fa5`).
 Deux builds release ont produit des hashes identiques et toute la suite hôte/QEMU
-a réussi. Cette image v2 n'a pas encore été exécutée physiquement ; un futur
-acquittement prouverait une transaction RPM, pas le power-up complet ni le rendu
-Adreno. La v1, jamais bootée, ne drainait pas les contrôles en file : elle est
-remplacée et ne doit pas être testée. Pour essayer la v2 sans flash, téléphone
-en fastboot :
+a réussi. L'exécution physique du 2026-12-11 via `fastboot boot` a renvoyé
+`[DONE]` : RCID 2, LCID 1, `msg#=1`, réponse FIFO de 40 octets, polls
+version/open/request 2/5/2 et cinq trames TX/six RX. Cela prouve l'acquittement
+exact de l'enable actif, pas le power-up complet, les horloges ni le rendu GPU.
+Aucun autre vote ni accès GPU n'a suivi. La transcription OCR des head/tail
+finaux était incohérente avec le modèle hôte déterministe ; ces deux valeurs ne
+sont donc pas enregistrées comme exactes. La v1, jamais bootée, ne drainait pas
+les contrôles en file : elle est remplacée et ne doit pas être testée. Pour
+reproduire la v2 sans flash, téléphone en fastboot :
 
 ```bash
 fastboot boot build-output/nox-boot-rpm-vddcx-enable-v2.img

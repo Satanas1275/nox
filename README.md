@@ -511,9 +511,15 @@ This is an early kernel, **not a complete operating system yet**.
   `dccde857e2949c10ee9449d6e8b03492a705a502bb14925416fd1f8fd6206959`) and
   `build-output/nox-kernel-rpm-vddcx-enable-v2.elf` (SHA-256
   `2a710da231ee86f9b749b56a1c094452341c2fb1239d5d7b2a714e9a4dfb2fa5`).
-  Two release builds produced identical hashes. All host and QEMU checks passed;
-  this v2 image has not yet been run on the physical phone. The unbooted v1
-  artifacts lacked the queued-control drain and are superseded; do not test them.
+  Two release builds produced identical hashes. All host and QEMU checks passed.
+  Its physical `fastboot boot` run on 2026-12-11 returned `[DONE]`: RCID 2,
+  LCID 1, `msg#=1`, a 40-byte response FIFO frame, version/open/request polls
+  2/5/2 and five TX/six RX frames. This proves one exact active-enable RPM
+  acknowledgement, not GPU power, clocks or rendering. No further vote or GPU
+  action followed. An OCR transcription of the final head/tail values was
+  inconsistent with the deterministic host model and is not recorded as exact.
+  The unbooted v1 artifacts lacked the queued-control drain and are superseded;
+  do not test them.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
