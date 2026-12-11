@@ -148,7 +148,7 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             use arch::aarch64::drivers::rpm_glink;
 
             fb_println!("[ .. ] RPM GLINK handshake only; 1000 polls per phase");
-            fb_println!("       Fresh guard; VERSION/OPEN; duplicate VERSION_ACK no-op; no TX_DATA");
+            fb_println!("       Fresh guard; duplicate VERSION_ACK no-op; OPEN error details; no TX_DATA");
             fb_println!("       No VDDCX/EBI/BIMC vote, GPU clock, SMMU or zap");
             match rpm_glink::handshake_only() {
                 Ok(report) => {

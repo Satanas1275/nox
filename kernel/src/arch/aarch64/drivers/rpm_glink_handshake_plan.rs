@@ -73,6 +73,31 @@ impl Event {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct ChannelName {
+    bytes: [u8; MAX_NAME_BYTES],
+    len: usize,
+}
+
+impl ChannelName {
+    const fn new(bytes: [u8; MAX_NAME_BYTES], len: usize) -> Self {
+        Self { bytes, len }
+    }
+}
+
+impl core::fmt::Debug for ChannelName {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let text_len = self.len.saturating_sub(1).min(self.bytes.len());
+        match core::str::from_utf8(&self.bytes[..text_len]) {
+            Ok(name) => core::fmt::Debug::fmt(name, formatter),
+            Err(_) => formatter
+                .debug_list()
+                .entries(&self.bytes[..text_len])
+                .finish(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DecodeError {
     TooShort,
@@ -201,7 +226,15 @@ pub enum HandshakeError {
     UnexpectedEvent { phase: Phase, event: EventKind },
     UnsupportedVersion(u16),
     UnsupportedFeatures(u32),
-    WrongChannel,
+    WrongChannel {
+        remote_channel_id: u16,
+        name_len: usize,
+        name: ChannelName,
+    },
+    DuplicateOpen {
+        previous_remote_channel_id: u16,
+        remote_channel_id: u16,
+    },
     WrongLocalChannel(u16),
     Finished,
 }
@@ -306,8 +339,18 @@ impl Handshake {
                         event: event.kind(),
                     });
                 }
-                if self.remote_open || &name[..name_len] != CHANNEL_NAME {
-                    return Err(HandshakeError::WrongChannel);
+                if let Some(previous_remote_channel_id) = self.remote_channel_id {
+                    return Err(HandshakeError::DuplicateOpen {
+                        previous_remote_channel_id,
+                        remote_channel_id,
+                    });
+                }
+                if &name[..name_len] != CHANNEL_NAME {
+                    return Err(HandshakeError::WrongChannel {
+                        remote_channel_id,
+                        name_len,
+                        name: ChannelName::new(name, name_len),
+                    });
                 }
                 self.remote_open = true;
                 self.remote_channel_id = Some(remote_channel_id);
@@ -630,7 +673,17 @@ mod tests {
         if let Event::Open { name, .. } = &mut event {
             name[0] = b'X';
         }
-        assert_eq!(wrong_name.handle(event), Err(HandshakeError::WrongChannel));
+        let error = wrong_name.handle(event);
+        assert!(matches!(
+            error,
+            Err(HandshakeError::WrongChannel {
+                remote_channel_id: 4,
+                name_len: 13,
+                ..
+            })
+        ));
+        let diagnostic = std::format!("{error:?}");
+        assert!(diagnostic.contains("\"Xpm_requests\""));
         assert_eq!(wrong_name.phase(), Phase::Failed);
     }
 
@@ -640,7 +693,10 @@ mod tests {
         assert!(duplicate.handle(remote_open(3)).is_ok());
         assert_eq!(
             duplicate.handle(remote_open(3)),
-            Err(HandshakeError::WrongChannel)
+            Err(HandshakeError::DuplicateOpen {
+                previous_remote_channel_id: 3,
+                remote_channel_id: 3,
+            })
         );
         assert_eq!(duplicate.phase(), Phase::Failed);
 

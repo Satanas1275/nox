@@ -391,6 +391,14 @@ aucune réponse supplémentaire n'est envoyée. Ses artefacts sont
 `7539978294c6e3aa50d809cfe530b871ebf4c10b61a267a44d18655ac399e50c`) et
 `build-output/nox-kernel-rpm-handshake-diag-v3.elf` (SHA-256
 `580d4f9970b1d857e2166c9b9c37d1e67201d9b8e8166eabb9463090640af3db`).
+Son exécution physique du 2026-12-11 a franchi le VERSION_ACK dupliqué puis
+s'est arrêtée sur `WrongChannel`, toujours sans retry, purge ni vote de ressource.
+La v4 conserve toutes les transitions et distingue `DuplicateOpen`, avec les deux
+identifiants de canal, de `WrongChannel`, avec le nom reçu et sa longueur. Ses
+artefacts sont `build-output/nox-boot-rpm-handshake-diag-v4.img` (SHA-256
+`d8c489f79e3b19301917e5419ad816584128dee67ed5c0c29d4b72a3308a1173`) et
+`build-output/nox-kernel-rpm-handshake-diag-v4.elf` (SHA-256
+`dcfdcc1c0884c282bca6c4164fb5a3fb2111a635b1ae68bd47c125fcbccb95c0`).
 Elle n'a pas encore été exécutée sur le téléphone physique.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
