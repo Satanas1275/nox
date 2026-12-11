@@ -397,10 +397,11 @@ This is an early kernel, **not a complete operating system yet**.
   constructor rejects any nonzero AP2R/R2AP head or tail before producing the
   initial VERSION(1) action. It encodes OPEN(lcid=1, "rpm_requests"), accepts
   either arrival order for the remote OPEN and local OPEN_ACK, and emits the
-  remote-channel OPEN_ACK. Unsupported versions/features, wrong channel names or
-  IDs, duplicates, data frames and unexpected commands fail terminally; Nox never
+  remote-channel OPEN_ACK. An identical duplicate VERSION_ACK while opening is a
+  no-op; unsupported versions/features, wrong channel names or IDs, duplicate
+  OPEN events, data frames and unexpected commands fail terminally. Nox never
   purges an unknown RX frame. The plan itself contains no FIFO/MMIO write, APCS
-  doorbell, timeout loop or RPM resource request. Fourteen host tests cover its
+  doorbell, timeout loop or RPM resource request. Fifteen host tests cover its
   exact wire words, bounded frame sizing/decoding, untouched-FIFO gate and both
   opening orders. The opened state retains the remote channel ID for response routing.
   A separate pure transport plan computes wrapped TX/RX availability, reserves
@@ -417,7 +418,7 @@ This is an early kernel, **not a complete operating system yet**.
   unfragmented frame on that channel with a matching, error-free `msg#` yields a
   completion and its aligned RX consumption length. Wrong channels/IDs, RPM
   errors and fragments return no completion and no permission to advance RX.
-  Seven integration tests cover the combined path; their host harness runs 46
+  Seven integration tests cover the combined path; their host harness runs 48
   tests including the underlying module suites. The handshake-only image below
   does not invoke this resource-transaction pipeline.
 - `NOX_RPM_HANDSHAKE_PROBE=1 ./build.sh sm6225 release` builds a separate,
@@ -432,25 +433,31 @@ This is an early kernel, **not a complete operating system yet**.
   after a valid event and every required response succeed. Unknown, malformed,
   fragmented or data frames are not purged; errors and timeouts have no retry.
   This image contains no executor call for TX_DATA, VDDCX/EBI/BIMC requests, RCG,
-  SMMU, zap or PM4, and halts before DPU, touch and microSD. Eight session tests
-  cover both opening orders, TX/RX wrap, initial used-FIFO rejection, unknown and
-  truncated frames, failed-response preservation and the exact timeout budget;
-  their combined harness runs 41 tests. Archived v1 artifacts are
+  SMMU, zap or PM4, and halts before DPU, touch and microSD. Nine session tests
+  cover both opening orders, a duplicate VERSION_ACK after OPEN without new TX,
+  TX/RX wrap, initial used-FIFO rejection, unknown and truncated frames,
+  failed-response preservation and the exact timeout budget; their combined
+  harness runs 43 tests. Archived v1 artifacts are
   `build-output/nox-boot-rpm-handshake-v1.img` (SHA-256
   `1daaaa8cf887e8d9de5d75a8e8f8fc508379138eb61f6217076eb66bf47dcaa7`) and
   `build-output/nox-kernel-rpm-handshake-v1.elf` (SHA-256
   `b9fc04bb5f50c841b5943deb3c58f970a625918773e13d31e6556149d1695b`).
   Its physical run on 2026-12-09 stopped with `HANDSHAKE(UnexpectedEvent)`;
-  no retry, FIFO purge or resource vote followed. That error did not identify
-  the offending control event, so no protocol relaxation is inferred from it.
-  Diagnostic v2 keeps the same state machine and adds the exact phase and event
-  kind to this error. Its archived artifacts are
+  no retry, FIFO purge or resource vote followed. Diagnostic v2 kept the same
+  state machine and enriched that error. Its physical run on 2026-12-11 reported
+  `UnexpectedEvent { phase: AwaitOpen, event: VersionAck }`. Its artifacts are
   `build-output/nox-boot-rpm-handshake-diag-v2.img` (SHA-256
   `d7acd2e7fc7774a9a1268e0201add9c4d74dac291a6073fee17108fd6440da00`) and
   `build-output/nox-kernel-rpm-handshake-diag-v2.elf` (SHA-256
   `a529489adfdd83c782971ff12c4e118d07702356fee0d7fb0ce4b12546881122`).
-  It was sent through `fastboot boot` on 2026-12-10; the successful transfer
-  does not establish the on-device handshake result.
+  Diagnostic v3 accepts only an identical VERSION_ACK during AwaitOpen as a
+  no-op, matching both reference implementations; mismatched negotiation remains
+  terminal and no extra response is sent. Its artifacts are
+  `build-output/nox-boot-rpm-handshake-diag-v3.img` (SHA-256
+  `7539978294c6e3aa50d809cfe530b871ebf4c10b61a267a44d18655ac399e50c`) and
+  `build-output/nox-kernel-rpm-handshake-diag-v3.elf` (SHA-256
+  `580d4f9970b1d857e2166c9b9c37d1e67201d9b8e8166eabb9463090640af3db`).
+  It has not yet been run on the physical phone.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
@@ -567,10 +574,10 @@ selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 17 DMA0 overlay/cursor
 planning/guard tests, 14 read-only GPUCC decoding/RCG-planning tests, five pure
 CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, eight
-read-only RPM message-RAM tests, 15 pure GPU RPM resource/packet-plan tests, 14 pure
+read-only RPM message-RAM tests, 15 pure GPU RPM resource/packet-plan tests, 15 pure
 RPM GLINK handshake-plan tests, 11 pure RPM GLINK transport-plan tests, seven
-end-to-end RPM pipeline integration tests (46 in their combined harness), eight
-bounded RPM GLINK session tests (41 in their combined harness), five SCM query-only descriptor tests,
+end-to-end RPM pipeline integration tests (48 in their combined harness), nine
+bounded RPM GLINK session tests (43 in their combined harness), five SCM query-only descriptor tests,
 seven pure
 zap PAS-planning tests, 16 Adreno
 PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six

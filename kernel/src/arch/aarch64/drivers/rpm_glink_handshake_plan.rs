@@ -280,15 +280,20 @@ impl Handshake {
                 Ok(Action::SendVersionAckAndOpen)
             }
             Event::VersionAck { version, features } => {
-                if self.phase != Phase::AwaitVersion {
-                    return Err(HandshakeError::UnexpectedEvent {
+                Self::check_version(version, features)?;
+                match self.phase {
+                    Phase::AwaitVersion => {
+                        self.phase = Phase::AwaitOpen;
+                        Ok(Action::SendOpen)
+                    }
+                    // The RPM may repeat an identical negotiation ACK after
+                    // OPEN. It is already satisfied and requires no response.
+                    Phase::AwaitOpen => Ok(Action::None),
+                    Phase::Open | Phase::Failed => Err(HandshakeError::UnexpectedEvent {
                         phase: self.phase,
                         event: event.kind(),
-                    });
+                    }),
                 }
-                Self::check_version(version, features)?;
-                self.phase = Phase::AwaitOpen;
-                Ok(Action::SendOpen)
             }
             Event::Open {
                 remote_channel_id,
@@ -554,12 +559,46 @@ mod tests {
 
         let mut handshake = after_version();
         assert_eq!(
-            handshake.handle(VERSION_REPLY),
+            handshake.handle(Event::Version {
+                version: 1,
+                features: 0,
+            }),
             Err(HandshakeError::UnexpectedEvent {
                 phase: Phase::AwaitOpen,
-                event: EventKind::VersionAck,
+                event: EventKind::Version,
             })
         );
+    }
+
+    #[test]
+    fn duplicate_version_ack_while_opening_is_an_exact_noop() {
+        let mut handshake = after_version();
+        assert_eq!(handshake.handle(VERSION_REPLY), Ok(Action::None));
+        assert_eq!(handshake.phase(), Phase::AwaitOpen);
+        assert_eq!(
+            handshake.handle(Event::OpenAck {
+                local_channel_id: 1,
+            }),
+            Ok(Action::None)
+        );
+        assert_eq!(handshake.handle(VERSION_REPLY), Ok(Action::None));
+        assert_eq!(handshake.handle(remote_open(9)), Ok(Action::SendOpenAck(9)));
+        assert!(handshake.is_open());
+
+        for event in [
+            Event::VersionAck {
+                version: 0,
+                features: 0,
+            },
+            Event::VersionAck {
+                version: 1,
+                features: 2,
+            },
+        ] {
+            let mut invalid = after_version();
+            assert!(invalid.handle(event).is_err());
+            assert_eq!(invalid.phase(), Phase::Failed);
+        }
     }
 
     #[test]
