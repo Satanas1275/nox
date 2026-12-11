@@ -1,5 +1,7 @@
 // Host-only execution tests for the resource-free RPM GLINK control session.
 
+#[path = "../kernel/src/arch/aarch64/drivers/rpm_gpu_path_plan.rs"]
+mod rpm_gpu_path_plan;
 #[path = "../kernel/src/arch/aarch64/drivers/rpm_glink_handshake_plan.rs"]
 mod rpm_glink_handshake_plan;
 #[path = "../kernel/src/arch/aarch64/drivers/rpm_glink_session_plan.rs"]
@@ -8,15 +10,26 @@ mod rpm_glink_session_plan;
 mod rpm_glink_transport_plan;
 #[path = "../kernel/src/arch/aarch64/drivers/rpm_msg_ram_plan.rs"]
 mod rpm_msg_ram_plan;
+#[path = "../kernel/src/arch/aarch64/drivers/rpm_pipeline_plan.rs"]
+mod rpm_pipeline_plan;
 
 #[cfg(test)]
 mod tests {
+    use super::rpm_gpu_path_plan::{
+        self, AckError, RPM_MSG_TYPE_ERROR, RPM_MSG_TYPE_MESSAGE_ID, RPM_SERVICE_TYPE_REQUEST,
+        vddcx_enable,
+    };
     use super::rpm_glink_handshake_plan::{
         CMD_OPEN, DecodeError, HandshakeError, OPEN_REQUEST, Phase, VERSION_ACK, VERSION_REQUEST,
         command_word, open_ack,
     };
-    use super::rpm_glink_session_plan::{Io, PHASE_TIMEOUT_POLLS, SessionError, run};
-    use super::rpm_glink_transport_plan::RingError;
+    use super::rpm_glink_session_plan::{
+        Io, PHASE_TIMEOUT_POLLS, SessionError, run, run_single_request,
+    };
+    use super::rpm_glink_transport_plan::{
+        CMD_TX_DATA, DataError, RingError, encode_tx_data,
+    };
+    use super::rpm_pipeline_plan::PipelineError;
     use super::rpm_msg_ram_plan::{FIFO_AP2R, FIFO_R2AP, MESSAGE_RAM_BYTES, TOC_MAGIC, TOC_OFFSET};
 
     const TX_OFFSET: u64 = 0x200;
@@ -137,6 +150,58 @@ mod tests {
 
     fn remote_open(remote_channel_id: u16) -> [u32; 6] {
         remote_open_named(remote_channel_id, b"rpm_requests\0")
+    }
+
+    fn physical_open(fake: &mut Fake) {
+        fake.respond(1, &VERSION_REQUEST);
+        fake.respond(3, &VERSION_ACK);
+        fake.respond(3, &remote_open(2));
+        fake.respond(3, &remote_open_named(3, b"GLINK_SSR\0"));
+        fake.respond(3, &open_ack(1));
+    }
+
+    fn rpm_ack(message_id: u32) -> [u32; 5] {
+        [
+            RPM_SERVICE_TYPE_REQUEST,
+            12,
+            RPM_MSG_TYPE_MESSAGE_ID,
+            4,
+            message_id,
+        ]
+    }
+
+    fn rpm_error(message_id: u32) -> [u32; 8] {
+        [
+            RPM_SERVICE_TYPE_REQUEST,
+            24,
+            RPM_MSG_TYPE_MESSAGE_ID,
+            4,
+            message_id,
+            RPM_MSG_TYPE_ERROR,
+            4,
+            u32::from_le_bytes(*b"bad\0"),
+        ]
+    }
+
+    fn rx_data(remote_channel_id: u16, payload: &[u32]) -> Vec<u32> {
+        let chunk_bytes = payload.len() * 4;
+        let fifo_bytes = (16 + chunk_bytes + 7) & !7;
+        let mut words = vec![0; fifo_bytes / 4];
+        words[0] = CMD_TX_DATA as u32 | ((remote_channel_id as u32) << 16);
+        words[2] = chunk_bytes as u32;
+        words[4..4 + payload.len()].copy_from_slice(payload);
+        words
+    }
+
+    fn enable_once(fake: &mut Fake) -> Result<super::rpm_glink_session_plan::TransactionReport, SessionError> {
+        run_single_request(fake, 1, vddcx_enable())
+    }
+
+    fn tx_head_writes(fake: &Fake) -> usize {
+        fake.writes
+            .iter()
+            .filter(|(offset, _)| *offset == TX_OFFSET + 4)
+            .count()
     }
 
     #[test]
@@ -283,5 +348,182 @@ mod tests {
         assert_eq!(fake.doorbells, 1);
         assert_eq!(fake.get(TX_OFFSET + 4), 8);
         assert_eq!(fake.get(RX_OFFSET), 0);
+    }
+
+    #[test]
+    fn physical_sequence_sends_one_enable_and_consumes_its_exact_ack() {
+        let mut fake = Fake::new(128);
+        physical_open(&mut fake);
+        fake.respond(5, &rx_data(2, &rpm_ack(1)));
+        let report = enable_once(&mut fake).unwrap();
+        assert_eq!(report.remote_channel_id, 2);
+        assert_eq!(report.message_id, 1);
+        assert_eq!(report.request_polls, 1);
+        assert_eq!(report.tx_frames, 5);
+        assert_eq!(report.rx_frames, 6);
+        assert_eq!(report.final_tx_head, 104);
+        assert_eq!(report.final_rx_tail, 112);
+        assert_eq!(report.response_fifo_bytes, 40);
+        assert_eq!(fake.doorbells, 5);
+        assert_eq!(fake.waits, 1);
+        assert_eq!(tx_head_writes(&fake), 5);
+
+        let expected = encode_tx_data(
+            rpm_gpu_path_plan::encode_rpm_request(1, vddcx_enable())
+                .unwrap()
+                .as_words(),
+        )
+        .unwrap();
+        for (index, word) in expected.as_words().iter().enumerate() {
+            assert_eq!(fake.get(TX_OFFSET + 8 + 48 + index as u64 * 4), *word);
+        }
+    }
+
+    #[test]
+    fn wrong_remote_channel_preserves_rx_and_never_resends() {
+        let mut fake = Fake::new(128);
+        physical_open(&mut fake);
+        fake.respond(5, &rx_data(3, &rpm_ack(1)));
+        assert_eq!(
+            enable_once(&mut fake),
+            Err(SessionError::Pipeline(PipelineError::Data(
+                DataError::WrongRemoteChannel {
+                    expected: 2,
+                    observed: 3,
+                }
+            )))
+        );
+        assert_eq!(fake.get(RX_OFFSET), 72);
+        assert_eq!(fake.get(RX_OFFSET + 4), 112);
+        assert_eq!(fake.get(TX_OFFSET + 4), 104);
+        assert_eq!(tx_head_writes(&fake), 5);
+        assert_eq!(fake.doorbells, 5);
+    }
+
+    #[test]
+    fn wrong_message_id_preserves_rx_and_never_resends() {
+        let mut fake = Fake::new(128);
+        physical_open(&mut fake);
+        fake.respond(5, &rx_data(2, &rpm_ack(2)));
+        assert_eq!(
+            enable_once(&mut fake),
+            Err(SessionError::Pipeline(PipelineError::Ack(
+                AckError::MessageIdMismatch {
+                    expected: 1,
+                    observed: 2,
+                }
+            )))
+        );
+        assert_eq!(fake.get(RX_OFFSET), 72);
+        assert_eq!(fake.get(RX_OFFSET + 4), 112);
+        assert_eq!(tx_head_writes(&fake), 5);
+        assert_eq!(fake.doorbells, 5);
+    }
+
+    #[test]
+    fn rpm_error_preserves_rx_and_never_resends() {
+        let mut fake = Fake::new(128);
+        physical_open(&mut fake);
+        fake.respond(5, &rx_data(2, &rpm_error(1)));
+        assert_eq!(
+            enable_once(&mut fake),
+            Err(SessionError::Pipeline(PipelineError::Ack(
+                AckError::RemoteError
+            )))
+        );
+        assert_eq!(fake.get(RX_OFFSET), 72);
+        assert_eq!(fake.get(RX_OFFSET + 4), 120);
+        assert_eq!(tx_head_writes(&fake), 5);
+        assert_eq!(fake.doorbells, 5);
+    }
+
+    #[test]
+    fn fragmented_response_preserves_rx_and_never_resends() {
+        let mut fake = Fake::new(128);
+        physical_open(&mut fake);
+        let mut response = rx_data(2, &rpm_ack(1));
+        response[3] = 4;
+        fake.respond(5, &response);
+        assert_eq!(
+            enable_once(&mut fake),
+            Err(SessionError::Pipeline(PipelineError::Data(
+                DataError::Fragmented(4)
+            )))
+        );
+        assert_eq!(fake.get(RX_OFFSET), 72);
+        assert_eq!(fake.get(RX_OFFSET + 4), 112);
+        assert_eq!(tx_head_writes(&fake), 5);
+        assert_eq!(fake.doorbells, 5);
+    }
+
+    #[test]
+    fn request_timeout_has_exact_budget_and_no_second_send() {
+        let mut fake = Fake::new(128);
+        physical_open(&mut fake);
+        assert_eq!(enable_once(&mut fake), Err(SessionError::RequestTimeout));
+        assert_eq!(fake.waits, PHASE_TIMEOUT_POLLS + 1);
+        assert_eq!(fake.get(RX_OFFSET), 72);
+        assert_eq!(fake.get(RX_OFFSET + 4), 72);
+        assert_eq!(fake.get(TX_OFFSET + 4), 104);
+        assert_eq!(tx_head_writes(&fake), 5);
+        assert_eq!(fake.doorbells, 5);
+    }
+
+    #[test]
+    fn repeated_rpm_open_blocks_any_resource_request() {
+        let mut fake = Fake::new(128);
+        fake.respond(1, &VERSION_REQUEST);
+        fake.respond(3, &VERSION_ACK);
+        fake.respond(3, &remote_open(2));
+        fake.respond(3, &remote_open(4));
+        fake.respond(3, &open_ack(1));
+        assert_eq!(
+            enable_once(&mut fake),
+            Err(SessionError::AmbiguousRemoteChannels)
+        );
+        assert_eq!(tx_head_writes(&fake), 5);
+        assert_eq!(fake.get(TX_OFFSET + 4), 56);
+        assert!(fake.writes.iter().all(|(offset, value)| {
+            *offset < TX_OFFSET || *offset >= TX_OFFSET + 8 + 128 || *value & 0xffff != 9
+        }));
+    }
+
+    #[test]
+    fn queued_open_after_channel_opens_is_drained_before_any_vote() {
+        let mut fake = Fake::new(128);
+        fake.respond(1, &VERSION_ACK);
+        fake.respond(2, &open_ack(1));
+        fake.respond(2, &remote_open(2));
+        fake.respond(3, &remote_open(4));
+        assert_eq!(
+            enable_once(&mut fake),
+            Err(SessionError::AmbiguousRemoteChannels)
+        );
+        assert_eq!(tx_head_writes(&fake), 4);
+        assert_eq!(fake.get(TX_OFFSET + 4), 48);
+        assert_eq!(fake.get(RX_OFFSET), 64);
+        assert_eq!(fake.get(RX_OFFSET + 4), 64);
+        assert_eq!(fake.doorbells, 4);
+        assert!(fake.writes.iter().all(|(offset, value)| {
+            *offset < TX_OFFSET || *offset >= TX_OFFSET + 8 + 128 || *value & 0xffff != 9
+        }));
+    }
+
+    #[test]
+    fn truncated_data_header_preserves_rx_and_never_resends() {
+        let mut fake = Fake::new(128);
+        physical_open(&mut fake);
+        fake.respond(5, &[CMD_TX_DATA as u32 | (2 << 16), 0]);
+        assert_eq!(
+            enable_once(&mut fake),
+            Err(SessionError::TruncatedFrame {
+                available: 8,
+                frame_len: 16,
+            })
+        );
+        assert_eq!(fake.get(RX_OFFSET), 72);
+        assert_eq!(fake.get(RX_OFFSET + 4), 80);
+        assert_eq!(tx_head_writes(&fake), 5);
+        assert_eq!(fake.doorbells, 5);
     }
 }

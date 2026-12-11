@@ -211,6 +211,7 @@ pub struct Handshake {
     open_ack: bool,
     remote_open: bool,
     remote_channel_id: Option<u16>,
+    rpm_remote_open_count: u32,
 }
 
 impl Handshake {
@@ -230,6 +231,7 @@ impl Handshake {
             open_ack: false,
             remote_open: false,
             remote_channel_id: None,
+            rpm_remote_open_count: 0,
         })
     }
 
@@ -247,6 +249,13 @@ impl Handshake {
 
     pub const fn remote_channel_id(&self) -> Option<u16> {
         self.remote_channel_id
+    }
+
+    /// A single-request executor accepts data only on one unambiguous RCID.
+    /// Repeated RPM OPENs remain valid for the control session, but block a
+    /// transaction instead of guessing which acknowledged ID will answer.
+    pub const fn remote_channel_is_unique(&self) -> bool {
+        self.rpm_remote_open_count == 1
     }
 
     const fn check_version(version: u16, features: u32) -> Result<(), HandshakeError> {
@@ -287,8 +296,8 @@ impl Handshake {
                     }
                     // The RPM may repeat an identical negotiation ACK after
                     // OPEN. It is already satisfied and requires no response.
-                    Phase::AwaitOpen => Ok(Action::None),
-                    Phase::Open | Phase::Failed => Err(HandshakeError::UnexpectedEvent {
+                    Phase::AwaitOpen | Phase::Open => Ok(Action::None),
+                    Phase::Failed => Err(HandshakeError::UnexpectedEvent {
                         phase: self.phase,
                         event: event.kind(),
                     }),
@@ -299,7 +308,10 @@ impl Handshake {
                 name,
                 name_len,
             } => {
-                if self.phase != Phase::AwaitVersion && self.phase != Phase::AwaitOpen {
+                if self.phase != Phase::AwaitVersion
+                    && self.phase != Phase::AwaitOpen
+                    && self.phase != Phase::Open
+                {
                     return Err(HandshakeError::UnexpectedEvent {
                         phase: self.phase,
                         event: event.kind(),
@@ -311,12 +323,12 @@ impl Handshake {
                     // without an ACK or any change to the RPM opening state.
                     return Ok(Action::None);
                 }
-                // Acknowledge every valid OPEN for the RPM name. Linux replaces
-                // the channel's current RCID with the most recently received
-                // one. A future data executor must retain all acknowledged RPM
-                // IDs; this control-only report keeps the latest.
+                // Acknowledge every valid OPEN for the RPM name. The control
+                // report keeps the latest RCID; a transaction additionally
+                // requires exactly one RPM OPEN so no response ID is ambiguous.
                 self.remote_open = true;
                 self.remote_channel_id = Some(remote_channel_id);
+                self.rpm_remote_open_count = self.rpm_remote_open_count.saturating_add(1);
                 self.finish_if_ready();
                 Ok(Action::SendOpenAck(remote_channel_id))
             }
@@ -340,7 +352,7 @@ impl Handshake {
     /// Apply one decoded event. Every failure is terminal for this diagnostic;
     /// no automatic retry, FIFO purge or resource request is represented.
     pub fn handle(&mut self, event: Event) -> Result<Action, HandshakeError> {
-        if self.phase == Phase::Failed || self.phase == Phase::Open {
+        if self.phase == Phase::Failed {
             return Err(HandshakeError::Finished);
         }
         let result = self.handle_inner(event);
@@ -648,6 +660,7 @@ mod tests {
             Ok(Action::None)
         );
         assert_eq!(complete.remote_channel_id(), Some(2));
+        assert!(complete.remote_channel_is_unique());
         assert_eq!(
             complete.handle(remote_open(4)),
             Ok(Action::SendOpenAck(4))
@@ -661,9 +674,12 @@ mod tests {
             Ok(Action::None)
         );
         assert!(complete.is_open());
+        assert!(!complete.remote_channel_is_unique());
         assert_eq!(
-            complete.handle(VERSION_REPLY),
-            Err(HandshakeError::Finished)
+            complete.handle(remote_open(6)),
+            Ok(Action::SendOpenAck(6))
         );
+        assert!(!complete.remote_channel_is_unique());
+        assert_eq!(complete.handle(VERSION_REPLY), Ok(Action::None));
     }
 }

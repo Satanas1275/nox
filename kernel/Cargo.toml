@@ -57,6 +57,9 @@ scm_probe = []
 rpm_probe = []
 # Fresh-FIFO GLINK v1/open diagnostic only; no TX_DATA or RPM resource vote.
 rpm_handshake_probe = ["rpm_probe"]
+# Exactly one active VDDCX rwcx[0] swen=1 request with strict msg# acknowledgement.
+# No level/bus vote, GPUCC, SMMU, firmware or PM4 action; never retries.
+rpm_vddcx_enable_probe = ["rpm_handshake_probe"]
 
 [profile.dev]
 panic = "abort"

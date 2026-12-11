@@ -143,7 +143,54 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
 
         #[cfg(not(feature = "gfx_test"))]
         {
-        #[cfg(feature = "rpm_handshake_probe")]
+        #[cfg(feature = "rpm_vddcx_enable_probe")]
+        {
+            use arch::aarch64::drivers::rpm_glink;
+
+            fb_println!("[ .. ] RPM VDDCX active enable only; msg_id=1; 1000 ms ACK bound");
+            fb_println!("       One rwcx[0] swen=1 request; no LOW_SVS, EBI or BIMC vote");
+            fb_println!("       No GPU clock, SMMU, zap or PM4; no retry");
+            match rpm_glink::vddcx_enable_only() {
+                Ok(report) => {
+                    fb_console::set_color(fb_console::GREEN);
+                    fb_println!("[DONE] RPM VDDCX ACTIVE ENABLE ACKNOWLEDGED");
+                    fb_console::set_color(fb_console::WHITE);
+                    fb_println!(
+                        "       RCID={} LCID=1 MSG#={}; response={} FIFO bytes",
+                        report.remote_channel_id,
+                        report.message_id,
+                        report.response_fifo_bytes
+                    );
+                    fb_println!(
+                        "       Polls version={} open={} request={}; frames TX={} RX={}",
+                        report.version_polls,
+                        report.open_polls,
+                        report.request_polls,
+                        report.tx_frames,
+                        report.rx_frames
+                    );
+                    fb_println!(
+                        "       Final AP2R head={:#x} R2AP tail={:#x}; no further vote sent",
+                        report.final_tx_head,
+                        report.final_rx_tail
+                    );
+                    fb_println!("       One RPM ACK only; GPU power, clocks and rendering unproven");
+                }
+                Err(error) => {
+                    fb_console::set_color(fb_console::RED);
+                    fb_println!("[STOP] RPM VDDCX ACTIVE ENABLE: {:?}", error);
+                    fb_console::set_color(fb_console::WHITE);
+                    fb_println!("       Request may have been sent; no retry or FIFO purge followed");
+                    fb_println!("       No LOW_SVS/EBI/BIMC vote, GPU clock, SMMU, zap or PM4");
+                    fb_println!("       Reboot through ABL before any new handshake attempt");
+                }
+            }
+            fb_println!("       VDDCX enable probe halts before DPU, touch and microSD");
+            loop {
+                unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };
+            }
+        }
+        #[cfg(all(feature = "rpm_handshake_probe", not(feature = "rpm_vddcx_enable_probe")))]
         {
             use arch::aarch64::drivers::rpm_glink;
 

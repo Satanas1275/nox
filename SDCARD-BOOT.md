@@ -327,8 +327,9 @@ produire l'action initiale VERSION(1). Il encode OPEN(lcid=1, "rpm_requests"),
 accepte les deux ordres d'arrivée de l'OPEN distant et de l'OPEN_ACK local, puis
 produit l'OPEN_ACK du canal distant. Un VERSION_ACK identique reçu en doublon
 pendant l'ouverture est ignoré sans réponse. Les OPEN RPM valides répétés sont
-acquittés et le dernier RCID RPM est conservé pour ce diagnostic de contrôle ; un
-futur exécuteur de données devra conserver tous les RCID RPM acquittés. Un OPEN
+acquittés et le dernier RCID RPM est conservé pour ce diagnostic de contrôle ;
+l'exécuteur de requête unique refuse ce canal ambigu au lieu de deviner un RCID.
+Un OPEN
 valide pour un autre service est consommé sans acquittement ni changement de
 l'état RPM. Versions ou features non prises en charge, mauvais identifiant de
 canal local, trames de données et commandes inattendues provoquent un échec
@@ -343,16 +344,16 @@ complète. Il encode TX_DATA sans fragmentation sur le canal local 1 avec intent
 zéro : les chunks RPM de 40/44 octets occupent exactement 56/64 octets de FIFO.
 Le décodage RX vérifie le canal distant, rejette continuations, fragments,
 longueurs invalides et chunks de plus de 256 octets, puis exclut le padding
-d'alignement. Onze tests hôtes couvrent wrap-around, capacité et mots TX_DATA
+d'alignement. Douze tests hôtes couvrent wrap-around, capacité et mots TX_DATA
 exacts. Ce module ne lit ni n'écrit la FIFO, ne met pas à jour head/tail et ne
 déclenche aucun doorbell. Un composeur de pipeline pur relie désormais ces
 étapes : la préparation échoue tant que les deux conditions d'ouverture ne sont
-pas réunies, conserve l'identifiant distant négocié et consomme la transaction
-en attente lors de la validation. Seule une trame complète, non fragmentée, sur
+pas réunies, conserve l'identifiant distant négocié et valide la transaction en
+attente lors de la réponse. Seule une trame complète, non fragmentée, sur
 ce canal et avec un `msg#` correspondant sans erreur produit une complétion et
 sa longueur alignée de consommation RX. Mauvais canal ou identifiant, erreur RPM
 et fragment ne donnent ni complétion ni autorisation d'avancer RX. Sept tests
-d'intégration couvrent ce chemin combiné ; leur harnais hôte exécute 48 tests en
+d'intégration couvrent ce chemin combiné ; leur harnais hôte exécute 49 tests en
 incluant les suites des modules sous-jacents. La variante de handshake seul
 ci-dessous n'invoque pas ce pipeline de transactions de ressources.
 
@@ -369,12 +370,14 @@ R2AP n'avance qu'après validation de l'événement et réussite de toutes les
 réponses requises. Trames inconnues, malformées, fragmentées ou de données ne
 sont jamais purgées ; erreur et timeout n'entraînent aucun retry. Cette image
 n'appelle aucun exécuteur TX_DATA, requête VDDCX/EBI/BIMC, RCG, SMMU, zap ou PM4,
-et s'arrête avant DPU, tactile et microSD. Dix tests de session couvrent les deux
+et s'arrête avant DPU, tactile et microSD. Dix-neuf tests de session et de
+requête unique couvrent les deux
 ordres d'ouverture, un VERSION_ACK dupliqué après OPEN sans nouvelle écriture TX,
 un OPEN GLINK_SSR sans acquittement et avec conservation du RCID RPM, les wraps
 TX/RX, le refus initial d'une FIFO utilisée, les trames inconnues ou tronquées, la conservation
-RX après échec de réponse et le budget exact de timeout ; leur harnais combiné
-exécute 44 tests.
+RX après échec de réponse, l'acquittement strict d'une requête, les erreurs sans
+retry, le timeout exact et le refus d'un RCID ambigu ; leur harnais combiné
+exécute 69 tests.
 
 Les artefacts v1 `build-output/nox-boot-rpm-handshake-v1.img` et
 `build-output/nox-kernel-rpm-handshake-v1.elf` ont respectivement les SHA-256
@@ -423,6 +426,37 @@ version/open 2/5, quatre trames TX et cinq RX, head AP2R final `0x30` et tail
 R2AP final `0x48`. La séquence exacte était VERSION, VERSION_ACK dupliqué, OPEN
 RPM 2, OPEN GLINK_SSR 3 puis OPEN_ACK local. Aucune requête de ressource, retry
 ou purge de FIFO n'a suivi, et la sonde s'est arrêtée avant DPU, tactile et microSD.
+
+La variante exclusive `NOX_RPM_VDDCX_ENABLE_PROBE=1 ./build.sh sm6225 release`
+prépare la première transaction de ressource, isolée de toutes les autres sondes.
+Après le même handshake validé, elle draine les contrôles en file puis exige RX
+vide, une attente de 1 ms et une seconde lecture RX vide. Un seul OPEN RPM observé
+autorise alors l'unique requête active `rwcx[0] swen=1` avec `msg_id=1` : paquet RPM de 40
+octets dans une trame FIFO TX_DATA de 56 octets. Cet ordre suit la référence
+Linux `rpmpd_power_on()`, relue sans modification : l'enable précède tout corner
+optionnel. L'attente de réponse est bornée à 1000 ms. Seule une trame TX_DATA
+complète et non fragmentée sur le RCID négocié, contenant un `msg#` exact et sans
+erreur RPM, est acceptée. Le tail R2AP n'avance qu'après toutes ces validations.
+Mauvais RCID ou message, erreur RPM, fragment, troncature, timeout et OPEN RPM
+répété arrêtent sans seconde émission ni purge de FIFO. Un OPEN postérieur à la
+dernière lecture RX avant TX ne peut pas être exclu atomiquement ; il est rejeté
+sans consommation RX ni retry. Aucun LOW_SVS, vote EBI/BIMC, GPUCC, SMMU, zap ou
+PM4 ne suit, que la requête réussisse ou échoue ; la sonde s'arrête avant DPU,
+tactile et microSD. Les artefacts v2 corrigés sont
+`build-output/nox-boot-rpm-vddcx-enable-v2.img` (SHA-256
+`dccde857e2949c10ee9449d6e8b03492a705a502bb14925416fd1f8fd6206959`) et
+`build-output/nox-kernel-rpm-vddcx-enable-v2.elf` (SHA-256
+`2a710da231ee86f9b749b56a1c094452341c2fb1239d5d7b2a714e9a4dfb2fa5`).
+Deux builds release ont produit des hashes identiques et toute la suite hôte/QEMU
+a réussi. Cette image v2 n'a pas encore été exécutée physiquement ; un futur
+acquittement prouverait une transaction RPM, pas le power-up complet ni le rendu
+Adreno. La v1, jamais bootée, ne drainait pas les contrôles en file : elle est
+remplacée et ne doit pas être testée. Pour essayer la v2 sans flash, téléphone
+en fastboot :
+
+```bash
+fastboot boot build-output/nox-boot-rpm-vddcx-enable-v2.img
+```
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

@@ -11,6 +11,7 @@ pub const RPM_INTENT_ID: u32 = 0;
 pub const MAX_RPM_REQUEST_WORDS: usize = 11;
 pub const MAX_TX_DATA_WORDS: usize = 16;
 pub const MAX_RX_CHUNK_BYTES: usize = 256;
+pub const MAX_RX_DATA_WORDS: usize = ((16 + MAX_RX_CHUNK_BYTES + 7) & !7) / 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RingError {
@@ -208,6 +209,33 @@ impl RxDataFrame {
     }
 }
 
+/// Validate a four-word data header and return its complete aligned FIFO size.
+/// This bounded length check lets an executor size its read before copying the
+/// chunk; it does not consume RX or validate the remote channel or RPM payload.
+pub fn tx_data_frame_len(header: &[u32; 4]) -> Result<usize, DataError> {
+    let command = header[0] as u16;
+    if command == CMD_TX_DATA_CONT {
+        return Err(DataError::ContinuationUnsupported);
+    }
+    if command != CMD_TX_DATA {
+        return Err(DataError::WrongCommand(command));
+    }
+    let chunk_len = header[2] as usize;
+    if chunk_len == 0 {
+        return Err(DataError::EmptyChunk);
+    }
+    if chunk_len > MAX_RX_CHUNK_BYTES {
+        return Err(DataError::ChunkTooLarge(chunk_len));
+    }
+    if chunk_len & 3 != 0 {
+        return Err(DataError::UnalignedChunk(header[2]));
+    }
+    if header[3] != 0 {
+        return Err(DataError::Fragmented(header[3]));
+    }
+    Ok((16 + chunk_len + 7) & !7)
+}
+
 /// Decode exactly one unfragmented RX data frame. The returned chunk excludes
 /// FIFO alignment padding. Fragmentation is rejected rather than partially
 /// acknowledged; no RX tail advancement is implied by this pure decode.
@@ -221,12 +249,12 @@ pub fn decode_tx_data(
             observed: words.len() * 4,
         });
     }
-    let command = words[0] as u16;
-    if command == CMD_TX_DATA_CONT {
-        return Err(DataError::ContinuationUnsupported);
-    }
-    if command != CMD_TX_DATA {
-        return Err(DataError::WrongCommand(command));
+    let fifo_byte_len = tx_data_frame_len(&[words[0], words[1], words[2], words[3]])?;
+    if words.len() * 4 != fifo_byte_len {
+        return Err(DataError::WrongLength {
+            expected: fifo_byte_len,
+            observed: words.len() * 4,
+        });
     }
     let remote_channel_id = (words[0] >> 16) as u16;
     if remote_channel_id != expected_remote_channel_id {
@@ -236,25 +264,6 @@ pub fn decode_tx_data(
         });
     }
     let chunk_len = words[2] as usize;
-    if chunk_len == 0 {
-        return Err(DataError::EmptyChunk);
-    }
-    if chunk_len > MAX_RX_CHUNK_BYTES {
-        return Err(DataError::ChunkTooLarge(chunk_len));
-    }
-    if chunk_len & 3 != 0 {
-        return Err(DataError::UnalignedChunk(words[2]));
-    }
-    if words[3] != 0 {
-        return Err(DataError::Fragmented(words[3]));
-    }
-    let fifo_byte_len = (16 + chunk_len + 7) & !7;
-    if words.len() * 4 != fifo_byte_len {
-        return Err(DataError::WrongLength {
-            expected: fifo_byte_len,
-            observed: words.len() * 4,
-        });
-    }
     let mut chunk = [0; MAX_RX_CHUNK_BYTES];
     for (index, byte) in chunk.iter_mut().take(chunk_len).enumerate() {
         *byte = (words[4 + index / 4] >> ((index % 4) * 8)) as u8;
@@ -438,6 +447,27 @@ mod tests {
                 expected: 56,
                 observed: 52,
             })
+        );
+    }
+
+    #[test]
+    fn rx_header_length_is_bounded_before_a_chunk_copy() {
+        let request = request(11);
+        let frame = encode_tx_data(&request[..11]).unwrap();
+        assert_eq!(
+            tx_data_frame_len(&[
+                frame.words[0],
+                frame.words[1],
+                frame.words[2],
+                frame.words[3],
+            ]),
+            Ok(64)
+        );
+        let maximum = [CMD_TX_DATA as u32, 0, MAX_RX_CHUNK_BYTES as u32, 0];
+        assert_eq!(tx_data_frame_len(&maximum), Ok(MAX_RX_DATA_WORDS * 4));
+        assert_eq!(
+            tx_data_frame_len(&[CMD_TX_DATA as u32, 0, u32::MAX, 0]),
+            Err(DataError::ChunkTooLarge(u32::MAX as usize))
         );
     }
 

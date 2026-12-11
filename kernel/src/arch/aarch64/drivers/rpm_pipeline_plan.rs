@@ -36,8 +36,8 @@ impl From<AckError> for PipelineError {
     }
 }
 
-/// One in-flight request. Completion consumes this value, so the same pending
-/// transaction cannot be completed twice or retried after a malformed response.
+/// One in-flight request. Completion borrows it so an executor can poll an empty
+/// FIFO without moving it; the transaction runner sends it once and never retries.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PendingRequest {
     message_id: u32,
@@ -60,7 +60,7 @@ impl PendingRequest {
 
     /// Validate the whole response before returning its aligned FIFO length.
     /// An error grants no completion and no permission to advance the RX tail.
-    pub fn complete(self, rx_frame: &[u32]) -> Result<Completion, PipelineError> {
+    pub fn complete(&self, rx_frame: &[u32]) -> Result<Completion, PipelineError> {
         let data = decode_tx_data(rx_frame, self.remote_channel_id)?;
         decode_rpm_ack(data.chunk(), self.message_id)?;
         Ok(Completion {

@@ -399,8 +399,9 @@ This is an early kernel, **not a complete operating system yet**.
   either arrival order for the remote OPEN and local OPEN_ACK, and emits the
   remote-channel OPEN_ACK. An identical duplicate VERSION_ACK while opening is a
   no-op. Repeated valid RPM OPEN events are acknowledged and the latest RPM RCID
-  is kept for this control-only report; a future data executor must retain every
-  acknowledged RPM RCID. A well-formed OPEN for another service is consumed
+  is kept for this control-only report; the single-request executor refuses an
+  ambiguous channel after repeated RPM OPEN events instead of guessing an RCID.
+  A well-formed OPEN for another service is consumed
   without an ACK or RPM-state change. Unsupported versions/features, wrong local
   channel IDs, data frames and unexpected commands fail terminally. Nox never
   purges an unknown command. The plan itself contains no FIFO/MMIO write, APCS doorbell,
@@ -412,16 +413,16 @@ This is an early kernel, **not a complete operating system yet**.
   complete RX consumption. It encodes single-fragment TX_DATA on local channel 1
   with intent zero: 40/44-byte RPM chunks occupy exactly 56/64 FIFO bytes. RX
   decoding checks the remote channel ID, rejects continuations, fragmentation,
-  bad lengths and chunks over 256 bytes, and excludes alignment padding. Eleven
+  bad lengths and chunks over 256 bytes, and excludes alignment padding. Twelve
   host tests cover ring wrap-around, capacity guards and exact TX_DATA layouts.
   This module likewise performs no FIFO read/write, head/tail update or doorbell.
   A pure pipeline composer now connects these stages: request preparation fails
   before both opening conditions are complete, retains the negotiated remote ID,
-  and consumes a pending transaction during response validation. Only a complete
+  and validates a pending transaction during response validation. Only a complete
   unfragmented frame on that channel with a matching, error-free `msg#` yields a
   completion and its aligned RX consumption length. Wrong channels/IDs, RPM
   errors and fragments return no completion and no permission to advance RX.
-  Seven integration tests cover the combined path; their host harness runs 48
+  Seven integration tests cover the combined path; their host harness runs 49
   tests including the underlying module suites. The handshake-only image below
   does not invoke this resource-transaction pipeline.
 - `NOX_RPM_HANDSHAKE_PROBE=1 ./build.sh sm6225 release` builds a separate,
@@ -436,11 +437,13 @@ This is an early kernel, **not a complete operating system yet**.
   after a valid event and every required response succeed. Unknown, malformed,
   fragmented or data frames are not purged; errors and timeouts have no retry.
   This image contains no executor call for TX_DATA, VDDCX/EBI/BIMC requests, RCG,
-  SMMU, zap or PM4, and halts before DPU, touch and microSD. Ten session tests
-  cover both opening orders, a duplicate VERSION_ACK after OPEN without new TX,
-  an unrelated GLINK_SSR OPEN without ACK and with the RPM RCID retained, TX/RX
-  wrap, initial used-FIFO rejection, unknown and truncated frames, failed-response preservation
-  and the exact timeout budget; their combined harness runs 44 tests. Archived
+  SMMU, zap or PM4, and halts before DPU, touch and microSD. Nineteen session and
+  single-request execution tests cover both opening orders, a duplicate VERSION_ACK
+  after OPEN without new TX, an unrelated GLINK_SSR OPEN without ACK and with the
+  RPM RCID retained, TX/RX wrap, initial used-FIFO rejection, unknown and truncated
+  frames, failed-response preservation, strict one-request acknowledgement/error
+  handling, no-retry timeout and ambiguous-RCID rejection; their combined harness
+  runs 69 tests. Archived
   v1 artifacts are
   `build-output/nox-boot-rpm-handshake-v1.img` (SHA-256
   `1daaaa8cf887e8d9de5d75a8e8f8fc508379138eb61f6217076eb66bf47dcaa7`) and
@@ -489,6 +492,28 @@ This is an early kernel, **not a complete operating system yet**.
   R2AP tail `0x48`. The exact sequence was VERSION, a duplicate VERSION_ACK,
   RPM OPEN 2, GLINK_SSR OPEN 3 and local OPEN_ACK. No resource request, retry or
   FIFO purge followed, and the probe halted before DPU, touch and microSD.
+- `NOX_RPM_VDDCX_ENABLE_PROBE=1 ./build.sh sm6225 release` builds a separate,
+  exclusive one-request VDDCX enable probe. After the same validated handshake,
+  it drains queued control frames and requires empty RX, a 1-ms wait, then empty
+  RX again. Only one observed RPM remote OPEN authorizes active `rwcx[0] swen=1`
+  once as `msg_id=1`: a 40-byte RPM packet in a 56-byte TX_DATA FIFO frame. This
+  ordering follows the read-only Linux `rpmpd_power_on()` reference, which sends
+  enable before any optional corner. The runner waits at most 1000 ms for one
+  unfragmented response on the negotiated RCID and requires one exact error-free
+  `msg#` acknowledgement. R2AP tail advances only after all channel, frame,
+  length and message checks pass. Wrong RCID/message, RPM errors, fragments,
+  truncation, timeout and repeated RPM OPEN stop without a second send or FIFO
+  purge. A repeated OPEN racing later than the final pre-TX head read cannot be
+  excluded atomically; it is rejected before RX consumption, with no retry. No
+  LOW_SVS, EBI/BIMC, GPUCC, SMMU, zap or PM4 action follows either success or
+  failure; the image halts before DPU, touch and microSD. The corrected v2
+  artifacts are `build-output/nox-boot-rpm-vddcx-enable-v2.img` (SHA-256
+  `dccde857e2949c10ee9449d6e8b03492a705a502bb14925416fd1f8fd6206959`) and
+  `build-output/nox-kernel-rpm-vddcx-enable-v2.elf` (SHA-256
+  `2a710da231ee86f9b749b56a1c094452341c2fb1239d5d7b2a714e9a4dfb2fa5`).
+  Two release builds produced identical hashes. All host and QEMU checks passed;
+  this v2 image has not yet been run on the physical phone. The unbooted v1
+  artifacts lacked the queued-control drain and are superseded; do not test them.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
@@ -606,9 +631,10 @@ heap-framebuffer guard tests, three DPU flip-alias tests, 17 DMA0 overlay/cursor
 planning/guard tests, 14 read-only GPUCC decoding/RCG-planning tests, five pure
 CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, eight
 read-only RPM message-RAM tests, 15 pure GPU RPM resource/packet-plan tests, 15 pure
-RPM GLINK handshake-plan tests, 11 pure RPM GLINK transport-plan tests, seven
-end-to-end RPM pipeline integration tests (48 in their combined harness), ten
-bounded RPM GLINK session tests (44 in their combined harness), five SCM query-only descriptor tests,
+RPM GLINK handshake-plan tests, 12 pure RPM GLINK transport-plan tests, seven
+end-to-end RPM pipeline integration tests (49 in their combined harness), 19
+bounded RPM GLINK session/single-request tests (69 in their combined harness),
+five SCM query-only descriptor tests,
 seven pure
 zap PAS-planning tests, 16 Adreno
 PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six
