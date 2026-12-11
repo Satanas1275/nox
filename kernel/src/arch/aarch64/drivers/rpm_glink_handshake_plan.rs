@@ -231,10 +231,6 @@ pub enum HandshakeError {
         name_len: usize,
         name: ChannelName,
     },
-    DuplicateOpen {
-        previous_remote_channel_id: u16,
-        remote_channel_id: u16,
-    },
     WrongLocalChannel(u16),
     Finished,
 }
@@ -339,12 +335,6 @@ impl Handshake {
                         event: event.kind(),
                     });
                 }
-                if let Some(previous_remote_channel_id) = self.remote_channel_id {
-                    return Err(HandshakeError::DuplicateOpen {
-                        previous_remote_channel_id,
-                        remote_channel_id,
-                    });
-                }
                 if &name[..name_len] != CHANNEL_NAME {
                     return Err(HandshakeError::WrongChannel {
                         remote_channel_id,
@@ -352,6 +342,10 @@ impl Handshake {
                         name: ChannelName::new(name, name_len),
                     });
                 }
+                // Both references acknowledge every valid OPEN for this name.
+                // Linux also replaces the channel's current RCID with the most
+                // recently received one. A future data executor must retain all
+                // acknowledged IDs; this control-only report keeps the latest.
                 self.remote_open = true;
                 self.remote_channel_id = Some(remote_channel_id);
                 self.finish_if_ready();
@@ -669,6 +663,10 @@ mod tests {
         }
 
         let mut wrong_name = after_version();
+        assert_eq!(
+            wrong_name.handle(remote_open(2)),
+            Ok(Action::SendOpenAck(2))
+        );
         let mut event = remote_open(4);
         if let Event::Open { name, .. } = &mut event {
             name[0] = b'X';
@@ -688,30 +686,28 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_or_post_open_events_never_restart_the_plan() {
-        let mut duplicate = after_version();
-        assert!(duplicate.handle(remote_open(3)).is_ok());
-        assert_eq!(
-            duplicate.handle(remote_open(3)),
-            Err(HandshakeError::DuplicateOpen {
-                previous_remote_channel_id: 3,
-                remote_channel_id: 3,
-            })
-        );
-        assert_eq!(duplicate.phase(), Phase::Failed);
-
+    fn repeated_remote_open_uses_latest_id_and_post_open_is_finished() {
         let mut complete = after_version();
-        assert!(complete.handle(remote_open(3)).is_ok());
+        assert_eq!(
+            complete.handle(remote_open(2)),
+            Ok(Action::SendOpenAck(2))
+        );
+        assert_eq!(
+            complete.handle(remote_open(3)),
+            Ok(Action::SendOpenAck(3))
+        );
+        assert_eq!(complete.remote_channel_id(), Some(3));
+        assert!(!complete.is_open());
         assert_eq!(
             complete.handle(Event::OpenAck {
                 local_channel_id: 1,
             }),
             Ok(Action::None)
         );
+        assert!(complete.is_open());
         assert_eq!(
             complete.handle(VERSION_REPLY),
             Err(HandshakeError::Finished)
         );
-        assert!(complete.is_open());
     }
 }

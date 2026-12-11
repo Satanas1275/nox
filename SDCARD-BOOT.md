@@ -326,14 +326,16 @@ constructeur refuse tout head/tail AP2R ou R2AP non nul avant de
 produire l'action initiale VERSION(1). Il encode OPEN(lcid=1, "rpm_requests"),
 accepte les deux ordres d'arrivée de l'OPEN distant et de l'OPEN_ACK local, puis
 produit l'OPEN_ACK du canal distant. Un VERSION_ACK identique reçu en doublon
-pendant l'ouverture est ignoré sans réponse. Versions ou features non prises en
-charge, mauvais nom ou identifiant de canal, OPEN dupliqués, trames de données et
-commandes inattendues provoquent un échec terminal ; Nox ne vide jamais une trame
-RX inconnue. Ce plan pur ne contient lui-même aucune écriture FIFO/MMIO, doorbell
-APCS, boucle de timeout ou requête de ressource RPM. Quinze tests hôtes couvrent
-ses mots exacts, le dimensionnement et le décodage bornés des trames, le garde-fou
-des FIFO vierges et les deux ordres d'ouverture. L'état ouvert conserve l'identifiant
-du canal distant pour router les réponses. Un plan de transport pur calcule les
+pendant l'ouverture est ignoré sans réponse. Les OPEN valides répétés sont
+acquittés et le dernier RCID est conservé pour ce diagnostic de contrôle ; un
+futur exécuteur de données devra conserver tous les RCID acquittés. Versions ou
+features non prises en charge, mauvais nom ou identifiant de canal, trames de
+données et commandes inattendues provoquent un échec terminal ; Nox ne vide
+jamais une trame RX inconnue. Ce plan pur ne contient lui-même aucune écriture
+FIFO/MMIO, doorbell APCS, boucle de timeout ou requête de ressource RPM. Quinze
+tests hôtes couvrent ses mots exacts, le dimensionnement et le décodage bornés
+des trames, le garde-fou des FIFO vierges, les OPEN répétés et les deux ordres
+d'ouverture. Un plan de transport pur calcule les
 disponibilités TX/RX avec wrap-around, réserve des écritures alignées en gardant
 une case libre, décrit les copies en deux segments et valide la consommation RX
 complète. Il encode TX_DATA sans fragmentation sur le canal local 1 avec intent
@@ -366,11 +368,12 @@ R2AP n'avance qu'après validation de l'événement et réussite de toutes les
 réponses requises. Trames inconnues, malformées, fragmentées ou de données ne
 sont jamais purgées ; erreur et timeout n'entraînent aucun retry. Cette image
 n'appelle aucun exécuteur TX_DATA, requête VDDCX/EBI/BIMC, RCG, SMMU, zap ou PM4,
-et s'arrête avant DPU, tactile et microSD. Neuf tests de session couvrent les deux
+et s'arrête avant DPU, tactile et microSD. Dix tests de session couvrent les deux
 ordres d'ouverture, un VERSION_ACK dupliqué après OPEN sans nouvelle écriture TX,
-les wraps TX/RX, le refus initial d'une FIFO utilisée, les trames inconnues ou
-tronquées, la conservation RX après échec de réponse et le budget exact de
-timeout ; leur harnais combiné exécute 43 tests.
+les OPEN répétés avec acquittement et dernier RCID, les wraps TX/RX, le refus
+initial d'une FIFO utilisée, les trames inconnues ou tronquées, la conservation
+RX après échec de réponse et le budget exact de timeout ; leur harnais combiné
+exécute 44 tests.
 
 Les artefacts v1 `build-output/nox-boot-rpm-handshake-v1.img` et
 `build-output/nox-kernel-rpm-handshake-v1.elf` ont respectivement les SHA-256
@@ -399,7 +402,15 @@ artefacts sont `build-output/nox-boot-rpm-handshake-diag-v4.img` (SHA-256
 `d8c489f79e3b19301917e5419ad816584128dee67ed5c0c29d4b72a3308a1173`) et
 `build-output/nox-kernel-rpm-handshake-diag-v4.elf` (SHA-256
 `dcfdcc1c0884c282bca6c4164fb5a3fb2111a635b1ae68bd47c125fcbccb95c0`).
-Elle n'a pas encore été exécutée sur le téléphone physique.
+Son exécution physique du 2026-12-11 a identifié `DuplicateOpen` pour le RCID 2
+suivi du RCID 3. La v5 acquitte chaque OPEN valide pour le même nom de canal,
+conserve le dernier RCID pour le rapport et refuse toujours tout nom différent.
+Ses artefacts sont `build-output/nox-boot-rpm-handshake-diag-v5.img` (SHA-256
+`59b4b3650cdaaebf94ed29b36f4dd617674ce8938a679b38a1e8a826bfba707f`) et
+`build-output/nox-kernel-rpm-handshake-diag-v5.elf` (SHA-256
+`c655997ca6b350269252b0be0d9ed06799e6fff4478fe522284a504b56fa6b99`).
+Elle a été transmise par `fastboot boot` le 2026-12-11 ; son résultat physique
+n'est pas encore enregistré.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

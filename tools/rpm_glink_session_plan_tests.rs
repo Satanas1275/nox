@@ -167,6 +167,24 @@ mod tests {
     }
 
     #[test]
+    fn repeated_remote_open_is_acknowledged_and_reports_latest_rcid() {
+        let mut fake = Fake::new(128);
+        fake.respond(1, &VERSION_ACK);
+        fake.respond(2, &VERSION_ACK);
+        fake.respond(2, &remote_open(2));
+        fake.respond(2, &remote_open(3));
+        fake.respond(2, &open_ack(1));
+        let report = run(&mut fake).unwrap();
+        assert_eq!(report.remote_channel_id, 3);
+        assert_eq!(report.tx_frames, 4);
+        assert_eq!(report.rx_frames, 5);
+        assert_eq!(report.final_tx_head, 48);
+        assert_eq!(report.final_rx_tail, 72);
+        assert_eq!(fake.doorbells, 4);
+        assert_eq!(fake.waits, 0);
+    }
+
+    #[test]
     fn remote_version_and_open_before_ack_use_the_same_bounded_session() {
         let mut fake = Fake::new(64);
         fake.respond(1, &VERSION_REQUEST);

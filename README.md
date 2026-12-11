@@ -398,12 +398,14 @@ This is an early kernel, **not a complete operating system yet**.
   initial VERSION(1) action. It encodes OPEN(lcid=1, "rpm_requests"), accepts
   either arrival order for the remote OPEN and local OPEN_ACK, and emits the
   remote-channel OPEN_ACK. An identical duplicate VERSION_ACK while opening is a
-  no-op; unsupported versions/features, wrong channel names or IDs, duplicate
-  OPEN events, data frames and unexpected commands fail terminally. Nox never
-  purges an unknown RX frame. The plan itself contains no FIFO/MMIO write, APCS
-  doorbell, timeout loop or RPM resource request. Fifteen host tests cover its
-  exact wire words, bounded frame sizing/decoding, untouched-FIFO gate and both
-  opening orders. The opened state retains the remote channel ID for response routing.
+  no-op. Repeated valid OPEN events are acknowledged and the latest RCID is kept
+  for this control-only report; a future data executor must retain every
+  acknowledged RCID. Unsupported versions/features, wrong channel names or IDs,
+  data frames and unexpected commands fail terminally. Nox never purges an
+  unknown RX frame. The plan itself contains no FIFO/MMIO write, APCS doorbell,
+  timeout loop or RPM resource request. Fifteen host tests cover its exact wire
+  words, bounded frame sizing/decoding, untouched-FIFO gate, repeated OPEN and
+  both opening orders.
   A separate pure transport plan computes wrapped TX/RX availability, reserves
   aligned writes with one free slot, describes two-segment copies and validates
   complete RX consumption. It encodes single-fragment TX_DATA on local channel 1
@@ -433,11 +435,12 @@ This is an early kernel, **not a complete operating system yet**.
   after a valid event and every required response succeed. Unknown, malformed,
   fragmented or data frames are not purged; errors and timeouts have no retry.
   This image contains no executor call for TX_DATA, VDDCX/EBI/BIMC requests, RCG,
-  SMMU, zap or PM4, and halts before DPU, touch and microSD. Nine session tests
+  SMMU, zap or PM4, and halts before DPU, touch and microSD. Ten session tests
   cover both opening orders, a duplicate VERSION_ACK after OPEN without new TX,
-  TX/RX wrap, initial used-FIFO rejection, unknown and truncated frames,
-  failed-response preservation and the exact timeout budget; their combined
-  harness runs 43 tests. Archived v1 artifacts are
+  repeated OPEN acknowledgements with the latest RCID, TX/RX wrap, initial
+  used-FIFO rejection, unknown and truncated frames, failed-response preservation
+  and the exact timeout budget; their combined harness runs 44 tests. Archived
+  v1 artifacts are
   `build-output/nox-boot-rpm-handshake-v1.img` (SHA-256
   `1daaaa8cf887e8d9de5d75a8e8f8fc508379138eb61f6217076eb66bf47dcaa7`) and
   `build-output/nox-kernel-rpm-handshake-v1.elf` (SHA-256
@@ -465,7 +468,15 @@ This is an early kernel, **not a complete operating system yet**.
   `d8c489f79e3b19301917e5419ad816584128dee67ed5c0c29d4b72a3308a1173`) and
   `build-output/nox-kernel-rpm-handshake-diag-v4.elf` (SHA-256
   `dcfdcc1c0884c282bca6c4164fb5a3fb2111a635b1ae68bd47c125fcbccb95c0`).
-  It has not yet been run on the physical phone.
+  Its physical run on 2026-12-11 identified `DuplicateOpen` for RCID 2 followed
+  by RCID 3. Diagnostic v5 acknowledges every valid OPEN for the same channel,
+  reports the latest RCID and still rejects a different name. Its artifacts are
+  `build-output/nox-boot-rpm-handshake-diag-v5.img` (SHA-256
+  `59b4b3650cdaaebf94ed29b36f4dd617674ce8938a679b38a1e8a826bfba707f`) and
+  `build-output/nox-kernel-rpm-handshake-diag-v5.elf` (SHA-256
+  `c655997ca6b350269252b0be0d9ed06799e6fff4478fe522284a504b56fa6b99`).
+  It was sent through `fastboot boot` on 2026-12-11; its physical result is not
+  yet recorded.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
@@ -584,8 +595,8 @@ planning/guard tests, 14 read-only GPUCC decoding/RCG-planning tests, five pure
 CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, eight
 read-only RPM message-RAM tests, 15 pure GPU RPM resource/packet-plan tests, 15 pure
 RPM GLINK handshake-plan tests, 11 pure RPM GLINK transport-plan tests, seven
-end-to-end RPM pipeline integration tests (48 in their combined harness), nine
-bounded RPM GLINK session tests (43 in their combined harness), five SCM query-only descriptor tests,
+end-to-end RPM pipeline integration tests (48 in their combined harness), ten
+bounded RPM GLINK session tests (44 in their combined harness), five SCM query-only descriptor tests,
 seven pure
 zap PAS-planning tests, 16 Adreno
 PM4 encoding/ringbuffer tests, six A6xx ring-register planning tests, six
