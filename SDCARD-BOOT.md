@@ -479,10 +479,13 @@ GPUCC, SMMU, zap ou PM4 n'existe dans ce chemin. Les artefacts v2 sont
 `build-output/nox-kernel-rpm-vddcx-low-svs-v2.elf` (SHA-256
 `28975dfc838dad9ca7c0c84357ae40fae1bac55c7f7ef37f0bca763828af9221`). Deux
 builds release ont produit des hashes identiques et toute la suite hôte/QEMU a
-réussi. Cette v2 n'a pas encore été bootée physiquement. La v1, jamais bootée,
-n'avait pas le refus Cargo des features simultanées : elle est remplacée et ne
-doit pas être testée. Même trois ACK ne prouveraient que les requêtes RPM, pas
-MEMNOC, les horloges GPU, le firmware, le SMMU, PM4 ou le rendu.
+réussi. L'exécution physique du 2026-12-12 via `fastboot boot` a renvoyé
+`[DONE]` : RCID 2, LCID 1, trois ACK exacts de 40 octets pour `msg#1/2/3`, deux
+polls de requête à chaque étape, polls version/open 2/5, sept trames TX et huit
+RX, head AP2R final `0xd8` et tail R2AP final `0xc0`. Aucun autre vote n'a suivi.
+Cela prouve les trois acquittements RPM exacts, pas MEMNOC, les horloges GPU, le
+firmware, le SMMU, PM4 ou le rendu. La v1, jamais bootée, n'avait pas le refus
+Cargo des features simultanées : elle est remplacée et ne doit pas être testée.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

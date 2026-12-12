@@ -536,9 +536,13 @@ This is an early kernel, **not a complete operating system yet**.
   `build-output/nox-kernel-rpm-vddcx-low-svs-v2.elf` (SHA-256
   `28975dfc838dad9ca7c0c84357ae40fae1bac55c7f7ef37f0bca763828af9221`).
   Two release builds produced identical hashes and all host/QEMU checks passed.
-  This v2 has not been physically booted. The unbooted v1 lacked the Cargo-level
-  feature-exclusion guard and is superseded; do not test it. Even three ACKs would
-  prove only the RPM requests, not MEMNOC, GPU clocks, firmware, SMMU, PM4 or rendering.
+  Its physical `fastboot boot` run on 2026-12-12 returned `[DONE]`: RCID 2,
+  LCID 1, exact 40-byte ACK FIFO frames for `msg#1/2/3`, two request polls for
+  each stage, version/open polls 2/5, seven TX/eight RX frames, final AP2R head
+  `0xd8` and R2AP tail `0xc0`. No further vote followed. This proves the three
+  exact RPM acknowledgements, not MEMNOC, GPU clocks, firmware, SMMU, PM4 or
+  rendering. The unbooted v1 lacked the Cargo-level feature-exclusion guard and
+  is superseded; do not test it.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
