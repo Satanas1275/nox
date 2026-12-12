@@ -60,6 +60,9 @@ rpm_handshake_probe = ["rpm_probe"]
 # Exactly one active VDDCX rwcx[0] swen=1 request with strict msg# acknowledgement.
 # No level/bus vote, GPUCC, SMMU, firmware or PM4 action; never retries.
 rpm_vddcx_enable_probe = ["rpm_handshake_probe"]
+# Exactly enable, active LOW_SVS and sleep LOW_SVS, each gated by its exact ACK.
+# Fresh handshake and pre-send quiescence; no EBI/BIMC, GPUCC, SMMU, zap or PM4.
+rpm_vddcx_low_svs_probe = ["rpm_handshake_probe"]
 
 [profile.dev]
 panic = "abort"

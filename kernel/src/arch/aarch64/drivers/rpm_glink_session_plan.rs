@@ -5,12 +5,12 @@
 //! [`run_single_request`] encodes and sends one caller-selected RPM request.
 //! Unknown/malformed frames are left unconsumed, and no error causes a retry.
 
-use super::rpm_gpu_path_plan::Request;
 use super::rpm_glink_handshake_plan::{
     self, Action, DecodeError, Handshake, HandshakeError, OPEN_REQUEST, Phase, VERSION_ACK,
     VERSION_REQUEST,
 };
 use super::rpm_glink_transport_plan::{self, RingError};
+use super::rpm_gpu_path_plan::Request;
 use super::rpm_msg_ram_plan::{self, FifoSnapshot, ProbeError, Snapshot};
 use super::rpm_pipeline_plan::{self, PendingRequest, PipelineError};
 
@@ -113,6 +113,37 @@ pub struct TransactionReport {
     pub final_tx_head: u32,
     pub final_rx_tail: u32,
     pub response_fifo_bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SequenceReport {
+    pub initial: Snapshot,
+    pub remote_channel_id: u16,
+    pub message_ids: [u32; 3],
+    pub version_polls: u32,
+    pub open_polls: u32,
+    pub request_polls: [u32; 3],
+    pub tx_frames: u32,
+    pub rx_frames: u32,
+    pub final_tx_head: u32,
+    pub final_rx_tail: u32,
+    pub response_fifo_bytes: [usize; 3],
+}
+
+/// The failing request is zero-based. `completed` counts only requests whose
+/// exact ACK was consumed; no request after `request_index` was transmitted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SequenceError {
+    pub request_index: usize,
+    pub message_id: u32,
+    pub completed: usize,
+    pub source: SessionError,
+}
+
+#[derive(Clone, Copy)]
+struct RequestOutcome {
+    completion: rpm_pipeline_plan::Completion,
+    polls: u32,
 }
 
 struct Session {
@@ -226,10 +257,7 @@ impl Session {
     /// repeated RPM OPEN whose doorbell ran while its predecessor was handled.
     /// Require one empty poll, a 1-ms wait and a second empty poll before the
     /// uniqueness check can authorize TX_DATA. Continuous traffic is bounded.
-    fn await_pre_request_quiescence<I: Io>(
-        &mut self,
-        io: &mut I,
-    ) -> Result<(), SessionError> {
+    fn await_pre_request_quiescence<I: Io>(&mut self, io: &mut I) -> Result<(), SessionError> {
         let mut waited_after_empty = false;
         for _ in 0..PHASE_TIMEOUT_POLLS {
             if !self.handshake.remote_channel_is_unique() {
@@ -331,10 +359,9 @@ impl Session {
         io.sync();
         let mut words = [0u32; rpm_glink_transport_plan::MAX_RX_DATA_WORDS];
         copy_from_fifo(io, fifo, tail, &mut words[..4])?;
-        let frame_len = rpm_glink_transport_plan::tx_data_frame_len(&[
-            words[0], words[1], words[2], words[3],
-        ])
-        .map_err(PipelineError::Data)?;
+        let frame_len =
+            rpm_glink_transport_plan::tx_data_frame_len(&[words[0], words[1], words[2], words[3]])
+                .map_err(PipelineError::Data)?;
         if available < frame_len as u32 {
             return Err(SessionError::TruncatedFrame {
                 available,
@@ -359,6 +386,33 @@ impl Session {
         self.rx_tail = new_tail;
         self.rx_frames += 1;
         Ok(Some(completion))
+    }
+
+    fn transact<I: Io>(
+        &mut self,
+        io: &mut I,
+        message_id: u32,
+        request: Request,
+    ) -> Result<RequestOutcome, SessionError> {
+        self.await_pre_request_quiescence(io)?;
+        if !self.handshake.remote_channel_is_unique() {
+            return Err(SessionError::AmbiguousRemoteChannels);
+        }
+        let pending = rpm_pipeline_plan::prepare_request(&self.handshake, message_id, request)?;
+        self.send(io, pending.tx_frame().as_words())?;
+
+        let mut polls = 0;
+        let completion = loop {
+            if polls >= PHASE_TIMEOUT_POLLS {
+                return Err(SessionError::RequestTimeout);
+            }
+            polls += 1;
+            if let Some(completion) = self.receive_request_completion(io, &pending)? {
+                break completion;
+            }
+            io.wait_1ms();
+        };
+        Ok(RequestOutcome { completion, polls })
     }
 
     fn report(&self, version_polls: u32, open_polls: u32) -> Result<Report, SessionError> {
@@ -435,34 +489,88 @@ pub fn run_single_request<I: Io>(
     message_id: u32,
     request: Request,
 ) -> Result<TransactionReport, SessionError> {
-    let mut session = Session::new(io)?;
-    let (version_polls, open_polls) = session.open(io)?;
-    session.await_pre_request_quiescence(io)?;
-    if !session.handshake.remote_channel_is_unique() {
-        return Err(SessionError::AmbiguousRemoteChannels);
-    }
-    let pending = rpm_pipeline_plan::prepare_request(&session.handshake, message_id, request)?;
-    session.send(io, pending.tx_frame().as_words())?;
-
-    let mut request_polls = 0;
-    let completion = loop {
-        if request_polls >= PHASE_TIMEOUT_POLLS {
-            return Err(SessionError::RequestTimeout);
-        }
-        request_polls += 1;
-        if let Some(completion) = session.receive_request_completion(io, &pending)? {
-            break completion;
-        }
-        io.wait_1ms();
-    };
-
+    let report = run_requests(io, message_id, &[request]).map_err(|error| error.source)?;
     Ok(TransactionReport {
+        initial: report.initial,
+        remote_channel_id: report.remote_channel_id,
+        message_id: report.message_ids[0],
+        version_polls: report.version_polls,
+        open_polls: report.open_polls,
+        request_polls: report.request_polls[0],
+        tx_frames: report.tx_frames,
+        rx_frames: report.rx_frames,
+        final_tx_head: report.final_tx_head,
+        final_rx_tail: report.final_rx_tail,
+        response_fifo_bytes: report.response_fifo_bytes[0],
+    })
+}
+
+/// Execute a fixed three-request sequence on one fresh GLINK channel. Before
+/// every send, queued controls are drained and the channel must remain unique.
+/// Only the exact ACK for the current msg# authorizes preparation of the next
+/// request. Any error identifies its stage and prevents all subsequent sends.
+pub fn run_three_requests<I: Io>(
+    io: &mut I,
+    first_message_id: u32,
+    requests: [Request; 3],
+) -> Result<SequenceReport, SequenceError> {
+    run_requests(io, first_message_id, &requests)
+}
+
+fn run_requests<I: Io>(
+    io: &mut I,
+    first_message_id: u32,
+    requests: &[Request],
+) -> Result<SequenceReport, SequenceError> {
+    // Private callers pass exactly one or three requests, matching the fixed
+    // report storage. Keep this invariant local instead of allocating in EL1.
+    debug_assert!(!requests.is_empty() && requests.len() <= 3);
+    let mut session = Session::new(io).map_err(|source| SequenceError {
+        request_index: 0,
+        message_id: first_message_id,
+        completed: 0,
+        source,
+    })?;
+    let (version_polls, open_polls) = session.open(io).map_err(|source| SequenceError {
+        request_index: 0,
+        message_id: first_message_id,
+        completed: 0,
+        source,
+    })?;
+    let remote_channel_id = session
+        .handshake
+        .remote_channel_id()
+        .ok_or(SessionError::MissingRemoteChannel)
+        .map_err(|source| SequenceError {
+            request_index: 0,
+            message_id: first_message_id,
+            completed: 0,
+            source,
+        })?;
+    let mut message_ids = [0; 3];
+    let mut request_polls = [0; 3];
+    let mut response_fifo_bytes = [0; 3];
+
+    for (index, request) in requests.iter().copied().enumerate() {
+        // prepare_request rejects zero, including the overflow sentinel here.
+        let message_id = first_message_id.checked_add(index as u32).unwrap_or(0);
+        message_ids[index] = message_id;
+        let outcome = session
+            .transact(io, message_id, request)
+            .map_err(|source| SequenceError {
+                request_index: index,
+                message_id,
+                completed: index,
+                source,
+            })?;
+        request_polls[index] = outcome.polls;
+        response_fifo_bytes[index] = outcome.completion.rx_fifo_byte_len;
+    }
+
+    Ok(SequenceReport {
         initial: session.initial,
-        remote_channel_id: session
-            .handshake
-            .remote_channel_id()
-            .ok_or(SessionError::MissingRemoteChannel)?,
-        message_id: completion.message_id,
+        remote_channel_id,
+        message_ids,
         version_polls,
         open_polls,
         request_polls,
@@ -470,6 +578,6 @@ pub fn run_single_request<I: Io>(
         rx_frames: session.rx_frames,
         final_tx_head: session.tx_head,
         final_rx_tail: session.rx_tail,
-        response_fifo_bytes: completion.rx_fifo_byte_len,
+        response_fifo_bytes,
     })
 }

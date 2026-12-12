@@ -144,6 +144,22 @@ NOX_RPM_PROBE=1 ./build.sh sm6225 release
 printf '\n== Topaz bounded RPM GLINK handshake-only diagnostic build ==\n'
 NOX_RPM_HANDSHAKE_PROBE=1 ./build.sh sm6225 release
 
+printf '\n== Topaz single VDDCX enable diagnostic build ==\n'
+NOX_RPM_VDDCX_ENABLE_PROBE=1 ./build.sh sm6225 release
+
+printf '\n== Topaz VDDCX LOW_SVS active/sleep diagnostic build ==\n'
+NOX_RPM_VDDCX_LOW_SVS_PROBE=1 ./build.sh sm6225 release
+
+printf '\n== Cargo rejects simultaneous VDDCX probe features ==\n'
+if cargo check --target aarch64-unknown-none-softfloat -p nox-kernel \
+  --features sm6225,rpm_vddcx_enable_probe,rpm_vddcx_low_svs_probe \
+  > build-output/nox-vddcx-exclusive-check.log 2>&1; then
+  echo "error: Cargo accepted mutually exclusive VDDCX probes" >&2
+  exit 1
+fi
+grep -q "VDDCX enable-only and LOW_SVS sequence probes are mutually exclusive" \
+  build-output/nox-vddcx-exclusive-check.log
+
 printf '\n== Topaz bounded GPU power diagnostic build ==\n'
 NOX_GPU_POWER_PROBE=1 ./build.sh sm6225 release
 

@@ -32,6 +32,12 @@ compile_error!("overlay_probe is exclusive with other DPU write diagnostics");
 compile_error!("DMA0 cannot drive the small cursor and fullscreen UI layer together");
 
 #[cfg(all(
+    feature = "rpm_vddcx_enable_probe",
+    feature = "rpm_vddcx_low_svs_probe"
+))]
+compile_error!("VDDCX enable-only and LOW_SVS sequence probes are mutually exclusive");
+
+#[cfg(all(
     feature = "gpucc_probe",
     any(feature = "dpu_probe", feature = "dpu_flip", feature = "overlay_probe")
 ))]
@@ -143,7 +149,64 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
 
         #[cfg(not(feature = "gfx_test"))]
         {
-        #[cfg(feature = "rpm_vddcx_enable_probe")]
+        #[cfg(feature = "rpm_vddcx_low_svs_probe")]
+        {
+            use arch::aarch64::drivers::rpm_glink;
+
+            fb_println!("[ .. ] RPM VDDCX enable + LOW_SVS active/sleep; three ACKs maximum");
+            fb_println!("       MSG#1 enable, MSG#2 active LOW_SVS, MSG#3 sleep LOW_SVS");
+            fb_println!("       Exact ACK before every next step; 1000 ms bound; no retry");
+            fb_println!("       No EBI/BIMC vote, GPU clock, SMMU, zap or PM4");
+            match rpm_glink::vddcx_low_svs_sequence() {
+                Ok(report) => {
+                    fb_console::set_color(fb_console::GREEN);
+                    fb_println!("[DONE] RPM VDDCX LOW_SVS ACTIVE+SLEEP ACKNOWLEDGED");
+                    fb_console::set_color(fb_console::WHITE);
+                    fb_println!("       RCID={} LCID=1; three exact RPM ACKs", report.remote_channel_id);
+                    fb_println!(
+                        "       MSG#{} enable: {} FIFO bytes, polls={}",
+                        report.message_ids[0], report.response_fifo_bytes[0], report.request_polls[0]
+                    );
+                    fb_println!(
+                        "       MSG#{} active LOW_SVS: {} FIFO bytes, polls={}",
+                        report.message_ids[1], report.response_fifo_bytes[1], report.request_polls[1]
+                    );
+                    fb_println!(
+                        "       MSG#{} sleep LOW_SVS: {} FIFO bytes, polls={}",
+                        report.message_ids[2], report.response_fifo_bytes[2], report.request_polls[2]
+                    );
+                    fb_println!(
+                        "       Polls version={} open={}; frames TX={} RX={}",
+                        report.version_polls, report.open_polls, report.tx_frames, report.rx_frames
+                    );
+                    fb_println!(
+                        "       Final AP2R head={:#x} R2AP tail={:#x}; no further vote sent",
+                        report.final_tx_head, report.final_rx_tail
+                    );
+                    fb_println!("       RPM ACKs only; MEMNOC, GPU clocks and rendering unproven");
+                }
+                Err(error) => {
+                    fb_console::set_color(fb_console::RED);
+                    fb_println!(
+                        "[STOP] VDDCX sequence request={} MSG#={} after {} ACKs",
+                        error.request_index, error.message_id, error.completed
+                    );
+                    fb_println!("       {:?}", error.source);
+                    fb_console::set_color(fb_console::WHITE);
+                    fb_println!("       No later request, retry or FIFO purge followed");
+                    fb_println!("       No EBI/BIMC vote, GPU clock, SMMU, zap or PM4");
+                    fb_println!("       Reboot through ABL before any new handshake attempt");
+                }
+            }
+            fb_println!("       VDDCX LOW_SVS probe halts before DPU, touch and microSD");
+            loop {
+                unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };
+            }
+        }
+        #[cfg(all(
+            feature = "rpm_vddcx_enable_probe",
+            not(feature = "rpm_vddcx_low_svs_probe")
+        ))]
         {
             use arch::aarch64::drivers::rpm_glink;
 
@@ -190,7 +253,13 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                 unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };
             }
         }
-        #[cfg(all(feature = "rpm_handshake_probe", not(feature = "rpm_vddcx_enable_probe")))]
+        #[cfg(all(
+            feature = "rpm_handshake_probe",
+            not(any(
+                feature = "rpm_vddcx_enable_probe",
+                feature = "rpm_vddcx_low_svs_probe"
+            ))
+        ))]
         {
             use arch::aarch64::drivers::rpm_glink;
 

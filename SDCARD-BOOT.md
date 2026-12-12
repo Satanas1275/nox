@@ -370,14 +370,15 @@ R2AP n'avance qu'après validation de l'événement et réussite de toutes les
 réponses requises. Trames inconnues, malformées, fragmentées ou de données ne
 sont jamais purgées ; erreur et timeout n'entraînent aucun retry. Cette image
 n'appelle aucun exécuteur TX_DATA, requête VDDCX/EBI/BIMC, RCG, SMMU, zap ou PM4,
-et s'arrête avant DPU, tactile et microSD. Dix-neuf tests de session et de
-requête unique couvrent les deux
+et s'arrête avant DPU, tactile et microSD. Vingt-quatre tests de session, de
+requête unique et de séquence fixe couvrent les deux
 ordres d'ouverture, un VERSION_ACK dupliqué après OPEN sans nouvelle écriture TX,
 un OPEN GLINK_SSR sans acquittement et avec conservation du RCID RPM, les wraps
 TX/RX, le refus initial d'une FIFO utilisée, les trames inconnues ou tronquées, la conservation
 RX après échec de réponse, l'acquittement strict d'une requête, les erreurs sans
-retry, le timeout exact et le refus d'un RCID ambigu ; leur harnais combiné
-exécute 69 tests.
+retry, le timeout exact, le refus d'un RCID ambigu, l'ordre exact de trois requêtes,
+les deux wraps FIFO et l'arrêt après un mauvais ACK à chaque étape ; leur harnais combiné
+exécute 74 tests.
 
 Les artefacts v1 `build-output/nox-boot-rpm-handshake-v1.img` et
 `build-output/nox-kernel-rpm-handshake-v1.elf` ont respectivement les SHA-256
@@ -461,6 +462,27 @@ reproduire la v2 sans flash, téléphone en fastboot :
 ```bash
 fastboot boot build-output/nox-boot-rpm-vddcx-enable-v2.img
 ```
+
+La variante exclusive `NOX_RPM_VDDCX_LOW_SVS_PROBE=1 ./build.sh sm6225 release`
+enchaîne exactement trois requêtes sur un handshake frais : `rwcx[0] swen=1`
+actif avec `msg_id=1`, `rwcx[0] vlvl=64` actif avec `msg_id=2`, puis
+`rwcx[0] vlvl=64` sleep avec `msg_id=3`. Avant chaque envoi, elle recommence le
+drain des contrôles, la quiescence RX vide/1 ms/RX vide et la vérification d'un
+RCID unique. Seul l'ACK exact et sans erreur du message courant autorise la
+requête suivante. Toute erreur rapporte l'index de requête, le `msg#` et le
+nombre d'ACK déjà validés, puis interdit toutes les requêtes suivantes, tout
+retry et toute purge de FIFO. Cargo refuse aussi d'activer cette feature avec la
+sonde enable-only, même sans passer par `build.sh`. Aucun vote EBI/BIMC, accès
+GPUCC, SMMU, zap ou PM4 n'existe dans ce chemin. Les artefacts v2 sont
+`build-output/nox-boot-rpm-vddcx-low-svs-v2.img` (SHA-256
+`38f65fdf6f3105129e15231c8f5a838a49139ab455a5e23193c4e0900fe0c20e`) et
+`build-output/nox-kernel-rpm-vddcx-low-svs-v2.elf` (SHA-256
+`28975dfc838dad9ca7c0c84357ae40fae1bac55c7f7ef37f0bca763828af9221`). Deux
+builds release ont produit des hashes identiques et toute la suite hôte/QEMU a
+réussi. Cette v2 n'a pas encore été bootée physiquement. La v1, jamais bootée,
+n'avait pas le refus Cargo des features simultanées : elle est remplacée et ne
+doit pas être testée. Même trois ACK ne prouveraient que les requêtes RPM, pas
+MEMNOC, les horloges GPU, le firmware, le SMMU, PM4 ou le rendu.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

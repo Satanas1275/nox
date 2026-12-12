@@ -46,6 +46,17 @@ if [[ "${NOX_DPU_COMPOSITOR:-0}" == "1" ]]; then
     fi
     CARGO_ARGS+=(--features dpu_compositor)
 fi
+if [[ "${NOX_RPM_VDDCX_LOW_SVS_PROBE:-0}" == "1" ]]; then
+    if [[ "$TARGET" != "sm6225" ]]; then
+        echo "error: the VDDCX LOW_SVS probe is only valid for physical sm6225" >&2
+        exit 2
+    fi
+    if [[ "${NOX_RPM_VDDCX_ENABLE_PROBE:-0}" == "1" || "${NOX_RPM_HANDSHAKE_PROBE:-0}" == "1" || "${NOX_RPM_PROBE:-0}" == "1" || "${NOX_DPU_PROBE:-0}" == "1" || "${NOX_DPU_SHADOW_PROBE:-0}" == "1" || "${NOX_DPU_COMMIT_PROBE:-0}" == "1" || "${NOX_SMMU_PROBE:-0}" == "1" || "${NOX_HEAP_FB_PROBE:-0}" == "1" || "${NOX_DPU_FLIP:-0}" == "1" || "${NOX_OVERLAY_PROBE:-0}" == "1" || "${NOX_DPU_OVERLAY:-0}" == "1" || "${NOX_DPU_COMPOSITOR:-0}" == "1" || "${NOX_GPUCC_PROBE:-0}" == "1" || "${NOX_GPU_POWER_PROBE:-0}" == "1" || "${NOX_GPU_BUS_PROBE:-0}" == "1" || "${NOX_SCM_PROBE:-0}" == "1" ]]; then
+        echo "error: the VDDCX LOW_SVS probe is exclusive with every other diagnostic" >&2
+        exit 2
+    fi
+    CARGO_ARGS+=(--features rpm_vddcx_low_svs_probe)
+fi
 if [[ "${NOX_RPM_VDDCX_ENABLE_PROBE:-0}" == "1" ]]; then
     if [[ "$TARGET" != "sm6225" ]]; then
         echo "error: the VDDCX enable probe is only valid for physical sm6225" >&2
@@ -204,6 +215,10 @@ aarch64-linux-gnu-ld --build-id=none -T kernel/linker.ld \
     -o "$KERNEL_ELF" "$ENTRY_OBJ" "$STATICLIB"
 if [[ "${NOX_DPU_COMPOSITOR:-0}" == "1" ]] && ! grep -aFq "Preparing guarded double-buffered DMA0 UI layer" "$KERNEL_ELF"; then
     echo "error: dpu_compositor was requested but its kernel path is absent" >&2
+    exit 1
+fi
+if [[ "${NOX_RPM_VDDCX_LOW_SVS_PROBE:-0}" == "1" ]] && ! grep -aFq "RPM VDDCX enable + LOW_SVS active/sleep; three ACKs maximum" "$KERNEL_ELF"; then
+    echo "error: rpm_vddcx_low_svs_probe was requested but its kernel path is absent" >&2
     exit 1
 fi
 if [[ "${NOX_RPM_VDDCX_ENABLE_PROBE:-0}" == "1" ]] && ! grep -aFq "RPM VDDCX active enable only; msg_id=1; 1000 ms ACK bound" "$KERNEL_ELF"; then

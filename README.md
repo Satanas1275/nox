@@ -437,13 +437,14 @@ This is an early kernel, **not a complete operating system yet**.
   after a valid event and every required response succeed. Unknown, malformed,
   fragmented or data frames are not purged; errors and timeouts have no retry.
   This image contains no executor call for TX_DATA, VDDCX/EBI/BIMC requests, RCG,
-  SMMU, zap or PM4, and halts before DPU, touch and microSD. Nineteen session and
-  single-request execution tests cover both opening orders, a duplicate VERSION_ACK
+  SMMU, zap or PM4, and halts before DPU, touch and microSD. Twenty-four session,
+  single-request and fixed-sequence execution tests cover both opening orders, a duplicate VERSION_ACK
   after OPEN without new TX, an unrelated GLINK_SSR OPEN without ACK and with the
   RPM RCID retained, TX/RX wrap, initial used-FIFO rejection, unknown and truncated
   frames, failed-response preservation, strict one-request acknowledgement/error
-  handling, no-retry timeout and ambiguous-RCID rejection; their combined harness
-  runs 69 tests. Archived
+  handling, no-retry timeout, ambiguous-RCID rejection, exact three-request ordering,
+  both FIFO wraps, and stopping after a bad ACK at any sequence stage; their combined harness
+  runs 74 tests. Archived
   v1 artifacts are
   `build-output/nox-boot-rpm-handshake-v1.img` (SHA-256
   `1daaaa8cf887e8d9de5d75a8e8f8fc508379138eb61f6217076eb66bf47dcaa7`) and
@@ -520,6 +521,24 @@ This is an early kernel, **not a complete operating system yet**.
   inconsistent with the deterministic host model and is not recorded as exact.
   The unbooted v1 artifacts lacked the queued-control drain and are superseded;
   do not test them.
+- `NOX_RPM_VDDCX_LOW_SVS_PROBE=1 ./build.sh sm6225 release` builds a separate,
+  exclusive fixed three-request probe on one fresh handshake. It sends active
+  `rwcx[0] swen=1` as `msg_id=1`, active `rwcx[0] vlvl=64` as `msg_id=2`, then
+  sleep `rwcx[0] vlvl=64` as `msg_id=3`. Every send repeats the queued-control
+  drain, empty/1-ms/empty quiescence check and unique-RCID guard. Only the exact
+  error-free ACK for the current message authorizes the next request. Any error
+  reports its zero-based request index, message ID and number of completed ACKs,
+  then prevents every later request, retry and FIFO purge. Cargo rejects enabling
+  this feature together with the enable-only probe, even outside `build.sh`. No
+  EBI/BIMC vote, GPUCC access, SMMU, zap or PM4 action exists in this path. The archived v2
+  artifacts are `build-output/nox-boot-rpm-vddcx-low-svs-v2.img` (SHA-256
+  `38f65fdf6f3105129e15231c8f5a838a49139ab455a5e23193c4e0900fe0c20e`) and
+  `build-output/nox-kernel-rpm-vddcx-low-svs-v2.elf` (SHA-256
+  `28975dfc838dad9ca7c0c84357ae40fae1bac55c7f7ef37f0bca763828af9221`).
+  Two release builds produced identical hashes and all host/QEMU checks passed.
+  This v2 has not been physically booted. The unbooted v1 lacked the Cargo-level
+  feature-exclusion guard and is superseded; do not test it. Even three ACKs would
+  prove only the RPM requests, not MEMNOC, GPU clocks, firmware, SMMU, PM4 or rendering.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
@@ -638,8 +657,8 @@ planning/guard tests, 14 read-only GPUCC decoding/RCG-planning tests, five pure
 CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, eight
 read-only RPM message-RAM tests, 15 pure GPU RPM resource/packet-plan tests, 15 pure
 RPM GLINK handshake-plan tests, 12 pure RPM GLINK transport-plan tests, seven
-end-to-end RPM pipeline integration tests (49 in their combined harness), 19
-bounded RPM GLINK session/single-request tests (69 in their combined harness),
+end-to-end RPM pipeline integration tests (49 in their combined harness), 24
+bounded RPM GLINK session/single-request/three-request tests (74 in their combined harness),
 five SCM query-only descriptor tests,
 seven pure
 zap PAS-planning tests, 16 Adreno

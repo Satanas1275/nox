@@ -1,16 +1,24 @@
-//! Physical SM6225 RPM GLINK control session and opt-in VDDCX enable probe.
+//! Physical SM6225 RPM GLINK control session and opt-in VDDCX probes.
 //!
-//! Both paths write FIFO indices and ring only the RPM APCS mailbox. The default
-//! entry point stops after OPEN. The separately gated VDDCX entry point sends
-//! one active swen=1 request, with no retry or follow-up GPU action.
+//! Every path writes FIFO indices and rings only the RPM APCS mailbox. The
+//! default entry point stops after OPEN. Separately gated VDDCX entries send
+//! either active swen=1 alone or enable, active LOW_SVS and sleep LOW_SVS, with
+//! strict ACK ordering, no retry and no follow-up GPU action.
 
 use super::super::registers::mmio::{read32, write32};
 use super::super::timer;
-use super::rpm_glink_session_plan::{self, Io, Report, SessionError};
 #[cfg(feature = "rpm_vddcx_enable_probe")]
 use super::rpm_glink_session_plan::TransactionReport;
-#[cfg(feature = "rpm_vddcx_enable_probe")]
+use super::rpm_glink_session_plan::{self, Io, Report, SessionError};
+#[cfg(feature = "rpm_vddcx_low_svs_probe")]
+use super::rpm_glink_session_plan::{SequenceError, SequenceReport};
+#[cfg(any(
+    feature = "rpm_vddcx_enable_probe",
+    feature = "rpm_vddcx_low_svs_probe"
+))]
 use super::rpm_gpu_path_plan::vddcx_enable;
+#[cfg(feature = "rpm_vddcx_low_svs_probe")]
+use super::rpm_gpu_path_plan::{State, vddcx_low_svs};
 use super::rpm_msg_ram::MESSAGE_RAM_BASE;
 
 pub const APCS_GLOBAL_BASE: u64 = 0x0f11_1000;
@@ -53,4 +61,20 @@ pub fn handshake_only() -> Result<Report, SessionError> {
 #[cfg(feature = "rpm_vddcx_enable_probe")]
 pub fn vddcx_enable_only() -> Result<TransactionReport, SessionError> {
     rpm_glink_session_plan::run_single_request(&mut Hardware, 1, vddcx_enable())
+}
+
+/// On one fresh channel, send active swen=1, active LOW_SVS and sleep LOW_SVS.
+/// The exact ACK for msg_id 1, 2 and 3 is required before each respective next
+/// step. No bus vote, GPUCC access, firmware operation or retry is possible.
+#[cfg(feature = "rpm_vddcx_low_svs_probe")]
+pub fn vddcx_low_svs_sequence() -> Result<SequenceReport, SequenceError> {
+    rpm_glink_session_plan::run_three_requests(
+        &mut Hardware,
+        1,
+        [
+            vddcx_enable(),
+            vddcx_low_svs(State::Active),
+            vddcx_low_svs(State::Sleep),
+        ],
+    )
 }

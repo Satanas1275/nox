@@ -17,14 +17,15 @@ mod rpm_pipeline_plan;
 mod tests {
     use super::rpm_gpu_path_plan::{
         self, AckError, RPM_MSG_TYPE_ERROR, RPM_MSG_TYPE_MESSAGE_ID, RPM_SERVICE_TYPE_REQUEST,
-        vddcx_enable,
+        Request, State, vddcx_enable, vddcx_low_svs,
     };
     use super::rpm_glink_handshake_plan::{
         CMD_OPEN, DecodeError, HandshakeError, OPEN_REQUEST, Phase, VERSION_ACK, VERSION_REQUEST,
         command_word, open_ack,
     };
     use super::rpm_glink_session_plan::{
-        Io, PHASE_TIMEOUT_POLLS, SessionError, run, run_single_request,
+        Io, PHASE_TIMEOUT_POLLS, SequenceError, SessionError, run, run_single_request,
+        run_three_requests,
     };
     use super::rpm_glink_transport_plan::{
         CMD_TX_DATA, DataError, RingError, encode_tx_data,
@@ -40,6 +41,8 @@ mod tests {
         ring_size: u32,
         scripts: Vec<(u32, Vec<u32>)>,
         next_script: usize,
+        late_script: Option<(u32, u32, Vec<u32>)>,
+        late_rx: Option<(u32, Vec<u32>)>,
         consume_tx: bool,
         doorbells: u32,
         waits: u32,
@@ -54,6 +57,8 @@ mod tests {
                 ring_size,
                 scripts: Vec::new(),
                 next_script: 0,
+                late_script: None,
+                late_rx: None,
                 consume_tx: true,
                 doorbells: 0,
                 waits: 0,
@@ -83,6 +88,10 @@ mod tests {
             self.scripts.push((doorbell, words.to_vec()));
         }
 
+        fn respond_after_rx_head_reads(&mut self, doorbell: u32, reads: u32, words: &[u32]) {
+            self.late_script = Some((doorbell, reads, words.to_vec()));
+        }
+
         fn queue_rx(&mut self, words: &[u32]) {
             let tail = self.get(RX_OFFSET);
             let head = self.get(RX_OFFSET + 4);
@@ -105,7 +114,25 @@ mod tests {
 
     impl Io for Fake {
         fn read32(&mut self, offset: u64) -> u32 {
-            self.get(offset)
+            let value = self.get(offset);
+            let inject = if offset == RX_OFFSET + 4 {
+                match self.late_rx.as_mut() {
+                    Some((0, _)) => self.late_rx.take().map(|(_, frame)| frame),
+                    Some((remaining, _)) => {
+                        *remaining -= 1;
+                        None
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            if let Some(frame) = inject {
+                // Model publication immediately after the last empty-head read.
+                // The caller saw `value`, but its next RX read will see this frame.
+                self.queue_rx(&frame);
+            }
+            value
         }
 
         fn write32(&mut self, offset: u64, value: u32) {
@@ -119,6 +146,14 @@ mod tests {
 
         fn doorbell(&mut self) {
             self.doorbells += 1;
+            if self
+                .late_script
+                .as_ref()
+                .is_some_and(|(doorbell, _, _)| *doorbell == self.doorbells)
+            {
+                let (_, reads, frame) = self.late_script.take().unwrap();
+                self.late_rx = Some((reads, frame));
+            }
             if self.consume_tx {
                 let head = self.get(TX_OFFSET + 4);
                 self.put(TX_OFFSET, head);
@@ -195,6 +230,20 @@ mod tests {
 
     fn enable_once(fake: &mut Fake) -> Result<super::rpm_glink_session_plan::TransactionReport, SessionError> {
         run_single_request(fake, 1, vddcx_enable())
+    }
+
+    fn vddcx_requests() -> [Request; 3] {
+        [
+            vddcx_enable(),
+            vddcx_low_svs(State::Active),
+            vddcx_low_svs(State::Sleep),
+        ]
+    }
+
+    fn low_svs_sequence(
+        fake: &mut Fake,
+    ) -> Result<super::rpm_glink_session_plan::SequenceReport, SequenceError> {
+        run_three_requests(fake, 1, vddcx_requests())
     }
 
     fn tx_head_writes(fake: &Fake) -> usize {
@@ -525,5 +574,144 @@ mod tests {
         assert_eq!(fake.get(RX_OFFSET + 4), 80);
         assert_eq!(tx_head_writes(&fake), 5);
         assert_eq!(fake.doorbells, 5);
+    }
+
+    #[test]
+    fn three_acknowledged_vddcx_requests_split_both_fifo_wraps() {
+        let mut fake = Fake::new(184);
+        physical_open(&mut fake);
+        fake.respond(5, &rx_data(2, &rpm_ack(1)));
+        fake.respond(6, &rx_data(2, &rpm_ack(2)));
+        fake.respond(7, &rx_data(2, &rpm_ack(3)));
+        let report = low_svs_sequence(&mut fake).unwrap();
+        assert_eq!(report.remote_channel_id, 2);
+        assert_eq!(report.message_ids, [1, 2, 3]);
+        assert_eq!(report.request_polls, [1, 1, 1]);
+        assert_eq!(report.response_fifo_bytes, [40, 40, 40]);
+        assert_eq!(report.tx_frames, 7);
+        assert_eq!(report.rx_frames, 8);
+        assert_eq!(report.final_tx_head, 32);
+        assert_eq!(report.final_rx_tail, 8);
+        assert_eq!(fake.doorbells, 7);
+        assert_eq!(fake.waits, 3);
+        assert_eq!(tx_head_writes(&fake), 7);
+
+        for (stage, request) in vddcx_requests().into_iter().enumerate() {
+            let expected = encode_tx_data(
+                rpm_gpu_path_plan::encode_rpm_request(stage as u32 + 1, request)
+                    .unwrap()
+                    .as_words(),
+            )
+            .unwrap();
+            for (index, word) in expected.as_words().iter().enumerate() {
+                let at = (48 + stage * 56 + index * 4) % 184;
+                assert_eq!(fake.get(TX_OFFSET + 8 + at as u64), *word);
+            }
+        }
+    }
+
+    #[test]
+    fn wrong_ack_at_any_sequence_stage_prevents_every_later_request() {
+        for failed_stage in 0..3 {
+            let mut fake = Fake::new(256);
+            physical_open(&mut fake);
+            for stage in 0..3 {
+                let message_id = if stage == failed_stage {
+                    99
+                } else {
+                    stage as u32 + 1
+                };
+                fake.respond(5 + stage as u32, &rx_data(2, &rpm_ack(message_id)));
+            }
+            assert_eq!(
+                low_svs_sequence(&mut fake),
+                Err(SequenceError {
+                    request_index: failed_stage,
+                    message_id: failed_stage as u32 + 1,
+                    completed: failed_stage,
+                    source: SessionError::Pipeline(PipelineError::Ack(
+                        AckError::MessageIdMismatch {
+                            expected: failed_stage as u32 + 1,
+                            observed: 99,
+                        }
+                    )),
+                })
+            );
+            assert_eq!(fake.doorbells, 5 + failed_stage as u32);
+            assert_eq!(tx_head_writes(&fake), 5 + failed_stage);
+            assert_eq!(fake.get(TX_OFFSET + 4), 48 + 56 * (failed_stage as u32 + 1));
+            assert_eq!(fake.get(RX_OFFSET), 72 + 40 * failed_stage as u32);
+            assert_eq!(fake.get(RX_OFFSET + 4), 72 + 40 * (failed_stage as u32 + 1));
+            assert_eq!(fake.waits, failed_stage as u32 + 1);
+        }
+    }
+
+    #[test]
+    fn repeated_open_between_votes_blocks_the_next_level_request() {
+        let mut fake = Fake::new(256);
+        physical_open(&mut fake);
+        fake.respond(5, &rx_data(2, &rpm_ack(1)));
+        fake.respond(5, &remote_open(4));
+        assert_eq!(
+            low_svs_sequence(&mut fake),
+            Err(SequenceError {
+                request_index: 1,
+                message_id: 2,
+                completed: 1,
+                source: SessionError::AmbiguousRemoteChannels,
+            })
+        );
+        assert_eq!(fake.doorbells, 6);
+        assert_eq!(tx_head_writes(&fake), 6);
+        assert_eq!(fake.get(TX_OFFSET + 4), 112);
+        assert_eq!(fake.get(RX_OFFSET), 136);
+        assert_eq!(fake.get(RX_OFFSET + 4), 136);
+    }
+
+    #[test]
+    fn open_published_after_final_pre_tx_read_preserves_rx_and_stops_sequence() {
+        let mut fake = Fake::new(256);
+        physical_open(&mut fake);
+        fake.respond(5, &rx_data(2, &rpm_ack(1)));
+        // ACK1 head read, first empty quiescence read, then the final empty
+        // read. Publication after that final value is observed wins the race.
+        fake.respond_after_rx_head_reads(5, 2, &remote_open(4));
+        assert_eq!(
+            low_svs_sequence(&mut fake),
+            Err(SequenceError {
+                request_index: 1,
+                message_id: 2,
+                completed: 1,
+                source: SessionError::Pipeline(PipelineError::Data(DataError::WrongCommand(2))),
+            })
+        );
+        assert_eq!(fake.doorbells, 6);
+        assert_eq!(tx_head_writes(&fake), 6);
+        assert_eq!(fake.get(TX_OFFSET + 4), 160);
+        assert_eq!(fake.get(RX_OFFSET), 112);
+        assert_eq!(fake.get(RX_OFFSET + 4), 136);
+        assert_eq!(fake.waits, 2);
+    }
+
+    #[test]
+    fn second_request_timeout_preserves_enable_ack_and_never_sends_sleep() {
+        let mut fake = Fake::new(256);
+        physical_open(&mut fake);
+        fake.respond(5, &rx_data(2, &rpm_ack(1)));
+        assert_eq!(
+            low_svs_sequence(&mut fake),
+            Err(SequenceError {
+                request_index: 1,
+                message_id: 2,
+                completed: 1,
+                source: SessionError::RequestTimeout,
+            })
+        );
+        assert_eq!(fake.waits, PHASE_TIMEOUT_POLLS + 2);
+        assert_eq!(fake.doorbells, 6);
+        assert_eq!(tx_head_writes(&fake), 6);
+        assert_eq!(fake.get(TX_OFFSET + 4), 160);
+        assert_eq!(fake.get(RX_OFFSET), 112);
+        assert_eq!(fake.get(RX_OFFSET + 4), 112);
     }
 }
