@@ -581,6 +581,26 @@ ROOT et CXO. La relecture de GX confirme uniquement la demande d’activation.
 Aucun rendu ni retour automatique au shell. Redémarrer via ABL après l’essai.
 Reconstruction avec `NOX_GPU_PATH=gfx3d ./build.sh sm6225 release`.
 
+Sur Topaz, le test physique GFX3D a donné CMD/CFG/GX = 2/0x503/0x4221,
+AHB et CXO à 1 et les trois compteurs à 1.
+
+### Premières lectures Adreno
+
+Depuis le dossier `nox`, démarrer sans flash.
+
+```bash
+fastboot boot build-output/nox-boot-rpm-adreno-v1.img
+```
+
+La sonde reprend la séquence d’alimentation et d’horloges puis lit le cœur
+Adreno sans écrire dans ses registres. Une lecture matérielle peut bloquer.
+Photographier les lignes RD et leurs valeurs, même si la dernière reste
+sans réponse. Une progression du compteur CP ne prouve aucun rendu.
+L’ancien texte « Reboot via ABL » était une consigne fixe. NOX ne détecte
+pas le chargeur et ne redémarre pas automatiquement. Revenir manuellement
+en mode fastboot pour le prochain essai.
+Reconstruction avec `NOX_GPU_PATH=adreno ./build.sh sm6225 release`.
+
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
 Elle vérifie la convention SMC64, la disponibilité des commandes PAS

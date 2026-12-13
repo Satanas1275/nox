@@ -232,7 +232,9 @@ pub fn probe() {
                 show();
                 match result {
                     Ok(p) if valid() => {
-                        fb_println!("[DONE] GFX root 300 MHz cfg, GX requested, polls={:?}", p)
+                        fb_println!("[DONE] GFX root 300 MHz cfg, GX requested, polls={:?}", p);
+                        #[cfg(feature = "rpm_gpu_adreno_probe")]
+                        super::adreno_probe::probe();
                     }
                     Ok(_) => fb_println!("[STOP] GCC or parent changed"),
                     Err(e) => fb_println!("[STOP] GFX {:?}", e),

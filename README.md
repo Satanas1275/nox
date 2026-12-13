@@ -23,7 +23,8 @@ This is an early kernel, **not a complete operating system yet**.
   multitouch syscall, tracking IDs, persistent gesture trails, card activation,
   Back navigation, and scrolling. Complete home, detail, and scrolled frames are
   captured as PNGs.
-- ABL accepts the generated Android boot image through `fastboot boot`.
+- The phone accepts the generated Android boot image through `fastboot boot`.
+  This command alone does not identify the bootloader implementation.
 - An earlier hardware build displayed the eight early-boot framebuffer squares.
 - The relocated framebuffer-console image boots on the connected Topaz.
 - A guarded physical DPU test displayed a full-screen heap framebuffer outside
@@ -613,6 +614,19 @@ This is an early kernel, **not a complete operating system yet**.
   Failure leaves partial state in place until reboot.
   Archived `build-output/nox-boot-rpm-gfx3d-v1.img` SHA-256
   `20166abbc23d8c45a2fda5ac43bcbfb57bc07833497d64700d83f99d14b352e1`.
+  The physical Topaz run returned GFX CMD/CFG/GX 0x80000000/0/0x80004220
+  then 2/0x503/0x4221. AHB and CXO stayed at 1. UPDATE, ROOT and CXO
+  took one read each. The actual clock frequency remains unmeasured.
+- `NOX_GPU_PATH=adreno ./build.sh sm6225 release` adds read-only core
+  access after GFX3D success. The SM6225 DT gives a 0x40000-byte window
+  at 0x05900000. A6xx XML indices are converted from dwords to bytes.
+  The probe reads RBBM_STATUS and samples CP_ALWAYS_ON_COUNTER low twice
+  with a 100 µs delay plus console overhead. Only forward progress allows
+  reads of SQE control, ring control and both ring pointers. A static
+  counter is inconclusive. No CP writes, firmware load, SMMU setup or PM4.
+  A device read may stall or fault. The last RD line names the access.
+  Archived `build-output/nox-boot-rpm-adreno-v1.img` SHA-256
+  `c74b9e97f0e0d5cffeebc747e361f9782cb2d40a01c5861376c69ac5a833a8f1`.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

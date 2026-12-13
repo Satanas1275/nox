@@ -6,6 +6,8 @@ pub mod i2c;
 pub mod timer;
 pub mod adreno_firmware;
 pub mod adreno_hw_plan;
+#[cfg(feature = "rpm_gpu_adreno_probe")]
+pub mod adreno_probe;
 pub mod adreno_mdt;
 pub mod adreno_pm4;
 pub mod adreno_smmu_plan;

@@ -95,9 +95,7 @@ impl RingPlan {
             if shadow & 3 != 0 {
                 return Err(PlanError::MisalignedReadPointer);
             }
-            let shadow_end = shadow
-                .checked_add(3)
-                .ok_or(PlanError::AddressOverflow)?;
+            let shadow_end = shadow.checked_add(3).ok_or(PlanError::AddressOverflow)?;
             if shadow <= ring_end && ring_iova <= shadow_end {
                 return Err(PlanError::ReadPointerOverlapsRing);
             }
@@ -218,7 +216,12 @@ mod tests {
         assert_eq!(writes.as_slice()[3].value, 0x5000_0000);
         assert_eq!(writes.as_slice()[4].register, CP_RB_RPTR_ADDR_HI);
         assert_eq!(writes.as_slice()[4].value, 1);
-        assert!(writes.as_slice().iter().all(|write| write.register != CP_SQE_CNTL));
+        assert!(
+            writes
+                .as_slice()
+                .iter()
+                .all(|write| write.register != CP_SQE_CNTL)
+        );
     }
 
     #[test]
@@ -256,5 +259,106 @@ mod tests {
             Err(PlanError::ReadPointerOverlapsRing)
         );
         assert!(RingPlan::new(0x8000, Some(0x1_0000), true).is_ok());
+    }
+}
+
+// SM6225 DT kgsl_3d0_reg_memory. A6xx XML register indices are words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoreRead {
+    Status,
+    Counter,
+    SqeControl,
+    RingControl,
+    ReadPointer,
+    WritePointer,
+}
+
+impl CoreRead {
+    pub const fn address(self) -> u64 {
+        let word = match self {
+            Self::Status => 0x210,
+            // Only the low half is needed for a short progress sample.
+            Self::Counter => 0x980,
+            Self::SqeControl => CP_SQE_CNTL,
+            Self::RingControl => CP_RB_CNTL,
+            Self::ReadPointer => CP_RB_RPTR,
+            Self::WritePointer => CP_RB_WPTR,
+        };
+        assert!(word < 0x40000 / 4);
+        0x0590_0000 + word as u64 * 4
+    }
+}
+
+pub fn sample_core(read: impl Fn(CoreRead) -> u32, delay: impl FnOnce()) -> Result<u32, CoreRead> {
+    use CoreRead::*;
+    let checked = |reg| {
+        let v = read(reg);
+        if v == u32::MAX || v == 0xdead_beef {
+            Err(reg)
+        } else {
+            Ok(v)
+        }
+    };
+    checked(Status)?;
+    let first = checked(Counter)?;
+    delay();
+    let delta = checked(Counter)?.wrapping_sub(first);
+    if delta == 0 || delta > i32::MAX as u32 {
+        return Err(Counter);
+    }
+    for reg in [SqeControl, RingControl, ReadPointer, WritePointer] {
+        checked(reg)?;
+    }
+    Ok(delta)
+}
+
+#[cfg(test)]
+mod core_tests {
+    use super::{CoreRead::*, sample_core};
+    use std::cell::Cell;
+
+    #[test]
+    fn exact_addresses_and_low_word_wrap() {
+        let index = Cell::new(0);
+        let addresses = [
+            0x5900840, 0x5902600, 0x5902600, 0x5902020, 0x5902008, 0x5902018, 0x590201c,
+        ];
+        let result = sample_core(
+            |reg| {
+                let i = index.get();
+                assert_eq!(reg.address(), addresses[i]);
+                index.set(i + 1);
+                [0, 0xfffffff0, 16, 1, 0, 0, 0][i]
+            },
+            || assert_eq!(index.get(), 2),
+        );
+        assert_eq!(index.get(), 7);
+        assert_eq!(result, Ok(32));
+    }
+
+    #[test]
+    fn invalid_or_static_reads_block_cp_inventory() {
+        assert_eq!(
+            sample_core(
+                |reg| {
+                    assert_eq!(reg, Status);
+                    u32::MAX
+                },
+                || panic!()
+            ),
+            Err(Status)
+        );
+        for second in [0, 9, 10, 0xdeadbeef, u32::MAX] {
+            let count = Cell::new(0);
+            let result = sample_core(
+                |reg| {
+                    assert!(matches!(reg, Status | Counter));
+                    count.set(count.get() + 1);
+                    [0, 10, second][count.get() - 1]
+                },
+                || {},
+            );
+            assert_eq!(result, Err(Counter));
+        }
     }
 }

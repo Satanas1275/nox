@@ -129,7 +129,7 @@ fn probe_gpu_path() {
                     s.gx_gdscr,
                     s.gx_clamp_io
                 );
-                fb_println!("No GCC writes. Reboot via ABL");
+                fb_println!("No GCC writes. Reboot to fastboot");
                 return;
             }
         }
@@ -161,7 +161,7 @@ fn probe_gpu_path() {
         }
     }
     fb_console::set_color(fb_console::WHITE);
-    fb_println!("No rollback or rendering. Reboot via ABL");
+    fb_println!("No rollback or rendering. Reboot to fastboot");
 }
 
 pub mod arch;
@@ -288,7 +288,7 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                     fb_console::set_color(fb_console::WHITE);
                     fb_println!("       No later vote, retry or FIFO purge followed");
                     fb_println!("       No MEMNOC/GPUCC access, SMMU, zap or PM4");
-                    fb_println!("       Reboot through ABL before any new handshake attempt");
+                    fb_println!("       Reboot to fastboot before any new handshake attempt");
                 }
             }
             #[cfg(feature = "rpm_gpu_gcc_probe")]
@@ -345,7 +345,7 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                     fb_console::set_color(fb_console::WHITE);
                     fb_println!("       No later request, retry or FIFO purge followed");
                     fb_println!("       No EBI/BIMC vote, GPU clock, SMMU, zap or PM4");
-                    fb_println!("       Reboot through ABL before any new handshake attempt");
+                    fb_println!("       Reboot to fastboot before any new handshake attempt");
                 }
             }
             fb_println!("       VDDCX LOW_SVS probe halts before DPU, touch and microSD");
@@ -395,7 +395,7 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                     fb_console::set_color(fb_console::WHITE);
                     fb_println!("       Request may have been sent; no retry or FIFO purge followed");
                     fb_println!("       No LOW_SVS/EBI/BIMC vote, GPU clock, SMMU, zap or PM4");
-                    fb_println!("       Reboot through ABL before any new handshake attempt");
+                    fb_println!("       Reboot to fastboot before any new handshake attempt");
                 }
             }
             fb_println!("       VDDCX enable probe halts before DPU, touch and microSD");
@@ -449,7 +449,7 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                     fb_println!("[STOP] RPM GLINK handshake-only: {:?}", error);
                     fb_console::set_color(fb_console::WHITE);
                     fb_println!("       No retry, FIFO purge or resource vote followed");
-                    fb_println!("       Reboot through ABL before any new handshake attempt");
+                    fb_println!("       Reboot to fastboot before any new handshake attempt");
                 }
             }
             fb_println!("       Handshake probe halts before DPU, touch and microSD");
@@ -606,7 +606,7 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                         after.gpu_memnoc_gfx,
                         after.gpu_snoc_dvm_gfx
                     );
-                    fb_println!("       No implicit rollback; reboot through ABL");
+                    fb_println!("       No implicit rollback; reboot to fastboot");
                 }
             }
             fb_println!("       Bus probe halts before CX/GX, DPU, touch and microSD");
@@ -665,7 +665,7 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                         after.gx_gdscr,
                         after.gx_clamp_io
                     );
-                    fb_println!("       No implicit power-off or retry; reboot through ABL");
+                    fb_println!("       No implicit power-off or retry; reboot to fastboot");
                 }
             }
             fb_println!("       Power probe halts before DPU writes, touch and microSD");

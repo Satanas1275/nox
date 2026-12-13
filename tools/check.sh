@@ -156,6 +156,7 @@ NOX_GPU_PATH=gcc ./build.sh sm6225 release
 NOX_GPU_PATH=power_gcc ./build.sh sm6225 release
 NOX_GPU_PATH=gmu ./build.sh sm6225 release
 NOX_GPU_PATH=gfx3d ./build.sh sm6225 release
+NOX_GPU_PATH=adreno ./build.sh sm6225 release
 
 printf '\n== Cargo rejects simultaneous VDDCX probe features ==\n'
 if cargo check --target aarch64-unknown-none-softfloat -p nox-kernel \
