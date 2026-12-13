@@ -80,6 +80,85 @@ compile_error!("rpm_probe requires the physical sm6225 target");
 ))]
 compile_error!("RPM diagnostics are exclusive with DPU, GPUCC and SCM diagnostics");
 
+#[cfg(feature = "rpm_gpu_gcc_probe")]
+fn probe_gpu_path() {
+    use arch::aarch64::drivers::{fb_console, gpu_gcc, gpu_gcc_bus};
+
+    let show_bus = |stage: &str, s: arch::aarch64::drivers::gpu_gcc_plan::Snapshot| {
+        fb_println!(
+            "{} PLL={:#x} main={:#x} gpu={:#x}",
+            stage,
+            s.gpll0_mode,
+            s.gpll0_enable,
+            s.gpu_gpll0_enable
+        );
+        fb_println!(
+            "  BIMC={:#x} MEMNOC={:#x} SNOC={:#x}",
+            s.bimc_gpu_axi,
+            s.gpu_memnoc_gfx,
+            s.gpu_snoc_dvm_gfx
+        );
+    };
+    let before = gpu_gcc::probe();
+    show_bus("RPM", before);
+    if let Err(error) = before.bus_operations() {
+        fb_println!("[STOP] GPLL0 preflight {:?}", error);
+        return;
+    }
+
+    #[cfg(feature = "rpm_gpu_power_gcc_probe")]
+    let before = {
+        use arch::aarch64::drivers::gpucc_power;
+        fb_println!("[ .. ] Cold CX/GX power");
+        match gpucc_power::power_up_cold(gpucc_power::cold_state()) {
+            Ok(r) => {
+                fb_println!(
+                    "[ OK ] CX/GX polls={}/{} clamp={:#x}",
+                    r.cx_polls,
+                    r.gx_polls,
+                    r.after.gx_clamp_io
+                );
+            }
+            Err(error) => {
+                let s = gpucc_power::cold_state();
+                fb_println!("[STOP] CX/GX {:?}", error);
+                fb_println!(
+                    "CX={:#x}/{:#x} GX={:#x} clamp={:#x}",
+                    s.cx_gdscr,
+                    s.cx_gds_hw_ctrl,
+                    s.gx_gdscr,
+                    s.gx_clamp_io
+                );
+                fb_println!("No GCC writes. Reboot via ABL");
+                return;
+            }
+        }
+        let powered = gpu_gcc::probe();
+        show_bus("PWR", powered);
+        powered
+    };
+
+    fb_println!("[ .. ] GCC source and bus clocks");
+    match gpu_gcc_bus::enable(before) {
+        Ok(r) => {
+            show_bus("GCC", r.after);
+            fb_console::set_color(fb_console::GREEN);
+            fb_println!(
+                "[DONE] GCC verified MEMNOC/SNOC polls={}/{}",
+                r.memnoc_polls,
+                r.snoc_polls
+            );
+        }
+        Err(error) => {
+            fb_console::set_color(fb_console::RED);
+            fb_println!("[STOP] GCC {:?}", error);
+            show_bus("STOP", gpu_gcc::probe());
+        }
+    }
+    fb_console::set_color(fb_console::WHITE);
+    fb_println!("No rollback or rendering. Reboot via ABL");
+}
+
 pub mod arch;
 pub mod mm;
 pub mod scheduler;
@@ -162,6 +241,9 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             fb_println!("[ .. ] RPM VDDCX + EBI + BIMC lowest-OPP votes; seven ACKs maximum");
             fb_println!("       MSG#1-3 VDDCX; MSG#4-5 EBI avg=0; MSG#6-7 BIMC=1068359 kHz");
             fb_println!("       Exact ACK before every next vote; 1000 ms bound; no retry");
+            #[cfg(feature = "rpm_gpu_gcc_probe")]
+            fb_println!("       After ACKs: cold power={} then GCC", cfg!(feature = "rpm_gpu_power_gcc_probe"));
+            #[cfg(not(feature = "rpm_gpu_gcc_probe"))]
             fb_println!("       No MEMNOC/GPUCC access, SMMU, zap or PM4");
             match rpm_glink::gpu_lowest_opp_bus_sequence() {
                 Ok(report) => {
@@ -169,6 +251,7 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                     fb_println!("[DONE] RPM VDDCX + EBI + BIMC LOWEST-OPP VOTES ACKNOWLEDGED");
                     fb_console::set_color(fb_console::WHITE);
                     fb_println!("       RCID={} LCID=1; seven exact RPM ACKs", report.remote_channel_id);
+                    #[cfg(not(feature = "rpm_gpu_gcc_probe"))]
                     for index in 0..7 {
                         fb_println!(
                             "       MSG#{}: {} FIFO bytes, polls={}",
@@ -185,6 +268,9 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                         "       Final AP2R head={:#x} R2AP tail={:#x}; no further vote sent",
                         report.final_tx_head, report.final_rx_tail
                     );
+                    #[cfg(feature = "rpm_gpu_gcc_probe")]
+                    probe_gpu_path();
+                    #[cfg(not(feature = "rpm_gpu_gcc_probe"))]
                     fb_println!("       RPM ACKs only; MEMNOC, GPU clocks and rendering unproven");
                 }
                 Err(error) => {
@@ -200,6 +286,9 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                     fb_println!("       Reboot through ABL before any new handshake attempt");
                 }
             }
+            #[cfg(feature = "rpm_gpu_gcc_probe")]
+            fb_println!("       GPU path halts before DPU, touch and microSD");
+            #[cfg(not(feature = "rpm_gpu_gcc_probe"))]
             fb_println!("       GPU bus-vote probe halts before DPU, touch and microSD");
             loop {
                 unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };

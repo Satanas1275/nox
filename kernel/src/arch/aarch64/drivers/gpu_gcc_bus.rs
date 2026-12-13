@@ -62,6 +62,7 @@ pub fn enable(before: Snapshot) -> Result<BusReport, BusError> {
             } => {
                 let previous = read(offset);
                 write32(GCC_BASE + offset, (previous & !mask) | (value & mask));
+                #[cfg(not(test))]
                 unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
             }
             BusOperation::DelayUs(microseconds) => {

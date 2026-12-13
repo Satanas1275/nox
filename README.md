@@ -566,9 +566,18 @@ This is an early kernel, **not a complete operating system yet**.
   `ea406cf2804ec5b31a5be276eddda80999591246775a21a56c76af524a641263`) and
   `build-output/nox-kernel-rpm-gpu-bus-vote-v1.elf` (SHA-256
   `8646f01453da47c71bf9cfc0087c9c9f5a0a6f6899c7569fe418f7f6d876c6a0`).
-  This image has not yet been run on the phone: no physical EBI
-  or BIMC vote is claimed, and even seven future ACKs would not prove MEMNOC,
-  GPU clocks, firmware, SMMU, PM4 or rendering.
+  The Topaz log supplied on 2026-12-13 confirms seven exact ACKs, RCID 2,
+  LCID 1, 40 FIFO bytes and two polls per reply, version/open polls 2/5,
+  TX/RX 11/12 and final head/tail 0x1c8/0x160. Clock state remains unverified.
+- `NOX_GPU_PATH=gcc ./build.sh sm6225 release` runs the same seven requests
+  before the GCC bus plan. `NOX_GPU_PATH=power_gcc` adds guarded cold CX/GX
+  power-up between the RPM and GCC stages. Compare separate ABL boots to
+  isolate the effect of power on MEMNOC. Both check GPLL0 active, lock and
+  main vote before writes and at final readback. The power variant takes a
+  fresh GCC snapshot after power-up. A failed stage stops the sequence without
+  rollback. Neither path programs RCGs, touches Adreno registers or renders.
+  The host register model replays the physical MEMNOC timeout, tests masked
+  writes on success and injects loss of PLL lock during SNOC enablement.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

@@ -46,6 +46,18 @@ if [[ "${NOX_DPU_COMPOSITOR:-0}" == "1" ]]; then
     fi
     CARGO_ARGS+=(--features dpu_compositor)
 fi
+case "${NOX_GPU_PATH:-}" in
+    "") ;;
+    gcc|power_gcc)
+        if [[ "${NOX_RPM_GPU_BUS_VOTE_PROBE:-0}" == "1" ]]; then
+            echo "error: choose a GPU path or the standalone RPM vote probe" >&2
+            exit 2
+        fi
+        NOX_RPM_GPU_BUS_VOTE_PROBE=1
+        CARGO_ARGS+=(--features "rpm_gpu_${NOX_GPU_PATH}_probe")
+        ;;
+    *) echo "error: NOX_GPU_PATH must be gcc or power_gcc" >&2; exit 2 ;;
+esac
 if [[ "${NOX_RPM_GPU_BUS_VOTE_PROBE:-0}" == "1" ]]; then
     if [[ "$TARGET" != "sm6225" ]]; then
         echo "error: the GPU RPM bus-vote probe is only valid for physical sm6225" >&2
@@ -268,7 +280,9 @@ python3 -I tools/check_kernel_layout.py "$KERNEL_ELF"
 
 # There is no FP/SIMD state in the current exception frames. Fail the build if
 # a toolchain change ever reintroduces auto-vectorized kernel instructions.
-if aarch64-linux-gnu-objdump -d "$KERNEL_ELF" | grep -Eq '\b(q[0-9]+|v[0-9]+)\b'; then
+# Match instruction operands only. Inline data can contain text like "v6 socket".
+# Consume the whole disassembly so pipefail cannot hide a match via SIGPIPE.
+if aarch64-linux-gnu-objdump -d "$KERNEL_ELF" | grep -E $'^[[:space:]]*[[:xdigit:]]+:\t[[:xdigit:]]{8} *\t[^\t]+\t.*\\b(q[0-9]+|v[0-9]+)\\b' >/dev/null; then
     echo "error: FP/SIMD instructions found in a kernel without vector context switching" >&2
     exit 1
 fi

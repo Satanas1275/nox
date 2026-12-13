@@ -2,12 +2,10 @@
 """Boot the SM6225 graphics test and save its physical framebuffer as PNG."""
 
 import json
-import os
 from pathlib import Path
-import socket
+import select
 import struct
 import subprocess
-import tempfile
 import time
 import zlib
 
@@ -44,48 +42,39 @@ def write_png(raw, path):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="gfxtest-qmp-", dir=OUTPUT) as temporary:
-        socket_path = Path(temporary) / f"qmp-{os.getpid()}.sock"
-        with LOG.open("wb") as log_handle:
-            process = subprocess.Popen(
-                [
-                    "qemu-system-aarch64",
-                    "-machine", "virt,virtualization=on",
-                    "-cpu", "cortex-a72",
-                    "-m", "2G",
-                    "-display", "none",
-                    "-qmp", f"unix:{socket_path},server=on,wait=off",
-                    "-kernel", str(OUTPUT / "nox-kernel-sm6225-gfxtest.elf"),
-                ],
-                stdout=log_handle,
-                stderr=subprocess.STDOUT,
-            )
-            sock = None
+    # QMP over pipes needs no listening socket or startup retry loop.
+    with LOG.open("wb") as log_handle:
+        with subprocess.Popen(
+            [
+                "qemu-system-aarch64",
+                "-machine", "virt,virtualization=on",
+                "-cpu", "cortex-a72",
+                "-m", "2G",
+                "-display", "none",
+                "-serial", "none", "-qmp", "stdio",
+                "-kernel", str(OUTPUT / "nox-kernel-sm6225-gfxtest.elf"),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=log_handle,
+            bufsize=0,
+        ) as process:
+            def response_line():
+                if not select.select([process.stdout], [], [], 10)[0]:
+                    raise TimeoutError("QMP response timed out")
+                line = process.stdout.readline()
+                if not line:
+                    raise RuntimeError(f"QEMU exited; see {LOG}")
+                return line
+
             try:
-                deadline = time.monotonic() + 10
-                while time.monotonic() < deadline:
-                    if process.poll() is not None:
-                        raise RuntimeError(f"QEMU exited; see {LOG}")
-                    try:
-                        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                        sock.connect(str(socket_path))
-                        break
-                    except OSError:
-                        if sock is not None:
-                            sock.close()
-                        sock = None
-                        time.sleep(0.05)
-                if sock is None:
-                    raise RuntimeError("QMP socket did not become ready")
-                sock.settimeout(10)
-                stream = sock.makefile("rwb", buffering=0)
-                if "QMP" not in json.loads(stream.readline()):
+                if "QMP" not in json.loads(response_line()):
                     raise RuntimeError("Invalid QMP greeting")
 
                 def command(payload):
-                    stream.write(json.dumps(payload).encode() + b"\n")
+                    process.stdin.write(json.dumps(payload).encode() + b"\n")
                     while True:
-                        response = json.loads(stream.readline())
+                        response = json.loads(response_line())
                         if "error" in response:
                             raise RuntimeError(response["error"])
                         if "return" in response:
@@ -173,8 +162,6 @@ def main():
                 if process.poll() is None:
                     process.kill()
                     process.wait()
-                if sock is not None:
-                    sock.close()
 
     active = (OUTPUT / "nox-home-active.bgra").read_bytes()
     raw = (OUTPUT / "nox-home-released.bgra").read_bytes()

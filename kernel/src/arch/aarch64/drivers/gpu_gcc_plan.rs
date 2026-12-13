@@ -145,7 +145,10 @@ impl Snapshot {
     /// BIMC and the GPLL0 source use delayed enable semantics: request readback
     /// is all that can be verified without inventing a halt-bit verdict.
     pub const fn bus_stage_verified(&self) -> bool {
-        self.gpu_gpll0_vote()
+        self.gpll0_active()
+            && self.gpll0_locked()
+            && self.gpll0_vote()
+            && self.gpu_gpll0_vote()
             && self.bimc_gpu_axi_requested()
             && self.memnoc_vote()
             && !self.memnoc_clock_off()
@@ -390,6 +393,14 @@ mod tests {
             ..PHYSICAL_BUS_START
         };
         assert!(enabled.bus_stage_verified());
+        for lost in [1 << 30, 1 << 31] {
+            let mut unstable = enabled;
+            unstable.gpll0_mode &= !lost;
+            assert!(!unstable.bus_stage_verified());
+        }
+        let mut unvoted = enabled;
+        unvoted.gpll0_enable = 0;
+        assert!(!unvoted.bus_stage_verified());
         assert!(enabled.bimc_gpu_axi_clock_off().is_none());
         assert!(
             !Snapshot {

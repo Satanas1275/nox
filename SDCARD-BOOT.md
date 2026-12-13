@@ -512,13 +512,34 @@ réussit. Deux builds release ont produit des artefacts identiques :
 `ea406cf2804ec5b31a5be276eddda80999591246775a21a56c76af524a641263`) et
 `build-output/nox-kernel-rpm-gpu-bus-vote-v1.elf` (SHA-256
 `8646f01453da47c71bf9cfc0087c9c9f5a0a6f6899c7569fe418f7f6d876c6a0`).
-Cette image n'a pas encore été exécutée sur le téléphone : aucun vote EBI/BIMC
-physique n'est revendiqué. Même sept futurs ACK ne prouveraient pas MEMNOC, les
-horloges GPU, le firmware, le SMMU, PM4 ou le rendu. Pour l'essai sans flash :
+Le journal Topaz transmis le 13 décembre 2026 confirme sept ACK exacts,
+RCID 2, LCID 1, 40 octets et deux lectures par réponse. Les compteurs
+version/ouverture valent 2/5, TX/RX 11/12 et les index finaux 0x1c8/0x160.
+
+### Test des horloges GCC après les sept ACK
+
+Depuis le dossier `nox`, démarrer sans flash, une image par passage dans ABL.
+Commencer par la variante sans intervention sur CX/GX.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-gpu-bus-vote-v1.img
+fastboot boot build-output/nox-boot-rpm-gcc-v1.img
 ```
+
+Si MEMNOC reste à `0x80004221` ou si SNOC expire, revenir dans le bootloader
+et comparer avec la variante qui allume CX/GX avant les écritures GCC.
+
+```bash
+fastboot boot build-output/nox-boot-rpm-power-gcc-v1.img
+```
+
+Photographier les lignes RPM, PWR (si présente), GCC et STOP ou DONE.
+Un échec RPM ou GPLL0 doit être analysé avant de poursuivre. Aucun retour
+automatique à l’état initial. Les deux images s’arrêtent volontairement avant
+le shell. DONE valide les lectures GCC sans prouver le rendu Adreno.
+
+Pour reconstruire, utiliser `NOX_GPU_PATH=gcc ./build.sh sm6225 release` ou
+`NOX_GPU_PATH=power_gcc ./build.sh sm6225 release`. Chaque compilation écrit
+`build-output/nox-boot.img`.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

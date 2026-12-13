@@ -51,7 +51,7 @@ rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/gpucc_power_plan.rs 
 build-output/nox-gpucc-power-plan-tests
 
 printf '\n== Read-only SM6225 GCC GPU-clock tests ==\n'
-rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/gpu_gcc_plan.rs \
+rustc --edition=2024 --test tools/gpu_gcc_bus_tests.rs \
   -o build-output/nox-gpu-gcc-plan-tests
 build-output/nox-gpu-gcc-plan-tests
 
@@ -152,6 +152,8 @@ NOX_RPM_VDDCX_LOW_SVS_PROBE=1 ./build.sh sm6225 release
 
 printf '\n== Topaz VDDCX plus EBI/BIMC lowest-OPP diagnostic build ==\n'
 NOX_RPM_GPU_BUS_VOTE_PROBE=1 ./build.sh sm6225 release
+NOX_GPU_PATH=gcc ./build.sh sm6225 release
+NOX_GPU_PATH=power_gcc ./build.sh sm6225 release
 
 printf '\n== Cargo rejects simultaneous VDDCX probe features ==\n'
 if cargo check --target aarch64-unknown-none-softfloat -p nox-kernel \

@@ -33,19 +33,19 @@ pub mod rpm_glink;
 pub mod interrupt;
 pub mod dpu;
 mod dpu_plan;
-#[cfg(feature = "gpucc_probe")]
+#[cfg(any(feature = "gpucc_probe", feature = "rpm_gpu_gcc_probe"))]
 pub mod gpu_gcc;
-#[cfg(feature = "gpucc_probe")]
+#[cfg(any(feature = "gpucc_probe", feature = "rpm_gpu_gcc_probe"))]
 pub mod gpu_gcc_plan;
 #[cfg(feature = "gpucc_probe")]
 pub mod gpucc;
-#[cfg(feature = "gpucc_probe")]
+#[cfg(any(feature = "gpucc_probe", feature = "rpm_gpu_power_gcc_probe"))]
 pub mod gpucc_plan;
-#[cfg(feature = "gpucc_probe")]
+#[cfg(any(feature = "gpucc_probe", feature = "rpm_gpu_power_gcc_probe"))]
 pub mod gpucc_power_plan;
-#[cfg(feature = "gpu_power_probe")]
+#[cfg(any(feature = "gpu_power_probe", feature = "rpm_gpu_power_gcc_probe"))]
 pub mod gpucc_power;
-#[cfg(feature = "gpu_bus_probe")]
+#[cfg(any(feature = "gpu_bus_probe", feature = "rpm_gpu_gcc_probe"))]
 pub mod gpu_gcc_bus;
 #[cfg(feature = "smmu_probe")]
 pub mod smmu;
