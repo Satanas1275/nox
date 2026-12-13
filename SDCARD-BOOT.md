@@ -562,6 +562,25 @@ Les trois compteurs correspondent à UPDATE, ROOT et CX_GMU. Aucun retour
 automatique à l’état initial. Redémarrer via ABL après l’essai.
 Reconstruction avec `NOX_GPU_PATH=gmu ./build.sh sm6225 release`.
 
+Le test physique GMU confirme L/ALPHA = 0x1f/0x4000. CMD/CFG/CX passent de
+0x80000000/0/0x80004220 à 2/0x505/0x4221 en une lecture par étape.
+
+### Horloge GFX3D et interfaces AHB et CXO
+
+Depuis `nox`, démarrer sans flash avec la commande suivante.
+
+```bash
+fastboot boot build-output/nox-boot-rpm-gfx3d-v1.img
+```
+
+Après validation GMU, la sonde demande GPLL0 divisé par deux, soit 300 MHz
+nominaux. Cette configuration expérimentale évite de programmer les PLL GPU.
+Photographier les lignes GFX CMD/CFG/GX et AHB/CXO avant et après, ainsi que
+le dernier DONE ou STOP. Les trois compteurs indiquent les lectures UPDATE,
+ROOT et CXO. La relecture de GX confirme uniquement la demande d’activation.
+Aucun rendu ni retour automatique au shell. Redémarrer via ABL après l’essai.
+Reconstruction avec `NOX_GPU_PATH=gfx3d ./build.sh sm6225 release`.
+
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
 Elle vérifie la convention SMC64, la disponibilité des commandes PAS

@@ -92,3 +92,80 @@ fn successful_sequence_and_each_timeout() {
         }
     }
 }
+
+// Start from the GMU register values observed on Topaz. Model a lost
+// write at each step, including an ignored request on a skip-halt branch.
+#[test]
+fn gfx3d_stops_at_each_failed_write() {
+    let expected = [
+        (GX_GFX3D_RCG_CFG, 0x503),
+        (GX_GFX3D_RCG_CMD, OFF | 1),
+        (GX_GFX3D_RCG_CMD, OFF | 2),
+        (AHB_CBCR, OFF | 0x421),
+        (CXO_CBCR, OFF | 0x201),
+        (GX_GFX3D_CBCR, OFF | 0x4221),
+    ];
+    for fault in 0..=expected.len() {
+        let regs = RefCell::new(std::collections::HashMap::from([
+            (CX_GDS_HW_CTRL, OFF),
+            (GX_GDSCR, OFF),
+            (GX_CLAMP_IO, 0),
+            (GMU_RCG_CMD, 2),
+            (GMU_RCG_CFG, 0x505),
+            (CX_GMU_CBCR, 0x4221),
+            (GX_GFX3D_RCG_CMD, OFF),
+            (GX_GFX3D_RCG_CFG, 0),
+            (AHB_CBCR, OFF | 0x420),
+            (CXO_CBCR, OFF | 0x200),
+            (GX_GFX3D_CBCR, OFF | 0x4220),
+        ]));
+        let writes = RefCell::new(Vec::new());
+        let delays = Cell::new(0);
+        let result = gpu_gmu_clock::gfx3d(
+            600_000_000,
+            |r| regs.borrow()[&r],
+            |r, v| {
+                let i = writes.borrow().len();
+                writes.borrow_mut().push((r, v));
+                let value = match (r, i == fault) {
+                    (GX_GFX3D_RCG_CMD, true) => v,
+                    (_, true) => return,
+                    (GX_GFX3D_RCG_CMD, false) if v & 1 != 0 => OFF,
+                    (GX_GFX3D_RCG_CMD | CXO_CBCR, false) => v & !OFF,
+                    _ => v,
+                };
+                regs.borrow_mut().insert(r, value);
+            },
+            || delays.set(delays.get() + 1),
+        );
+        if fault == expected.len() {
+            assert_eq!(result, Ok([1, 1, 1]));
+            assert_eq!(delays.get(), 10);
+            assert_eq!(*writes.borrow(), expected);
+        } else {
+            assert!(result.is_err());
+            assert_eq!(*writes.borrow(), expected[..=fault.max(1)]);
+            if fault == 4 {
+                assert_eq!(delays.get(), 509);
+            }
+        }
+    }
+}
+
+#[test]
+fn gfx3d_requires_live_gmu() {
+    let result = gpu_gmu_clock::gfx3d(
+        600_000_000,
+        |reg| match reg {
+            CX_GDS_HW_CTRL | GX_GDSCR => OFF,
+            GX_CLAMP_IO => 0,
+            GMU_RCG_CMD => 2,
+            GMU_RCG_CFG => 0x505,
+            CX_GMU_CBCR => OFF | 0x4221,
+            _ => panic!(),
+        },
+        |_, _| panic!(),
+        || panic!(),
+    );
+    assert!(result.is_err());
+}

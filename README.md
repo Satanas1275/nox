@@ -595,6 +595,24 @@ This is an early kernel, **not a complete operating system yet**.
   SMMU and PM4 remain untouched. The test stops before normal boot.
   Archived `build-output/nox-boot-rpm-gmu-v1.img` SHA-256
   `209fe2783739f1d4b1131581a8db7595b7cf571ddc07c32269863505f126dfa9`.
+  The physical Topaz run confirmed GPLL0 L/alpha 0x1f/0x4000. GMU
+  CMD/CFG/CX changed from 0x80000000/0/0x80004220 to 2/0x505/0x4221.
+  UPDATE, ROOT and CX_GMU each took one poll. This verifies the nominal
+  200 MHz configuration. The SM6225 DT uses the GMU clock name even
+  though this GPU has no independent GMU processor.
+- `NOX_GPU_PATH=gfx3d ./build.sh sm6225 release` continues the GMU path.
+  It requires the same stable parent and bus, powered CX/GX, a live GMU
+  clock and a parked GFX3D root with no GX request. The experimental
+  configuration 0x503 uses GPLL0 divided by two (nominal 300 MHz).
+  Source 5 is in the SM6225 parent map. Linux's lowest listed rate uses
+  GPU PLL0 at 320 MHz. This probe leaves GPU PLL0 and PLL1 untouched.
+  The root executor checks UPDATE and ROOT_OFF with 500-read limits.
+  AHB uses 10 µs delay and request readback, CXO checks clock-off with
+  up to 500 reads and GX_GFX3D checks the request only (BRANCH_HALT_SKIP).
+  No CX_GFX3D request, Adreno register access, firmware or rendering.
+  Failure leaves partial state in place until reboot.
+  Archived `build-output/nox-boot-rpm-gfx3d-v1.img` SHA-256
+  `20166abbc23d8c45a2fda5ac43bcbfb57bc07833497d64700d83f99d14b352e1`.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
