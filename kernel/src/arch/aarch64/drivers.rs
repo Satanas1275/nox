@@ -41,6 +41,8 @@ pub mod gpu_gcc_plan;
 pub mod gpucc;
 #[cfg(any(feature = "gpucc_probe", feature = "rpm_gpu_power_gcc_probe"))]
 pub mod gpucc_plan;
+#[cfg(feature = "rpm_gpu_gmu_probe")]
+pub mod gpu_gmu_clock;
 #[cfg(any(feature = "gpucc_probe", feature = "rpm_gpu_power_gcc_probe"))]
 pub mod gpucc_power_plan;
 #[cfg(any(feature = "gpu_power_probe", feature = "rpm_gpu_power_gcc_probe"))]

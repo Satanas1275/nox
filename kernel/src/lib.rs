@@ -148,6 +148,11 @@ fn probe_gpu_path() {
                 r.memnoc_polls,
                 r.snoc_polls
             );
+            #[cfg(feature = "rpm_gpu_gmu_probe")]
+            {
+                fb_console::set_color(fb_console::WHITE);
+                arch::aarch64::drivers::gpu_gmu_clock::probe();
+            }
         }
         Err(error) => {
             fb_console::set_color(fb_console::RED);

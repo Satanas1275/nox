@@ -41,7 +41,7 @@ rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/overlay_plan.rs \
 build-output/nox-overlay-plan-tests
 
 printf '\n== Read-only SM6225 GPUCC decoding tests ==\n'
-rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/gpucc_plan.rs \
+rustc --edition=2024 --test tools/gpu_gmu_tests.rs \
   -o build-output/nox-gpucc-plan-tests
 build-output/nox-gpucc-plan-tests
 
@@ -154,6 +154,7 @@ printf '\n== Topaz VDDCX plus EBI/BIMC lowest-OPP diagnostic build ==\n'
 NOX_RPM_GPU_BUS_VOTE_PROBE=1 ./build.sh sm6225 release
 NOX_GPU_PATH=gcc ./build.sh sm6225 release
 NOX_GPU_PATH=power_gcc ./build.sh sm6225 release
+NOX_GPU_PATH=gmu ./build.sh sm6225 release
 
 printf '\n== Cargo rejects simultaneous VDDCX probe features ==\n'
 if cargo check --target aarch64-unknown-none-softfloat -p nox-kernel \

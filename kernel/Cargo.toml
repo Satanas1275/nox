@@ -69,6 +69,7 @@ rpm_gpu_bus_vote_probe = ["rpm_handshake_probe"]
 # Chain GCC after seven ACKs, optionally powering cold CX/GX first.
 rpm_gpu_gcc_probe = ["rpm_gpu_bus_vote_probe"]
 rpm_gpu_power_gcc_probe = ["rpm_gpu_gcc_probe"]
+rpm_gpu_gmu_probe = ["rpm_gpu_power_gcc_probe"]
 
 [profile.dev]
 panic = "abort"

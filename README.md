@@ -299,7 +299,7 @@ This is an early kernel, **not a complete operating system yet**.
   Decoder-only v4 is archived as `build-output/nox-boot-gpuclocks-readonly-v4.img`
   (SHA-256 `b12f93582e0c4eaa709851876e31762795a4debe711c60ca275b7e4ca31eb849`)
   and awaits its first physical run. Earlier v3/v2/v1 images remain separate.
-  A pure, unexecuted planner also models the lowest Linux RCG table entries:
+  A pure planner also models the lowest Linux RCG table entries:
   GFX3D `CFG=0x100` from proven 320 MHz PLL0_OUT_MAIN and GMU `CFG=0x505` from
   proven 600 MHz GPLL0_OUT_MAIN. A separate read-only MeowOS Topaz alternative
   models GFX3D at 300 MHz with `CFG=0x503` (GPLL0/2), avoiding GPU PLL0; it is
@@ -578,6 +578,23 @@ This is an early kernel, **not a complete operating system yet**.
   rollback. Neither path programs RCGs, touches Adreno registers or renders.
   The host register model replays the physical MEMNOC timeout, tests masked
   writes on success and injects loss of PLL lock during SNOC enablement.
+  On Topaz the GCC-only continuation after RPM timed out at 0x3600c with
+  0x80004221 on the last poll. The subsequent snapshot showed 0x4221.
+  With cold power between RPM and GCC, CX/GX took 1/2 polls, clamp was 0,
+  GPLL0 MODE stayed 0xd0118005 and GPU votes changed 0xc05d5b to 0xc0dd5b.
+  BIMC/MEMNOC/SNOC read 1/0x2221/1 with MEMNOC/SNOC polls 1/1.
+- `NOX_GPU_PATH=gmu ./build.sh sm6225 release` continues the successful
+  power_gcc sequence only after GCC verification. The SM6225 Lucid GPLL0
+  L/alpha registers (GCC +0x4/+0x40) must contain 31/0x4000. With the
+  Topaz 19.2 MHz reference this implies a nominal 600 MHz parent.
+  The Linux gpucc-sm6225 GMU table selects source 5 divided by 3. Nox
+  requires a parked root, an idle CX_GMU branch and powered domains,
+  writes CFG 0x505, requests UPDATE, forces ROOT_EN and enables CX_GMU.
+  Each wait allows 500 reads at 1 µs spacing. No retry or rollback.
+  Success checks register state only. The GMU itself, GFX3D, firmware,
+  SMMU and PM4 remain untouched. The test stops before normal boot.
+  Archived `build-output/nox-boot-rpm-gmu-v1.img` SHA-256
+  `209fe2783739f1d4b1131581a8db7595b7cf571ddc07c32269863505f126dfa9`.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

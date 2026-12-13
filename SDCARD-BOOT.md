@@ -541,6 +541,27 @@ Pour reconstruire, utiliser `NOX_GPU_PATH=gcc ./build.sh sm6225 release` ou
 `NOX_GPU_PATH=power_gcc ./build.sh sm6225 release`. Chaque compilation écrit
 `build-output/nox-boot.img`.
 
+Les deux essais physiques ont confirmé les sept ACK. Sans mise sous tension
+CX/GX, le dernier poll de MEMNOC a lu `0x80004221` puis la capture d’arrêt
+a lu `0x4221`. Avec CX/GX, les compteurs d’alimentation valent 1/2, le clamp
+est levé et MEMNOC/SNOC répondent en 1/1 lectures. Les valeurs finales
+BIMC/MEMNOC/SNOC sont `0x1/0x2221/0x1`.
+
+### Horloge GMU après validation GCC
+
+Depuis `nox`, démarrer l’image de diagnostic sans flash.
+
+```bash
+fastboot boot build-output/nox-boot-rpm-gmu-v1.img
+```
+
+Cette variante reprend RPM → CX/GX → GCC. Photographier les lignes GPLL0
+L/ALPHA, GMU CMD/CFG/CX et le dernier DONE ou STOP. La cible de 200 MHz
+est déduite des diviseurs. Aucune mesure de fréquence ni commande Adreno.
+Les trois compteurs correspondent à UPDATE, ROOT et CX_GMU. Aucun retour
+automatique à l’état initial. Redémarrer via ABL après l’essai.
+Reconstruction avec `NOX_GPU_PATH=gmu ./build.sh sm6225 release`.
+
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
 Elle vérifie la convention SMC64, la disponibilité des commandes PAS
