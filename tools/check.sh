@@ -150,6 +150,9 @@ NOX_RPM_VDDCX_ENABLE_PROBE=1 ./build.sh sm6225 release
 printf '\n== Topaz VDDCX LOW_SVS active/sleep diagnostic build ==\n'
 NOX_RPM_VDDCX_LOW_SVS_PROBE=1 ./build.sh sm6225 release
 
+printf '\n== Topaz VDDCX plus EBI/BIMC lowest-OPP diagnostic build ==\n'
+NOX_RPM_GPU_BUS_VOTE_PROBE=1 ./build.sh sm6225 release
+
 printf '\n== Cargo rejects simultaneous VDDCX probe features ==\n'
 if cargo check --target aarch64-unknown-none-softfloat -p nox-kernel \
   --features sm6225,rpm_vddcx_enable_probe,rpm_vddcx_low_svs_probe \
@@ -159,6 +162,25 @@ if cargo check --target aarch64-unknown-none-softfloat -p nox-kernel \
 fi
 grep -q "VDDCX enable-only and LOW_SVS sequence probes are mutually exclusive" \
   build-output/nox-vddcx-exclusive-check.log
+
+printf '\n== Cargo rejects bus votes combined with standalone VDDCX ==\n'
+if cargo check --target aarch64-unknown-none-softfloat -p nox-kernel \
+  --features sm6225,rpm_gpu_bus_vote_probe,rpm_vddcx_low_svs_probe \
+  > build-output/nox-bus-vote-exclusive-check.log 2>&1; then
+  echo "error: Cargo accepted bus votes with the standalone LOW_SVS probe" >&2
+  exit 1
+fi
+grep -q "the GPU bus-vote probe is exclusive with standalone VDDCX probes" \
+  build-output/nox-bus-vote-exclusive-check.log
+
+printf '\n== Build rejects RPM bus votes with the old GCC bus diagnostic ==\n'
+if NOX_RPM_GPU_BUS_VOTE_PROBE=1 NOX_GPU_BUS_PROBE=1 ./build.sh sm6225 release \
+  > build-output/nox-bus-vote-build-exclusive-check.log 2>&1; then
+  echo "error: build accepted RPM bus votes with the GCC bus diagnostic" >&2
+  exit 1
+fi
+grep -q "the GPU RPM bus-vote probe is exclusive with every other diagnostic" \
+  build-output/nox-bus-vote-build-exclusive-check.log
 
 printf '\n== Topaz bounded GPU power diagnostic build ==\n'
 NOX_GPU_POWER_PROBE=1 ./build.sh sm6225 release

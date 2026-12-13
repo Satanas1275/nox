@@ -10,15 +10,14 @@ use super::super::timer;
 #[cfg(feature = "rpm_vddcx_enable_probe")]
 use super::rpm_glink_session_plan::TransactionReport;
 use super::rpm_glink_session_plan::{self, Io, Report, SessionError};
-#[cfg(feature = "rpm_vddcx_low_svs_probe")]
+#[cfg(any(feature = "rpm_vddcx_low_svs_probe", feature = "rpm_gpu_bus_vote_probe"))]
 use super::rpm_glink_session_plan::{SequenceError, SequenceReport};
-#[cfg(any(
-    feature = "rpm_vddcx_enable_probe",
-    feature = "rpm_vddcx_low_svs_probe"
-))]
+#[cfg(feature = "rpm_vddcx_enable_probe")]
 use super::rpm_gpu_path_plan::vddcx_enable;
 #[cfg(feature = "rpm_vddcx_low_svs_probe")]
-use super::rpm_gpu_path_plan::{State, vddcx_low_svs};
+use super::rpm_gpu_path_plan::vddcx_low_svs_rpm_requests;
+#[cfg(feature = "rpm_gpu_bus_vote_probe")]
+use super::rpm_gpu_path_plan::gpu_lowest_opp_rpm_requests;
 use super::rpm_msg_ram::MESSAGE_RAM_BASE;
 
 pub const APCS_GLOBAL_BASE: u64 = 0x0f11_1000;
@@ -67,14 +66,23 @@ pub fn vddcx_enable_only() -> Result<TransactionReport, SessionError> {
 /// The exact ACK for msg_id 1, 2 and 3 is required before each respective next
 /// step. No bus vote, GPUCC access, firmware operation or retry is possible.
 #[cfg(feature = "rpm_vddcx_low_svs_probe")]
-pub fn vddcx_low_svs_sequence() -> Result<SequenceReport, SequenceError> {
+pub fn vddcx_low_svs_sequence() -> Result<SequenceReport<3>, SequenceError> {
     rpm_glink_session_plan::run_three_requests(
         &mut Hardware,
         1,
-        [
-            vddcx_enable(),
-            vddcx_low_svs(State::Active),
-            vddcx_low_svs(State::Sleep),
-        ],
+        vddcx_low_svs_rpm_requests(),
+    )
+}
+
+/// Send the three VDDCX votes, zero average-only EBI active/sleep votes, then
+/// the lowest-OPP BIMC active/sleep clock votes. Seven exact ACKs are required.
+/// Any error stops before the next request; no MEMNOC, GPUCC or firmware access
+/// is part of this probe. The fixed BIMC contribution assumes no other Nox client.
+#[cfg(feature = "rpm_gpu_bus_vote_probe")]
+pub fn gpu_lowest_opp_bus_sequence() -> Result<SequenceReport<7>, SequenceError> {
+    rpm_glink_session_plan::run_seven_requests(
+        &mut Hardware,
+        1,
+        gpu_lowest_opp_rpm_requests(),
     )
 }

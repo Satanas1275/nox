@@ -38,6 +38,12 @@ compile_error!("DMA0 cannot drive the small cursor and fullscreen UI layer toget
 compile_error!("VDDCX enable-only and LOW_SVS sequence probes are mutually exclusive");
 
 #[cfg(all(
+    feature = "rpm_gpu_bus_vote_probe",
+    any(feature = "rpm_vddcx_enable_probe", feature = "rpm_vddcx_low_svs_probe")
+))]
+compile_error!("the GPU bus-vote probe is exclusive with standalone VDDCX probes");
+
+#[cfg(all(
     feature = "gpucc_probe",
     any(feature = "dpu_probe", feature = "dpu_flip", feature = "overlay_probe")
 ))]
@@ -149,6 +155,56 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
 
         #[cfg(not(feature = "gfx_test"))]
         {
+        #[cfg(feature = "rpm_gpu_bus_vote_probe")]
+        {
+            use arch::aarch64::drivers::rpm_glink;
+
+            fb_println!("[ .. ] RPM VDDCX + EBI + BIMC lowest-OPP votes; seven ACKs maximum");
+            fb_println!("       MSG#1-3 VDDCX; MSG#4-5 EBI avg=0; MSG#6-7 BIMC=1068359 kHz");
+            fb_println!("       Exact ACK before every next vote; 1000 ms bound; no retry");
+            fb_println!("       No MEMNOC/GPUCC access, SMMU, zap or PM4");
+            match rpm_glink::gpu_lowest_opp_bus_sequence() {
+                Ok(report) => {
+                    fb_console::set_color(fb_console::GREEN);
+                    fb_println!("[DONE] RPM VDDCX + EBI + BIMC LOWEST-OPP VOTES ACKNOWLEDGED");
+                    fb_console::set_color(fb_console::WHITE);
+                    fb_println!("       RCID={} LCID=1; seven exact RPM ACKs", report.remote_channel_id);
+                    for index in 0..7 {
+                        fb_println!(
+                            "       MSG#{}: {} FIFO bytes, polls={}",
+                            report.message_ids[index],
+                            report.response_fifo_bytes[index],
+                            report.request_polls[index]
+                        );
+                    }
+                    fb_println!(
+                        "       Polls version={} open={}; frames TX={} RX={}",
+                        report.version_polls, report.open_polls, report.tx_frames, report.rx_frames
+                    );
+                    fb_println!(
+                        "       Final AP2R head={:#x} R2AP tail={:#x}; no further vote sent",
+                        report.final_tx_head, report.final_rx_tail
+                    );
+                    fb_println!("       RPM ACKs only; MEMNOC, GPU clocks and rendering unproven");
+                }
+                Err(error) => {
+                    fb_console::set_color(fb_console::RED);
+                    fb_println!(
+                        "[STOP] GPU bus sequence stage={} MSG#={} after {} ACKs",
+                        error.request_index + 1, error.message_id, error.completed
+                    );
+                    fb_println!("       {:?}", error.source);
+                    fb_console::set_color(fb_console::WHITE);
+                    fb_println!("       No later vote, retry or FIFO purge followed");
+                    fb_println!("       No MEMNOC/GPUCC access, SMMU, zap or PM4");
+                    fb_println!("       Reboot through ABL before any new handshake attempt");
+                }
+            }
+            fb_println!("       GPU bus-vote probe halts before DPU, touch and microSD");
+            loop {
+                unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };
+            }
+        }
         #[cfg(feature = "rpm_vddcx_low_svs_probe")]
         {
             use arch::aarch64::drivers::rpm_glink;
@@ -205,7 +261,7 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
         }
         #[cfg(all(
             feature = "rpm_vddcx_enable_probe",
-            not(feature = "rpm_vddcx_low_svs_probe")
+            not(any(feature = "rpm_vddcx_low_svs_probe", feature = "rpm_gpu_bus_vote_probe"))
         ))]
         {
             use arch::aarch64::drivers::rpm_glink;
@@ -257,7 +313,8 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
             feature = "rpm_handshake_probe",
             not(any(
                 feature = "rpm_vddcx_enable_probe",
-                feature = "rpm_vddcx_low_svs_probe"
+                feature = "rpm_vddcx_low_svs_probe",
+                feature = "rpm_gpu_bus_vote_probe"
             ))
         ))]
         {

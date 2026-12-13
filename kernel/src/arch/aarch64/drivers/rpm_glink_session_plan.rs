@@ -116,18 +116,18 @@ pub struct TransactionReport {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SequenceReport {
+pub struct SequenceReport<const N: usize> {
     pub initial: Snapshot,
     pub remote_channel_id: u16,
-    pub message_ids: [u32; 3],
+    pub message_ids: [u32; N],
     pub version_polls: u32,
     pub open_polls: u32,
-    pub request_polls: [u32; 3],
+    pub request_polls: [u32; N],
     pub tx_frames: u32,
     pub rx_frames: u32,
     pub final_tx_head: u32,
     pub final_rx_tail: u32,
-    pub response_fifo_bytes: [usize; 3],
+    pub response_fifo_bytes: [usize; N],
 }
 
 /// The failing request is zero-based. `completed` counts only requests whose
@@ -489,7 +489,7 @@ pub fn run_single_request<I: Io>(
     message_id: u32,
     request: Request,
 ) -> Result<TransactionReport, SessionError> {
-    let report = run_requests(io, message_id, &[request]).map_err(|error| error.source)?;
+    let report = run_requests(io, message_id, [request]).map_err(|error| error.source)?;
     Ok(TransactionReport {
         initial: report.initial,
         remote_channel_id: report.remote_channel_id,
@@ -513,18 +513,26 @@ pub fn run_three_requests<I: Io>(
     io: &mut I,
     first_message_id: u32,
     requests: [Request; 3],
-) -> Result<SequenceReport, SequenceError> {
-    run_requests(io, first_message_id, &requests)
+) -> Result<SequenceReport<3>, SequenceError> {
+    run_requests(io, first_message_id, requests)
 }
 
-fn run_requests<I: Io>(
+/// Execute the fixed seven-request lowest-OPP VDDCX/EBI/BIMC sequence. Each
+/// stage has exactly the same ACK, quiescence and fail-stop rules as the
+/// three-request VDDCX sequence; this executor performs no MMIO clock access.
+pub fn run_seven_requests<I: Io>(
     io: &mut I,
     first_message_id: u32,
-    requests: &[Request],
-) -> Result<SequenceReport, SequenceError> {
-    // Private callers pass exactly one or three requests, matching the fixed
-    // report storage. Keep this invariant local instead of allocating in EL1.
-    debug_assert!(!requests.is_empty() && requests.len() <= 3);
+    requests: [Request; 7],
+) -> Result<SequenceReport<7>, SequenceError> {
+    run_requests(io, first_message_id, requests)
+}
+
+fn run_requests<I: Io, const N: usize>(
+    io: &mut I,
+    first_message_id: u32,
+    requests: [Request; N],
+) -> Result<SequenceReport<N>, SequenceError> {
     let mut session = Session::new(io).map_err(|source| SequenceError {
         request_index: 0,
         message_id: first_message_id,
@@ -547,11 +555,11 @@ fn run_requests<I: Io>(
             completed: 0,
             source,
         })?;
-    let mut message_ids = [0; 3];
-    let mut request_polls = [0; 3];
-    let mut response_fifo_bytes = [0; 3];
+    let mut message_ids = [0; N];
+    let mut request_polls = [0; N];
+    let mut response_fifo_bytes = [0; N];
 
-    for (index, request) in requests.iter().copied().enumerate() {
+    for (index, request) in requests.into_iter().enumerate() {
         // prepare_request rejects zero, including the overflow sentinel here.
         let message_id = first_message_id.checked_add(index as u32).unwrap_or(0);
         message_ids[index] = message_id;

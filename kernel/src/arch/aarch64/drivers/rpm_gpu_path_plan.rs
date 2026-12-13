@@ -31,6 +31,7 @@ pub const EBI_CHANNELS: u64 = 2;
 pub const EBI_BUS_WIDTH: u64 = 4;
 pub const BIMC_AB_COEFF_PERCENT: u64 = 153;
 pub const RPM_MAX_CLOCK_RATE_KHZ: u64 = i32::MAX as u64;
+pub const GPU_LOWEST_OPP_BIMC_RATE_KHZ: u64 = 1_068_359;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
@@ -147,6 +148,43 @@ pub const fn bimc_clock_rate(state: State, aggregate_rate_khz: u64) -> Request {
         key: RPM_KEY_RATE_KHZ,
         value: Value::U32(clamped as u32),
     }
+}
+
+/// The lowest GPU OPP has no opp-avg-kBps, so Linux sends a zero average to
+/// EBI in both contexts selected by RPM_ALWAYS_TAG.
+pub const fn gpu_lowest_opp_ebi_bandwidth(state: State) -> Request {
+    Request {
+        state,
+        resource_type: RPM_BUS_SLAVE_REQ,
+        resource_id: EBI_RPM_SLAVE_ID,
+        key: RPM_KEY_BW,
+        value: Value::U64(0),
+    }
+}
+
+pub const fn vddcx_low_svs_rpm_requests() -> [Request; 3] {
+    [
+        vddcx_enable(),
+        vddcx_low_svs(State::Active),
+        vddcx_low_svs(State::Sleep),
+    ]
+}
+
+/// Nox's complete lowest-OPP VDDCX and BIMC sequence. Nox currently has no
+/// other AP BIMC bandwidth client, so its provider-wide aggregate is exactly
+/// the GPU contribution. Reusing this fixed rate after adding another Nox BIMC
+/// client would be invalid without aggregating that client first.
+pub const fn gpu_lowest_opp_rpm_requests() -> [Request; 7] {
+    let vddcx = vddcx_low_svs_rpm_requests();
+    [
+        vddcx[0],
+        vddcx[1],
+        vddcx[2],
+        gpu_lowest_opp_ebi_bandwidth(State::Active),
+        gpu_lowest_opp_ebi_bandwidth(State::Sleep),
+        bimc_clock_rate(State::Active, GPU_LOWEST_OPP_BIMC_RATE_KHZ),
+        bimc_clock_rate(State::Sleep, GPU_LOWEST_OPP_BIMC_RATE_KHZ),
+    ]
 }
 
 pub const RPM_SERVICE_TYPE_REQUEST: u32 = 0x0071_6572; // "req\0"
@@ -389,16 +427,74 @@ mod tests {
     fn lowest_opp_bimc_contribution_matches_icc_rpm() {
         assert_eq!(
             bimc_rate_contribution_khz(0, GPU_LOWEST_OPP_PEAK_KBPS).unwrap(),
-            1_068_359
+            GPU_LOWEST_OPP_BIMC_RATE_KHZ
         );
         for state in [State::Active, State::Sleep] {
-            let request = bimc_clock_rate(state, 1_068_359);
+            let request = bimc_clock_rate(state, GPU_LOWEST_OPP_BIMC_RATE_KHZ);
             assert_eq!(request.state, state);
             assert_eq!(request.resource_type, RPM_MEM_CLK);
             assert_eq!(request.resource_id, 0);
             assert_eq!(request.key, RPM_KEY_RATE_KHZ);
             assert_eq!(request.value, Value::U32(1_068_359));
         }
+    }
+
+    #[test]
+    fn complete_lowest_opp_plan_preserves_linux_vote_order_and_values() {
+        assert_eq!(
+            gpu_lowest_opp_rpm_requests(),
+            [
+                Request {
+                    state: State::Active,
+                    resource_type: RPMPD_RWCX,
+                    resource_id: 0,
+                    key: RPMPD_KEY_ENABLE,
+                    value: Value::U32(1),
+                },
+                Request {
+                    state: State::Active,
+                    resource_type: RPMPD_RWCX,
+                    resource_id: 0,
+                    key: RPMPD_KEY_LEVEL,
+                    value: Value::U32(64),
+                },
+                Request {
+                    state: State::Sleep,
+                    resource_type: RPMPD_RWCX,
+                    resource_id: 0,
+                    key: RPMPD_KEY_LEVEL,
+                    value: Value::U32(64),
+                },
+                Request {
+                    state: State::Active,
+                    resource_type: RPM_BUS_SLAVE_REQ,
+                    resource_id: 0,
+                    key: RPM_KEY_BW,
+                    value: Value::U64(0),
+                },
+                Request {
+                    state: State::Sleep,
+                    resource_type: RPM_BUS_SLAVE_REQ,
+                    resource_id: 0,
+                    key: RPM_KEY_BW,
+                    value: Value::U64(0),
+                },
+                Request {
+                    state: State::Active,
+                    resource_type: RPM_MEM_CLK,
+                    resource_id: 0,
+                    key: RPM_KEY_RATE_KHZ,
+                    value: Value::U32(1_068_359),
+                },
+                Request {
+                    state: State::Sleep,
+                    resource_type: RPM_MEM_CLK,
+                    resource_id: 0,
+                    key: RPM_KEY_RATE_KHZ,
+                    value: Value::U32(1_068_359),
+                },
+            ]
+        );
     }
 
     #[test]

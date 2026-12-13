@@ -387,7 +387,7 @@ This is an early kernel, **not a complete operating system yet**.
   resource is `slv` id 0; the BIMC clock is `clk2` id 0. The 320 MHz OPP requires
   VDDCX `rwcx` id 0 at low-SVS level 64 and contributes 1,068,359 kHz to the
   provider-wide BIMC maximum in each context. That contribution must be combined
-  with other clients, not written as an autonomous global vote. Fifteen host tests
+  with other clients, not written as an autonomous global vote. Sixteen host tests
   cover the descriptors, conversions, clamping, overflow, exact 40/44-byte RPM
   request words and strict response decoding. The response decoder accepts a
   matching `msg#` acknowledgement only after checking all lengths and records;
@@ -444,7 +444,7 @@ This is an early kernel, **not a complete operating system yet**.
   frames, failed-response preservation, strict one-request acknowledgement/error
   handling, no-retry timeout, ambiguous-RCID rejection, exact three-request ordering,
   both FIFO wraps, and stopping after a bad ACK at any sequence stage; their combined harness
-  runs 74 tests. Archived
+  runs 77 tests after adding the seven-request bus-vote plan and its per-stage failure test. Archived
   v1 artifacts are
   `build-output/nox-boot-rpm-handshake-v1.img` (SHA-256
   `1daaaa8cf887e8d9de5d75a8e8f8fc508379138eb61f6217076eb66bf47dcaa7`) and
@@ -543,6 +543,32 @@ This is an early kernel, **not a complete operating system yet**.
   exact RPM acknowledgements, not MEMNOC, GPU clocks, firmware, SMMU, PM4 or
   rendering. The unbooted v1 lacked the Cargo-level feature-exclusion guard and
   is superseded; do not test it.
+- `NOX_RPM_GPU_BUS_VOTE_PROBE=1 ./build.sh sm6225 release` builds a separate,
+  exclusive seven-request lowest-OPP bus-vote probe. Messages 1–3 are the exact
+  VDDCX sequence above. Messages 4/5 vote EBI `slv[0] bw=0` in active/sleep as
+  U64: this is the average-only EBI path and the DT has no `opp-avg-kBps`, so it
+  is not a claim that GPU peak bandwidth is zero. Messages 6/7 vote BIMC
+  `clk2[0] KHz=1068359` in active/sleep as U32, matching `RPM_ALWAYS_TAG` at the
+  lowest OPP. Nox currently has no other AP BIMC client, so this fixed value is
+  its complete AP aggregate; adding another Nox client requires reaggregation.
+  The shared const-generic executor retains the same drain, quiescence, unique
+  RCID, single-send, exact-ACK and no-retry rules for all seven messages. A bad
+  ACK at any of the seven stages prevents every later request; in particular an
+  active-EBI failure prevents sleep-EBI and both BIMC votes. No MEMNOC, GPUCC,
+  SMMU, zap or PM4 access exists in this image, which halts before DPU, touch
+  and microSD. Cargo and `build.sh` reject it with the standalone VDDCX probes
+  and other diagnostics. The 77-test RPM harness checks every encoded frame and
+  predicts seven immediate-ACK TX sizes `[56,56,56,64,64,56,56]`, final AP2R
+  head `0x1c8`, R2AP tail `0x160`, 11 TX/12 RX frames and 11 doorbells. These
+  are host-model expectations, not physical measurements. The full host/QEMU
+  suite passes. Two release builds produced identical artifacts:
+  `build-output/nox-boot-rpm-gpu-bus-vote-v1.img` (SHA-256
+  `ea406cf2804ec5b31a5be276eddda80999591246775a21a56c76af524a641263`) and
+  `build-output/nox-kernel-rpm-gpu-bus-vote-v1.elf` (SHA-256
+  `8646f01453da47c71bf9cfc0087c9c9f5a0a6f6899c7569fe418f7f6d876c6a0`).
+  This image has not yet been run on the phone: no physical EBI
+  or BIMC vote is claimed, and even seven future ACKs would not prove MEMNOC,
+  GPU clocks, firmware, SMMU, PM4 or rendering.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
@@ -659,10 +685,10 @@ selection/flush-planning tests, six SMMU layout/stream tests, six reversible
 heap-framebuffer guard tests, three DPU flip-alias tests, 17 DMA0 overlay/cursor
 planning/guard tests, 14 read-only GPUCC decoding/RCG-planning tests, five pure
 CX/GX power-planning tests, seven read-only GCC GPU-clock decoding tests, eight
-read-only RPM message-RAM tests, 15 pure GPU RPM resource/packet-plan tests, 15 pure
+read-only RPM message-RAM tests, 16 pure GPU RPM resource/packet-plan tests, 15 pure
 RPM GLINK handshake-plan tests, 12 pure RPM GLINK transport-plan tests, seven
-end-to-end RPM pipeline integration tests (49 in their combined harness), 24
-bounded RPM GLINK session/single-request/three-request tests (74 in their combined harness),
+end-to-end RPM pipeline integration tests (49 in their combined harness), 26
+bounded RPM GLINK session/single-request/three/seven-request tests (77 in their combined harness),
 five SCM query-only descriptor tests,
 seven pure
 zap PAS-planning tests, 16 Adreno

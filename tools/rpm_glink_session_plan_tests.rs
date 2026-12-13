@@ -17,15 +17,15 @@ mod rpm_pipeline_plan;
 mod tests {
     use super::rpm_gpu_path_plan::{
         self, AckError, RPM_MSG_TYPE_ERROR, RPM_MSG_TYPE_MESSAGE_ID, RPM_SERVICE_TYPE_REQUEST,
-        Request, State, vddcx_enable, vddcx_low_svs,
+        Request, gpu_lowest_opp_rpm_requests, vddcx_enable, vddcx_low_svs_rpm_requests,
     };
     use super::rpm_glink_handshake_plan::{
         CMD_OPEN, DecodeError, HandshakeError, OPEN_REQUEST, Phase, VERSION_ACK, VERSION_REQUEST,
         command_word, open_ack,
     };
     use super::rpm_glink_session_plan::{
-        Io, PHASE_TIMEOUT_POLLS, SequenceError, SessionError, run, run_single_request,
-        run_three_requests,
+        Io, PHASE_TIMEOUT_POLLS, SequenceError, SessionError, run, run_seven_requests,
+        run_single_request, run_three_requests,
     };
     use super::rpm_glink_transport_plan::{
         CMD_TX_DATA, DataError, RingError, encode_tx_data,
@@ -233,17 +233,19 @@ mod tests {
     }
 
     fn vddcx_requests() -> [Request; 3] {
-        [
-            vddcx_enable(),
-            vddcx_low_svs(State::Active),
-            vddcx_low_svs(State::Sleep),
-        ]
+        vddcx_low_svs_rpm_requests()
     }
 
     fn low_svs_sequence(
         fake: &mut Fake,
-    ) -> Result<super::rpm_glink_session_plan::SequenceReport, SequenceError> {
+    ) -> Result<super::rpm_glink_session_plan::SequenceReport<3>, SequenceError> {
         run_three_requests(fake, 1, vddcx_requests())
+    }
+
+    fn lowest_opp_sequence(
+        fake: &mut Fake,
+    ) -> Result<super::rpm_glink_session_plan::SequenceReport<7>, SequenceError> {
+        run_seven_requests(fake, 1, gpu_lowest_opp_rpm_requests())
     }
 
     fn tx_head_writes(fake: &Fake) -> usize {
@@ -691,6 +693,91 @@ mod tests {
         assert_eq!(fake.get(RX_OFFSET), 112);
         assert_eq!(fake.get(RX_OFFSET + 4), 136);
         assert_eq!(fake.waits, 2);
+    }
+
+    #[test]
+    fn lowest_opp_sequence_sends_vddcx_ebi_then_bimc_and_seven_exact_acks() {
+        const TX_BYTES: [u32; 7] = [56, 56, 56, 64, 64, 56, 56];
+        let requests = gpu_lowest_opp_rpm_requests();
+        let mut fake = Fake::new(512);
+        physical_open(&mut fake);
+        for index in 0..7 {
+            fake.respond(5 + index as u32, &rx_data(2, &rpm_ack(index as u32 + 1)));
+        }
+        let report = lowest_opp_sequence(&mut fake).expect("seven requests");
+        assert_eq!(report.remote_channel_id, 2);
+        assert_eq!(report.message_ids, [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(report.request_polls, [1; 7]);
+        assert_eq!(report.response_fifo_bytes, [40; 7]);
+        assert_eq!(report.version_polls, 1);
+        assert_eq!(report.open_polls, 4);
+        assert_eq!(report.tx_frames, 11);
+        assert_eq!(report.rx_frames, 12);
+        assert_eq!(report.final_tx_head, 0x1c8);
+        assert_eq!(report.final_rx_tail, 0x160);
+        assert_eq!(fake.doorbells, 11);
+        assert_eq!(tx_head_writes(&fake), 11);
+        assert_eq!(fake.waits, 7);
+        assert_eq!(fake.get(TX_OFFSET + 4), 0x1c8);
+        assert_eq!(fake.get(RX_OFFSET), 0x160);
+        assert_eq!(fake.get(RX_OFFSET + 4), 0x160);
+        let mut offset = 48;
+        for (index, request) in requests.into_iter().enumerate() {
+            let expected = encode_tx_data(
+                rpm_gpu_path_plan::encode_rpm_request(index as u32 + 1, request)
+                    .unwrap()
+                    .as_words(),
+            )
+            .unwrap();
+            assert_eq!(expected.fifo_byte_len() as u32, TX_BYTES[index]);
+            for (word_index, word) in expected.as_words().iter().enumerate() {
+                assert_eq!(fake.get((TX_OFFSET as usize + 8 + offset + word_index * 4) as u64), *word);
+            }
+            offset += expected.fifo_byte_len();
+        }
+        assert_eq!(offset, 0x1c8);
+    }
+
+    #[test]
+    fn lowest_opp_sequence_stops_at_every_wrong_ack_without_sending_next_vote() {
+        const TX_BYTES: [u32; 7] = [56, 56, 56, 64, 64, 56, 56];
+        for failed_stage in 0..7 {
+            let mut fake = Fake::new(512);
+            physical_open(&mut fake);
+            for index in 0..7 {
+                let id = if index == failed_stage { 99 } else { index as u32 + 1 };
+                fake.respond(5 + index as u32, &rx_data(2, &rpm_ack(id)));
+            }
+            assert_eq!(
+                lowest_opp_sequence(&mut fake),
+                Err(SequenceError {
+                    request_index: failed_stage,
+                    message_id: failed_stage as u32 + 1,
+                    completed: failed_stage,
+                    source: SessionError::Pipeline(PipelineError::Ack(
+                        AckError::MessageIdMismatch {
+                            expected: failed_stage as u32 + 1,
+                            observed: 99,
+                        }
+                    )),
+                }),
+                "failed stage {failed_stage}"
+            );
+            let expected_tx = 48 + TX_BYTES.iter().take(failed_stage + 1).sum::<u32>();
+            let expected_rx_tail = 72 + 40 * failed_stage as u32;
+            let expected_rx_head = 72 + 40 * (failed_stage as u32 + 1);
+            assert_eq!(fake.get(TX_OFFSET + 4), expected_tx);
+            assert_eq!(fake.get(RX_OFFSET), expected_rx_tail);
+            assert_eq!(fake.get(RX_OFFSET + 4), expected_rx_head);
+            assert_eq!(fake.doorbells, 5 + failed_stage as u32);
+            assert_eq!(tx_head_writes(&fake), 5 + failed_stage);
+            assert_eq!(fake.waits, failed_stage as u32 + 1);
+            if failed_stage == 3 {
+                // A rejected active EBI vote must stop before sleep EBI and
+                // every BIMC clock vote.
+                assert_eq!(fake.get(TX_OFFSET + 4), 280);
+            }
+        }
     }
 
     #[test]

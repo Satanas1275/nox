@@ -314,7 +314,7 @@ esclave RPM d'EBI est `slv` id 0 et l'horloge BIMC est `clk2` id 0. L'OPP GPU à
 320 MHz exige VDDCX `rwcx` id 0 au niveau low-SVS 64 et contribue pour
 1 068 359 kHz au maximum BIMC agrégé dans chaque contexte. Cette contribution
 doit être combinée avec celles des autres clients, jamais écrite seule comme un
-vote global. Quinze tests hôtes couvrent les descripteurs, conversions, bornes,
+vote global. Seize tests hôtes couvrent les descripteurs, conversions, bornes,
 dépassements, mots exacts des requêtes RPM de 40/44 octets et décodage strict des
 réponses. Ce dernier n'accepte un acquittement `msg#` correspondant qu'après
 validation de toutes les longueurs et de tous les enregistrements ; identifiant
@@ -378,7 +378,7 @@ TX/RX, le refus initial d'une FIFO utilisée, les trames inconnues ou tronquées
 RX après échec de réponse, l'acquittement strict d'une requête, les erreurs sans
 retry, le timeout exact, le refus d'un RCID ambigu, l'ordre exact de trois requêtes,
 les deux wraps FIFO et l'arrêt après un mauvais ACK à chaque étape ; leur harnais combiné
-exécute 74 tests.
+exécute 77 tests après ajout du plan bus à sept requêtes et de son test d'arrêt à chaque étape.
 
 Les artefacts v1 `build-output/nox-boot-rpm-handshake-v1.img` et
 `build-output/nox-kernel-rpm-handshake-v1.elf` ont respectivement les SHA-256
@@ -486,6 +486,39 @@ RX, head AP2R final `0xd8` et tail R2AP final `0xc0`. Aucun autre vote n'a suivi
 Cela prouve les trois acquittements RPM exacts, pas MEMNOC, les horloges GPU, le
 firmware, le SMMU, PM4 ou le rendu. La v1, jamais bootée, n'avait pas le refus
 Cargo des features simultanées : elle est remplacée et ne doit pas être testée.
+
+La variante exclusive `NOX_RPM_GPU_BUS_VOTE_PROBE=1 ./build.sh sm6225 release`
+enchaîne exactement sept requêtes pour le plus bas OPP. Les messages 1 à 3 sont
+la séquence VDDCX ci-dessus. Les messages 4/5 envoient EBI `slv[0] bw=0` en
+actif/sleep, valeur U64 : ce chemin vote uniquement la moyenne et le DT ne
+fournit pas `opp-avg-kBps`, donc ce zéro ne prétend pas que le pic GPU est nul.
+Les messages 6/7 envoient BIMC `clk2[0] KHz=1068359` en actif/sleep, valeur U32,
+conformément à `RPM_ALWAYS_TAG` au plus bas OPP. Nox n'a actuellement aucun autre
+client AP BIMC : cette valeur fixe est donc son agrégat AP complet, mais tout
+nouveau client Nox imposera une réagrégation. L'exécuteur const-générique partagé
+conserve drain, quiescence, RCID unique, émission unique, ACK exact et absence
+de retry pour chaque message. Un mauvais ACK à l'une des sept étapes interdit
+toutes les suivantes ; notamment un échec EBI actif empêche EBI sleep et les deux
+votes BIMC. Aucun accès MEMNOC, GPUCC, SMMU, zap ou PM4 n'existe dans cette image,
+qui s'arrête avant DPU, tactile et microSD. Cargo et `build.sh` refusent sa
+combinaison avec les sondes VDDCX autonomes et les autres diagnostics.
+
+Le harnais de 77 tests vérifie chaque trame encodée et prédit, pour sept ACK
+immédiats, des tailles TX `[56,56,56,64,64,56,56]`, un head AP2R final `0x1c8`,
+un tail R2AP final `0x160`, 11 trames TX/12 RX et 11 doorbells. Ce sont des
+attendus du modèle hôte, pas des mesures physiques. Toute la suite hôte/QEMU
+réussit. Deux builds release ont produit des artefacts identiques :
+`build-output/nox-boot-rpm-gpu-bus-vote-v1.img` (SHA-256
+`ea406cf2804ec5b31a5be276eddda80999591246775a21a56c76af524a641263`) et
+`build-output/nox-kernel-rpm-gpu-bus-vote-v1.elf` (SHA-256
+`8646f01453da47c71bf9cfc0087c9c9f5a0a6f6899c7569fe418f7f6d876c6a0`).
+Cette image n'a pas encore été exécutée sur le téléphone : aucun vote EBI/BIMC
+physique n'est revendiqué. Même sept futurs ACK ne prouveraient pas MEMNOC, les
+horloges GPU, le firmware, le SMMU, PM4 ou le rendu. Pour l'essai sans flash :
+
+```bash
+fastboot boot build-output/nox-boot-rpm-gpu-bus-vote-v1.img
+```
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
