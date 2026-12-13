@@ -115,7 +115,7 @@ pub fn probe() {
             fb_println!("[STOP] Unexpected layout, routing or clocks");
             return;
         }
-        fb_println!("Unmatched streams fault. CB0 read only");
+        fb_println!("Unmatched streams fault. CB0 inventory");
         let mut values = [0; 7];
         for (i, (name, addr)) in plan::cb0_registers().into_iter().enumerate() {
             fb_println!("[ RD ] {} {:#x}", name, addr);
@@ -136,5 +136,20 @@ pub fn probe() {
             sctlr & 1
         );
         fb_println!("[DONE] CB0 inventory GFSR={:#x} FSR={:#x}", gfsr, fsr);
+        #[cfg(feature = "rpm_gpu_vm_probe")]
+        if groups.invalid == 4
+            && id2 == 0x5511
+            && gfsr == 0
+            && fsr == 0
+            && cbar == 0
+            && cba2r == 0
+            && sctlr & 1 == 0
+            && ready()
+            && read32(clk) & 0x80000001 == 1
+        {
+            super::adreno_vm::probe();
+        } else {
+            fb_println!("[STOP] VM prerequisites");
+        }
     }
 }

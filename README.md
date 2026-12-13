@@ -656,6 +656,24 @@ This is an early kernel, **not a complete operating system yet**.
   does not establish ownership. A read may stall. Archived image
   `build-output/nox-boot-rpm-adreno-cb0-v1.img` SHA-256
   `32d5c3e52e29d373bff1bf6d6c5b1652cc63c2af7b7462e8c46f7de94af4f4cb`.
+  Physical Topaz result: four zero SMRs, no CB0 route, ID2 0x5511,
+  CBAR0/CBA2R0 zero, SCTLR 0x2041650c, TCR 0x40000142, GFSR/FSR zero.
+  RPTR word 0x806 and decimal byte offset 8216 agree with 0x5902018.
+- `NOX_GPU_PATH=vm ./build.sh sm6225 release` adds an experimental,
+  mutable stage-1 CB0 test after the inventory. It requires the measured
+  layout, four zero SMRs, sCR0 0x00200406, disabled CB0, zero CBAR/CBA2R
+  and no reported faults. A pinned 64 KiB heap block below 4 GiB contains
+  three AArch64 tables, a result page and a 32 KiB ring. A 32-bit IOVA
+  space maps only the ring at 0x40010000 (RO) and result at 0x40020000
+  (RW), both XN. A four-word CP_MEM_WRITE is staged in RAM only.
+  After cache cleaning, program CBA2R0/CBAR0, TCR2/TCR, TTBRs and MAIRs,
+  invalidate ASID 1, sync with up to 500 polls and enable translation in
+  the isolated bank. Verify register fields, faults and unchanged routing.
+  No SMR/S2CR or GPU writes. ID0.ATOSNS is set, so no ATS1PR test is
+  attempted. Readback cannot establish that the hardware walks the tables.
+  The probe leaves its allocation and any partial changes until reboot.
+  Archived `build-output/nox-boot-rpm-adreno-vm-v1.img` SHA-256
+  `d893f4d0f2d3f9f4d7ffb87f7e29554fd3e0aa947d610d9a410747e68553c6a7`.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

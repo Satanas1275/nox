@@ -640,6 +640,30 @@ les lignes RPTR, G0 à G3 et les dernières lectures jusqu’à DONE ou STOP.
 En cas de blocage, conserver la dernière adresse RD puis revenir en fastboot.
 Reconstruction avec `NOX_GPU_PATH=cb0 ./build.sh sm6225 release`.
 
+Sur Topaz, les quatre SMR valent zéro. CB0 est désactivée, sans route
+ni faute signalée. ID2 vaut 0x5511 et indique la prise en charge des pages
+de 4 Kio. Le décalage RPTR de 8216 octets correspond bien à 0x2018.
+
+### Mémoire virtuelle Adreno et activation isolée de CB0
+
+Depuis le dossier `nox`, démarrer sans flash.
+
+```bash
+fastboot boot build-output/nox-boot-rpm-adreno-vm-v1.img
+```
+
+Cette variante écrit dans le SMMU. Elle réserve 64 Kio, construit trois
+tables, prépare un anneau PM4 en lecture seule et une page de résultat
+accessible en écriture. Elle configure CB0, invalide les traductions de
+l’ASID 1 et attend la synchronisation avant activation. Les flux GPU restent
+déconnectés. Aucune commande ne part vers le GPU. DONE confirme la relecture
+des registres, sans valider le parcours matériel des tables.
+
+Photographier les lignes depuis VM ROOT, y compris WR, SCTLR, GFSR et FSR.
+Une opération matérielle peut bloquer. La sonde laisse les changements en
+place jusqu’au redémarrage manuel en fastboot. Reconstruction avec
+`NOX_GPU_PATH=vm ./build.sh sm6225 release`.
+
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
 Elle vérifie la convention SMC64, la disponibilité des commandes PAS

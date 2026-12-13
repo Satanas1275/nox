@@ -74,6 +74,7 @@ rpm_gpu_gfx3d_probe = ["rpm_gpu_gmu_probe"]
 rpm_gpu_adreno_probe = ["rpm_gpu_gfx3d_probe"]
 rpm_gpu_smmu_probe = ["rpm_gpu_adreno_probe"]
 rpm_gpu_cb0_probe = ["rpm_gpu_smmu_probe"]
+rpm_gpu_vm_probe = ["rpm_gpu_cb0_probe"]
 
 [profile.dev]
 panic = "abort"

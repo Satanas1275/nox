@@ -114,6 +114,8 @@ printf '\n== Adreno SMMU stream and register-window tests ==\n'
 rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_smmu_plan.rs \
   -o build-output/nox-adreno-smmu-plan-tests
 build-output/nox-adreno-smmu-plan-tests
+rustc --edition=2024 --test tools/adreno_vm_tests.rs -o build-output/nox-adreno-vm-tests
+build-output/nox-adreno-vm-tests
 
 printf '\n== Adreno PM4 command-stream encoding tests ==\n'
 rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_pm4.rs \
@@ -159,6 +161,7 @@ NOX_GPU_PATH=gfx3d ./build.sh sm6225 release
 NOX_GPU_PATH=adreno ./build.sh sm6225 release
 NOX_GPU_PATH=smmu ./build.sh sm6225 release
 NOX_GPU_PATH=cb0 ./build.sh sm6225 release
+NOX_GPU_PATH=vm ./build.sh sm6225 release
 
 printf '\n== Cargo rejects simultaneous VDDCX probe features ==\n'
 if cargo check --target aarch64-unknown-none-softfloat -p nox-kernel \
