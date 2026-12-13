@@ -9,6 +9,14 @@ pub fn probe() {
     let result = plan::sample_core(
         |reg| {
             let addr = reg.address();
+            #[cfg(feature = "rpm_gpu_cb0_probe")]
+            if reg == CoreRead::ReadPointer {
+                fb_println!(
+                    "RPTR word={:#x} byte offset={}",
+                    (addr - 0x05900000) / 4,
+                    addr - 0x05900000
+                );
+            }
             fb_println!("[ RD ] {:?} {:#x}", reg, addr);
             let value = read32(addr);
             unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };

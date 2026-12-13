@@ -343,3 +343,84 @@ mod inventory_tests {
         }
     }
 }
+
+/// Only inspect the non-secure GPU bank on the measured Topaz layout.
+pub fn cb0_layout(id0: u32, id1: u32, cr0: u32) -> bool {
+    id0 == 0x4c017e04 && id1 == 0x20000005 && cr0 & 0x409 == 0x400
+}
+
+pub fn cb0_registers() -> [(&'static str, u64); 7] {
+    // ID1.NUM_PAGENDXB=2, 4 KiB pages. GR1 starts at page 1, CB0 at 8.
+    let cb = |offset| context_register_address(12, 8, 5, 0, offset).unwrap();
+    [
+        ("ID2", register_address(ID2).unwrap()),
+        ("GFSR", register_address(SGFSR).unwrap()),
+        ("CBAR0", register_address(0x1000).unwrap()),
+        ("CBA2R0", register_address(0x1800).unwrap()),
+        ("SCTLR", cb(CB_SCTLR)),
+        ("TCR", cb(CB_TCR)),
+        ("FSR", cb(CB_FSR)),
+    ]
+}
+
+#[derive(Default)]
+pub struct Groups {
+    pub invalid: u8,
+    pub uses_cb0: bool,
+}
+
+impl Groups {
+    pub fn record(&mut self, smr: u32, route: u32, info: &Inventory) -> Result<(), PlanError> {
+        let valid = if info.extended {
+            route & (1 << 10) != 0
+        } else {
+            smr & (1 << 31) != 0
+        };
+        if !valid {
+            self.invalid += 1;
+        } else if decode_route(route, info.banks)? == (Route::Translation { context_bank: 0 }) {
+            self.uses_cb0 = true;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod cb_tests {
+    use super::*;
+    #[test]
+    fn topaz_cb0_layout_and_policy() {
+        let id0 = 0x4c017e04;
+        let id1 = 0x20000005;
+        let cr = 0x00200406;
+        assert!(cb0_layout(id0, id1, cr));
+        for change in [1, 8, 0x400] {
+            assert!(!cb0_layout(id0, id1, cr ^ change));
+        }
+        assert!(!cb0_layout(id0, id1 | 0x80000000, cr));
+        assert_eq!(
+            cb0_registers().map(|(_, a)| a - ADRENO_SMMU_BASE),
+            [0x28, 0x48, 0x1000, 0x1800, 0x8000, 0x8030, 0x8058]
+        );
+    }
+    #[test]
+    fn unmatched_does_not_mean_unused() {
+        let info = inventory(0x4c017e04, 0x20000005, 0x00200406).unwrap();
+        let mut groups = Groups::default();
+        groups.record(0, 0, &info).unwrap();
+        assert_eq!(groups.invalid, 1);
+        assert!(!groups.uses_cb0);
+        let other = 0x80000004;
+        assert!(
+            EXPECTED_SIDS
+                .iter()
+                .all(|sid| !stream_matches(other, 0, false, *sid))
+        );
+        groups.record(other, 0, &info).unwrap();
+        assert!(groups.uses_cb0);
+        assert_eq!(
+            groups.record(other, 5, &info),
+            Err(PlanError::ContextOutOfRange)
+        );
+    }
+}

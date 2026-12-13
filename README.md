@@ -642,6 +642,20 @@ This is an early kernel, **not a complete operating system yet**.
   page tables, firmware or PM4. A stalled MMIO access can still hang.
   Archived `build-output/nox-boot-rpm-adreno-smmu-v1.img` SHA-256
   `9b38d1eddd00f329f3b26a827b20c345ec238cf9920baff175e9f6072ee55712`.
+  On Topaz HLOS1 changed from 0 to 1 in one poll. ID0/ID1/sCR0 were
+  0x4c017e04/0x20000005/0x00200406. Four groups, five context banks,
+  legacy SMR validity and no matches for SIDs 0/1/2. CLIENTPD is clear
+  and USFCFG is set, so unmatched streams fault. No DMA was attempted.
+- `NOX_GPU_PATH=cb0 ./build.sh sm6225 release` prints all SMR/S2CR pairs
+  and counts invalid entries separately from unmatched streams. Linux
+  qcom_adreno_smmu_alloc_context_bank selects CB0 for the GPU. Only on
+  the observed Topaz layout, with unchanged unmatched-stream policy,
+  live clocks, no GPU matches and no valid translation targeting CB0,
+  read ID2, GFSR, CBAR0, CBA2R0, SCTLR, TCR and FSR. ID1 places CB0 at
+  page 8 (0x059a8000). No SMMU writes or table walks. An invalid SMR
+  does not establish ownership. A read may stall. Archived image
+  `build-output/nox-boot-rpm-adreno-cb0-v1.img` SHA-256
+  `32d5c3e52e29d373bff1bf6d6c5b1652cc63c2af7b7462e8c46f7de94af4f4cb`.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

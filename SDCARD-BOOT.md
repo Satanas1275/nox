@@ -621,6 +621,25 @@ comptent les correspondances pour SID 0, 1 et 2. Zéro indique une absence
 de correspondance explicite. Aucun rendu ni retour automatique au shell.
 Reconstruction avec `NOX_GPU_PATH=smmu ./build.sh sm6225 release`.
 
+Le test physique a confirmé HLOS1 à 1 en une lecture. Les quatre groupes
+ne couvrent aucun des trois SID. Le bit USFCFG de sCR0 vaut 1, donc un flux
+sans correspondance provoque une faute. Aucune commande GPU n’a été envoyée.
+
+### Banque de contexte 0 du SMMU Adreno
+
+Depuis le dossier `nox`, démarrer sans flash.
+
+```bash
+fastboot boot build-output/nox-boot-rpm-adreno-cb0-v1.img
+```
+
+La sonde affiche les quatre couples SMR/S2CR. Si la configuration correspond
+au relevé et qu’aucune traduction valide ne vise CB0, elle lit les capacités,
+la configuration et les indicateurs de faute sans les effacer. Photographier
+les lignes RPTR, G0 à G3 et les dernières lectures jusqu’à DONE ou STOP.
+En cas de blocage, conserver la dernière adresse RD puis revenir en fastboot.
+Reconstruction avec `NOX_GPU_PATH=cb0 ./build.sh sm6225 release`.
+
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
 Elle vérifie la convention SMC64, la disponibilité des commandes PAS

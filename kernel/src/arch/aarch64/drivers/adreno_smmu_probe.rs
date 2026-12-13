@@ -59,6 +59,8 @@ pub fn probe() {
         info.extended,
         cr0 & 1
     );
+    #[cfg(feature = "rpm_gpu_cb0_probe")]
+    let mut groups = plan::Groups::default();
     let mut counts = [0u16; 3];
     for group in 0..info.groups {
         if group % 16 == 0 {
@@ -72,6 +74,14 @@ pub fn probe() {
         {
             fb_println!("[STOP] Invalid group {}", group);
             return;
+        }
+        #[cfg(feature = "rpm_gpu_cb0_probe")]
+        {
+            fb_println!("G{} SMR={:#010x} S2CR={:#010x}", group, smr, route);
+            if groups.record(smr, route, &info).is_err() {
+                fb_println!("[STOP] Invalid context index");
+                return;
+            }
         }
         for sid in plan::EXPECTED_SIDS {
             if plan::stream_matches(smr, route, info.extended, sid) {
@@ -88,4 +98,43 @@ pub fn probe() {
         }
     }
     fb_println!("[DONE] SMMU matches SID0/1/2={:?}", counts);
+
+    #[cfg(feature = "rpm_gpu_cb0_probe")]
+    {
+        fb_println!(
+            "Invalid groups={} CB0 routed={}",
+            groups.invalid,
+            groups.uses_cb0
+        );
+        if !plan::cb0_layout(id0, id1, cr0)
+            || counts != [0; 3]
+            || groups.uses_cb0
+            || !ready()
+            || read32(clk) & 0x80000001 != 1
+        {
+            fb_println!("[STOP] Unexpected layout, routing or clocks");
+            return;
+        }
+        fb_println!("Unmatched streams fault. CB0 read only");
+        let mut values = [0; 7];
+        for (i, (name, addr)) in plan::cb0_registers().into_iter().enumerate() {
+            fb_println!("[ RD ] {} {:#x}", name, addr);
+            let value = read32(addr);
+            fb_println!("       {:#010x}", value);
+            if matches!(value, u32::MAX | 0xdeadbeef) {
+                fb_println!("[STOP] Invalid {}", name);
+                return;
+            }
+            values[i] = value;
+        }
+        let [id2, gfsr, cbar, cba2r, sctlr, _, fsr] = values;
+        fb_println!(
+            "4K={} TYPE={} VA64={} ENABLE={}",
+            (id2 >> 12) & 1,
+            (cbar >> 16) & 3,
+            cba2r & 1,
+            sctlr & 1
+        );
+        fb_println!("[DONE] CB0 inventory GFSR={:#x} FSR={:#x}", gfsr, fsr);
+    }
 }
