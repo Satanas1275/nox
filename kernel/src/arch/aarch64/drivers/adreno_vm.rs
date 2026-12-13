@@ -1,6 +1,6 @@
 //! CB0 setup with optional temporary stream match. No CP submission.
 //! 64 KiB pinned allocation: three tables, result page, eight ring pages,
-//! four unused pages. Only the result and ring have GPU virtual addresses.
+//! four unused pages. SQE mode pins another 64 KiB in the same allocation.
 use super::{adreno_hw_plan as hw, adreno_pm4 as pm4};
 
 pub const BYTES: usize = 65536;
@@ -46,6 +46,10 @@ pub fn prepare(base: u64, memory: &mut [u64]) -> Option<usize> {
 
 // Check every table slot, including unused entries and both guard gaps.
 pub fn verify(base: u64, memory: &[u64]) -> bool {
+    verify_layout(base, memory, false)
+}
+
+fn verify_layout(base: u64, memory: &[u64], sqe: bool) -> bool {
     if memory.len() != BYTES / 8 {
         return false;
     }
@@ -54,6 +58,7 @@ pub fn verify(base: u64, memory: &[u64]) -> bool {
             1 => base + 0x1003,
             512 => base + 0x2003,
             1040..=1047 => (base + 0x4000 + (index - 1040) as u64 * PAGE) | XN | 0xfc3,
+            1072..=1079 if sqe => (base + 0x10000 + (index - 1072) as u64 * PAGE) | XN | 0xfc3,
             1056 => (base + 0x3000) | XN | 0xf43,
             _ => 0,
         };
@@ -64,6 +69,35 @@ pub fn verify(base: u64, memory: &[u64]) -> bool {
     memory[3 * WORDS] == 0
         && memory[4 * WORDS] == (RESULT << 32) | 0x703d8003
         && memory[4 * WORDS + 1] == (MARK as u64) << 32
+}
+
+// SQE bytes are data for the command processor. No CPU or CP launch here.
+#[cfg(any(test, feature = "rpm_gpu_sqe_probe"))]
+pub fn stage_sqe(base: u64, tables: &mut [u64], storage: &mut [u8], file: &[u8]) -> bool {
+    let Ok(fw) = super::adreno_firmware::parse_a630_sqe(file) else {
+        return false;
+    };
+    if !fw.supported()
+        || fw.version != 0x206
+        || fw.payload().len() != 32500
+        || storage.len() != BYTES
+        || base > (1u64 << 32) - 2 * BYTES as u64
+        || !verify(base, tables)
+    {
+        return false;
+    }
+    storage.fill(0);
+    storage[..fw.payload().len()].copy_from_slice(fw.payload());
+    for i in 0..8 {
+        tables[2 * WORDS + 48 + i] = (base + (16 + i as u64) * PAGE) | LEAF | RO;
+    }
+    verify_layout(base, tables, true) && storage.starts_with(fw.payload())
+}
+
+// Single ASID, TTBR1 disabled. Never depend on ASIDPNE being retained.
+// Accept only the requested value or the exact Topaz readback.
+pub fn enabled(value: u64) -> bool {
+    matches!(value, 0x7 | 0x1007)
 }
 
 // ARM_SMMU_CB_FSR_FORMAT is metadata, including 0x400 observed after
@@ -130,7 +164,15 @@ pub fn configure(
             if !clean() {
                 return Err(Error::Fault);
             }
-            set(CB, 0x1007, 0x11f7)?;
+            write(CB, 0x1007);
+            let got = read(CB);
+            if !enabled(got) {
+                return Err(Error::Readback(CB, got));
+            }
+            let root = read(CB + 0x20);
+            if root != ((ASID << 48) | base) {
+                return Err(Error::Readback(CB + 0x20, root));
+            }
             if !clean() {
                 return Err(Error::Fault);
             }
@@ -171,7 +213,7 @@ pub fn route_test(
     let clean = || read(0x48) == 0 && fsr_clean(read(CB + 0x58));
     let ready = || {
         read(0) == 0x00200406
-            && read(CB) & 0x11f7 == 0x1007
+            && enabled(read(CB))
             && read(CB + 0x20) == ((ASID << 48) | base)
             && read(0x1000) & 0x3f300 == 0x1f300
             && read(0x1800) & 1 == 1
@@ -227,7 +269,8 @@ pub fn probe() {
     };
     use super::adreno_smmu_plan as sm;
     use crate::{fb_println, heap};
-    let Some(base) = heap::alloc_pages(4) else {
+    const SQE: bool = cfg!(feature = "rpm_gpu_sqe_probe");
+    let Some(base) = heap::alloc_pages(if SQE { 5 } else { 4 }) else {
         fb_println!("[STOP] VM allocation");
         return;
     };
@@ -238,10 +281,20 @@ pub fn probe() {
         fb_println!("[STOP] VM layout");
         return;
     };
+    #[cfg(feature = "rpm_gpu_sqe_probe")]
+    {
+        let storage =
+            unsafe { core::slice::from_raw_parts_mut((base + BYTES as u64) as *mut u8, BYTES) };
+        if !stage_sqe(base, mem, storage, include_bytes!(env!("NOX_SQE_FILE"))) {
+            fb_println!("[STOP] SQE staging");
+            return;
+        }
+        fb_println!("[ OK ] SQE 206 staged RO at 0x40030000");
+    }
     let ctr: u64;
     unsafe { core::arch::asm!("mrs {}, ctr_el0",out(reg)ctr) };
     let line = 4usize << ((ctr >> 16) & 15);
-    for addr in (base..base + BYTES as u64).step_by(line) {
+    for addr in (base..base + BYTES as u64 * if SQE { 2 } else { 1 }).step_by(line) {
         unsafe { core::arch::asm!("dc cvac, {}",in(reg)addr) };
     }
     unsafe { core::arch::asm!("dsb sy") };
@@ -262,7 +315,9 @@ pub fn probe() {
         return;
     }
     let write = |off, v| {
-        fb_println!("[ WR ] SMMU +{:#x} = {:#x}", off, v);
+        if off == CB {
+            fb_println!("[ .. ] Enabling CB0");
+        }
         if wide(off) {
             unsafe { write64(addr(off), v) };
         } else {
@@ -271,7 +326,7 @@ pub fn probe() {
         unsafe { core::arch::asm!("dsb sy") };
     };
     match configure(base, read, write, || timer::busy_wait_us(1)) {
-        Ok(n) if isolated() && verify(base, mem) => {
+        Ok(n) if isolated() && verify_layout(base, mem, SQE) => {
             fb_println!("[DONE] CB0 enabled, unrouted. Sync polls={}", n);
             #[cfg(feature = "rpm_gpu_route_probe")]
             {
@@ -310,6 +365,16 @@ pub fn probe() {
         "FSR format={} other bits={:#x}",
         (read(CB + 0x58) >> 9) & 3,
         read(CB + 0x58) & !0x600
+    );
+    let control = read(CB);
+    fb_println!(
+        "CB0 {} ASIDPNE {}",
+        if enabled(control) { "ON" } else { "CHECK" },
+        if control & 0x1000 == 0 {
+            "CLEAR"
+        } else {
+            "SET"
+        }
     );
     fb_println!("No GPU submission or hardware walk tested");
 }

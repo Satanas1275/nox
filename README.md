@@ -690,6 +690,23 @@ This is an early kernel, **not a complete operating system yet**.
   only. CB0 and its allocation stay live until reboot. Archived image
   `build-output/nox-boot-rpm-adreno-route-v1.img` SHA-256
   `56517102cdd941bcdddbd0ba2d21cc510045e0dc5fa2aeacd3459de0772f9f5a`.
+  The transcribed Topaz route-v1 log reported SCTLR=7 after a 0x1007
+  write, GFSR=0 and FSR=0x400. The stop was before any routing write.
+  Treat numeric photo transcriptions as provisional. For this single-ASID
+  test, accept exactly 7 or 0x1007 at enable and routing checks. The only
+  difference is ASIDPNE. Recheck TTBR0 including ASID after enable.
+  The VM probe prints the decoded state. Route-only build
+  `build-output/nox-boot-rpm-adreno-route-v2.img` SHA-256
+  `0ffa48b9f29999eba379877798033b3de8ecb20cb9e3aa55649943da3bf1f801`.
+- `NOX_GPU_PATH=sqe ./build.sh sm6225 release` adds SQE staging to
+  the temporary route diagnostic. The build verifies the pinned SHA-256
+  of a630_sqe.fw in the sibling tapas-mainline-project firmware tree.
+  This optional image embeds that local firmware. The probe pins 128 KiB,
+  removes the four-byte prefix and copies 32,500 bytes into eight zero-padded
+  pages at GPU address 0x40030000, read-only and XN. It checks the table
+  layout before activating CB0. No SQE start, ZAP load, CP submission or
+  hardware walk is tested. Archived `build-output/nox-boot-rpm-adreno-sqe-v1.img`
+  SHA-256 `9a0cbcada060015355a782eca134982ed5b64b29c793c10f13a530d8944bd3a9`.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

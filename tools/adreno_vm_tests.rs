@@ -1,3 +1,5 @@
+#[path = "../kernel/src/arch/aarch64/drivers/adreno_firmware.rs"]
+mod adreno_firmware;
 #[path = "../kernel/src/arch/aarch64/drivers/adreno_hw_plan.rs"]
 mod adreno_hw_plan;
 #[path = "../kernel/src/arch/aarch64/drivers/adreno_pm4.rs"]
@@ -154,7 +156,7 @@ fn route_lifecycle_and_dropped_writes() {
     for fail in 0..=6 {
         let regs = RefCell::new(HashMap::from([
             (0, 0x00200406),
-            (CB, 0x1007),
+            (CB, 7),
             (CB + 0x20, BASE | (1 << 48)),
             (CB + 0x58, 0x400),
             (0x1000, 0x1f300),
@@ -216,5 +218,61 @@ fn route_lifecycle_and_dropped_writes() {
             assert_eq!(regs.borrow()[&0xc00], 0x2e60ff);
             assert_eq!(*regs.borrow().get(&0x800).unwrap_or(&0), 0);
         }
+    }
+}
+
+#[test]
+fn topaz_sctlr_and_asid_readback() {
+    for control in [7, 0x1007, 6, 5, 3, 0x107, 0x100f, 0xffff_ffff] {
+        let regs = RefCell::new(HashMap::new());
+        let res = configure(
+            BASE,
+            |r| *regs.borrow().get(&r).unwrap_or(&0),
+            |r, v| {
+                let mut m = regs.borrow_mut();
+                m.insert(r, if r == CB { control } else { v });
+                if r == CB {
+                    m.insert(CB + 0x58, 0x400);
+                }
+            },
+            || panic!(),
+        );
+        assert_eq!(res.is_ok(), control == 7 || control == 0x1007);
+    }
+    let regs = RefCell::new(HashMap::new());
+    let res = configure(
+        BASE,
+        |r| *regs.borrow().get(&r).unwrap_or(&0),
+        |r, v| {
+            let mut m = regs.borrow_mut();
+            m.insert(r, v);
+            if r == CB {
+                m.insert(CB + 0x20, BASE);
+            }
+        },
+        || panic!(),
+    );
+    assert_eq!(res, Err(Error::Readback(CB + 0x20, BASE)));
+}
+
+#[test]
+fn sqe_prefix_padding_guards_and_permissions() {
+    let mut m = vec![0; BYTES / 8];
+    prepare(BASE, &mut m).unwrap();
+    let mut storage = vec![0xab; BYTES];
+    let mut fw = vec![0x55; 32504];
+    fw[4..8].copy_from_slice(&0x206u32.to_le_bytes());
+    assert!(!stage_sqe(BASE, &mut m, &mut storage, &fw[..32500]));
+    assert!(verify(BASE, &m));
+    assert!(stage_sqe(BASE, &mut m, &mut storage, &fw));
+    assert_eq!(&storage[..32500], &fw[4..]);
+    assert!(storage[32500..].iter().all(|&b| b == 0));
+    assert_eq!(m[1071], 0);
+    assert_eq!(m[1080], 0);
+    for i in 0..8 {
+        assert_eq!(
+            m[1072 + i],
+            (BASE + 65536 + 4096 * i as u64) | (3 << 53) | 0xfc3
+        );
     }
 }

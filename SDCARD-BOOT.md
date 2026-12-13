@@ -684,6 +684,26 @@ PM4 envoyé. Photographier les lignes depuis VM ROOT jusqu’au dernier STOP
 ou DONE, avec G0 final, SCTLR, GFSR et FSR. Redémarrer manuellement en
 fastboot après le test. Construction avec `NOX_GPU_PATH=route ./build.sh sm6225 release`.
 
+La transcription du premier test indique SCTLR=7 après écriture de 0x1007.
+L’arrêt précède le routage. La correction accepte ces deux valeurs pour
+ce test à ASID unique et contrôle TTBR0 après activation. La variante
+sans firmware est `build-output/nox-boot-rpm-adreno-route-v2.img`.
+
+### Préparation SQE et routage temporaire
+
+Depuis `nox`, démarrer la variante combinée sans flash.
+
+```bash
+fastboot boot build-output/nox-boot-rpm-adreno-sqe-v1.img
+```
+
+Cette image contient le firmware SQE du dépôt local. Elle le prépare en
+mémoire en lecture seule puis teste CB0 et le routage temporaire. Elle ne
+démarre pas le SQE. Photographier le bas de l’écran depuis SQE ou VM ROOT,
+en gardant les lignes CB0, ASIDPNE et G0 final. Si la sonde bloque plus tôt,
+photographier la dernière ligne visible. Redémarrer manuellement en fastboot.
+Reconstruction avec `NOX_GPU_PATH=sqe ./build.sh sm6225 release`.
+
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
 Elle vérifie la convention SMC64, la disponibilité des commandes PAS

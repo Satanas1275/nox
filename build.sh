@@ -48,15 +48,19 @@ if [[ "${NOX_DPU_COMPOSITOR:-0}" == "1" ]]; then
 fi
 case "${NOX_GPU_PATH:-}" in
     "") ;;
-    gcc|power_gcc|gmu|gfx3d|adreno|smmu|cb0|vm|route)
+    gcc|power_gcc|gmu|gfx3d|adreno|smmu|cb0|vm|route|sqe)
         if [[ "${NOX_RPM_GPU_BUS_VOTE_PROBE:-0}" == "1" ]]; then
             echo "error: choose a GPU path or the standalone RPM vote probe" >&2
             exit 2
         fi
+        if [[ "$NOX_GPU_PATH" == sqe ]]; then
+            export NOX_SQE_FILE="$ROOT_DIR/../tapas-mainline-project/staging/firmware/usr/lib/firmware/qcom/a630_sqe.fw"
+            echo "413dbae60f122fe682a7c5500cb8788a6c0427b4c0b76abd6b08bb8061a10129  $NOX_SQE_FILE" | sha256sum --check
+        fi
         NOX_RPM_GPU_BUS_VOTE_PROBE=1
         CARGO_ARGS+=(--features "rpm_gpu_${NOX_GPU_PATH}_probe")
         ;;
-    *) echo "error: NOX_GPU_PATH must be gcc, power_gcc, gmu, gfx3d, adreno, smmu, cb0, vm or route" >&2; exit 2 ;;
+    *) echo "error: NOX_GPU_PATH must be gcc, power_gcc, gmu, gfx3d, adreno, smmu, cb0, vm, route or sqe" >&2; exit 2 ;;
 esac
 if [[ "${NOX_RPM_GPU_BUS_VOTE_PROBE:-0}" == "1" ]]; then
     if [[ "$TARGET" != "sm6225" ]]; then
