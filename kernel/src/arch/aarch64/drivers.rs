@@ -11,6 +11,8 @@ pub mod adreno_probe;
 pub mod adreno_mdt;
 pub mod adreno_pm4;
 pub mod adreno_smmu_plan;
+#[cfg(feature = "rpm_gpu_smmu_probe")]
+pub mod adreno_smmu_probe;
 pub mod adreno_zap_plan;
 #[cfg(feature = "scm_probe")]
 pub mod qcom_scm;

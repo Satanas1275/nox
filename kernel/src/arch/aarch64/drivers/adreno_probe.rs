@@ -18,7 +18,11 @@ pub fn probe() {
         || timer::busy_wait_us(100),
     );
     match result {
-        Ok(delta) => fb_println!("[DONE] CP counter advanced by {}", delta),
+        Ok(delta) => {
+            fb_println!("[DONE] CP counter advanced by {}", delta);
+            #[cfg(feature = "rpm_gpu_smmu_probe")]
+            super::adreno_smmu_probe::probe();
+        }
         Err(CoreRead::Counter) => fb_println!("[STOP] CP counter inconclusive"),
         Err(reg) => fb_println!("[STOP] Invalid read {:?}", reg),
     }

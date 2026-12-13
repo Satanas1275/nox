@@ -1,0 +1,91 @@
+//! GPUCC HLOS1 clock vote followed by read-only SMMU stream inventory.
+use super::super::{
+    registers::{
+        mmio::{read32, write32},
+        sm6225::GPUCC_BASE,
+    },
+    timer,
+};
+use super::{adreno_smmu_plan as plan, gpu_gcc, gpucc_plan::offset};
+use crate::fb_println;
+
+pub fn probe() {
+    let clk = GPUCC_BASE + offset::HLOS1_VOTE_GPU_SMMU;
+    let ready = || {
+        gpu_gcc::probe().bus_stage_verified()
+            && read32(GPUCC_BASE + offset::AHB_CBCR) & 1 != 0
+            && read32(GPUCC_BASE + offset::CX_GDS_HW_CTRL) >> 31 == 1
+    };
+    if !ready() {
+        fb_println!("[STOP] SMMU clock prerequisites");
+        return;
+    }
+    fb_println!("[ .. ] SMMU HLOS1 vote before={:#x}", read32(clk));
+    let polls = plan::clock_vote(
+        || read32(clk),
+        |v| {
+            write32(clk, v);
+            unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
+        },
+        || timer::busy_wait_us(1),
+    );
+    fb_println!("HLOS1 after={:#x} polls={:?}", read32(clk), polls);
+    if polls.is_none() || !ready() || read32(clk) & 0x80000001 != 1 {
+        fb_println!("[STOP] SMMU clock");
+        return;
+    }
+    let global = |offset| {
+        let addr = plan::ADRENO_SMMU_BASE + offset;
+        fb_println!("[ RD ] SMMU {:#x}", addr);
+        let value = read32(addr);
+        fb_println!("       {:#010x}", value);
+        value
+    };
+    let id0 = global(plan::ID0);
+    if id0 & (1 << 27) == 0 || matches!(id0, u32::MAX | 0xdeadbeef) {
+        fb_println!("[STOP] SMMU ID0");
+        return;
+    }
+    let id1 = global(plan::ID1);
+    let cr0 = global(plan::SCR0);
+    let Some(info) = plan::inventory(id0, id1, cr0) else {
+        fb_println!("[STOP] SMMU layout");
+        return;
+    };
+    fb_println!(
+        "Groups={} banks={} EXID={} CLIENTPD={}",
+        info.groups,
+        info.banks,
+        info.extended,
+        cr0 & 1
+    );
+    let mut counts = [0u16; 3];
+    for group in 0..info.groups {
+        if group % 16 == 0 {
+            fb_println!("[ RD ] SMR/S2CR from {}", group);
+        }
+        let smr = read32(plan::mapping_register(plan::SMR, group).unwrap());
+        let route = read32(plan::mapping_register(plan::S2CR, group).unwrap());
+        if [smr, route]
+            .iter()
+            .any(|&v| matches!(v, u32::MAX | 0xdeadbeef))
+        {
+            fb_println!("[STOP] Invalid group {}", group);
+            return;
+        }
+        for sid in plan::EXPECTED_SIDS {
+            if plan::stream_matches(smr, route, info.extended, sid) {
+                counts[sid as usize] += 1;
+                fb_println!(
+                    "SID{} group={} SMR={:#x} S2CR={:#x}",
+                    sid,
+                    group,
+                    smr,
+                    route
+                );
+                fb_println!("       {:?}", plan::decode_route(route, info.banks));
+            }
+        }
+    }
+    fb_println!("[DONE] SMMU matches SID0/1/2={:?}", counts);
+}

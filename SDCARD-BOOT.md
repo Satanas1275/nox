@@ -601,6 +601,26 @@ pas le chargeur et ne redémarre pas automatiquement. Revenir manuellement
 en mode fastboot pour le prochain essai.
 Reconstruction avec `NOX_GPU_PATH=adreno ./build.sh sm6225 release`.
 
+Le premier relevé physique donne STATUS = 1 et une progression du compteur
+de 25 589 unités. Les contrôles SQE et ring valent zéro. Vérifier à nouveau
+l’adresse READPOINTER attendue à 0x5902018, transcrite 0x5902010.
+
+### Inventaire des routes mémoire Adreno
+
+Depuis le dossier `nox`, démarrer sans flash.
+
+```bash
+fastboot boot build-output/nox-boot-rpm-adreno-smmu-v1.img
+```
+
+La sonde reprend le test Adreno puis demande l’horloge HLOS1 dans GPUCC.
+Elle lit les registres globaux et les routes du SMMU sans les modifier.
+Photographier READPOINTER, HLOS1, les lectures SMMU, les lignes SID et le
+dernier DONE ou STOP. Une lecture peut bloquer. Les trois nombres finaux
+comptent les correspondances pour SID 0, 1 et 2. Zéro indique une absence
+de correspondance explicite. Aucun rendu ni retour automatique au shell.
+Reconstruction avec `NOX_GPU_PATH=smmu ./build.sh sm6225 release`.
+
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
 Elle vérifie la convention SMC64, la disponibilité des commandes PAS

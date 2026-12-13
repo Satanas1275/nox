@@ -627,6 +627,21 @@ This is an early kernel, **not a complete operating system yet**.
   A device read may stall or fault. The last RD line names the access.
   Archived `build-output/nox-boot-rpm-adreno-v1.img` SHA-256
   `c74b9e97f0e0d5cffeebc747e361f9782cb2d40a01c5861376c69ac5a833a8f1`.
+  Physical Topaz result: RBBM_STATUS 1, CP counter 0x60d90 to 0x67185
+  (+25589), SQE and ring controls zero, reported pointer values zero.
+  The supplied log lists 0x5902010 for RPTR. The source and Linux A6xx
+  XML use 0x5902018 (word 0x806). Recheck the address on the next boot.
+  Counter progress alone does not establish command execution.
+- `NOX_GPU_PATH=smmu ./build.sh sm6225 release` continues after a successful
+  core sample. It checks GCC, CX and AHB, votes GPUCC HLOS1 at +0x5000
+  with a single masked write if needed, then polls up to 200 times.
+  The SMMU itself is read-only. Global ID0, ID1 and sCR0 constrain the
+  SMR/S2CR scan within the 64 KiB DT window at 0x059a0000. The output
+  counts all matching groups per SID, including duplicates. CLIENTPD and
+  route type matter when interpreting those counts. No context writes,
+  page tables, firmware or PM4. A stalled MMIO access can still hang.
+  Archived `build-output/nox-boot-rpm-adreno-smmu-v1.img` SHA-256
+  `9b38d1eddd00f329f3b26a827b20c345ec238cf9920baff175e9f6072ee55712`.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

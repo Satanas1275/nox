@@ -102,10 +102,7 @@ pub const fn register_address(offset: u64) -> Result<u64, PlanError> {
     }
 }
 
-pub const fn mapping_register(
-    table_base: u64,
-    group: u16,
-) -> Result<u64, PlanError> {
+pub const fn mapping_register(table_base: u64, group: u16) -> Result<u64, PlanError> {
     if group >= MAX_MAPPING_GROUPS {
         return Err(PlanError::MappingGroupOutOfRange);
     }
@@ -244,5 +241,105 @@ mod tests {
             context_register_address(16, u16::MAX, 1, 0, u64::MAX),
             Err(PlanError::AddressOverflow)
         );
+    }
+}
+
+/// Only GPUCC's clock vote may be written. Never retry a dropped vote.
+pub fn clock_vote(
+    read: impl Fn() -> u32,
+    write: impl FnOnce(u32),
+    delay: impl Fn(),
+) -> Option<u16> {
+    let v = read();
+    if matches!(v, u32::MAX | 0xdead_beef) {
+        return None;
+    }
+    if v & 1 == 0 {
+        write(v | 1);
+    }
+    for n in 1..=200 {
+        if read() & 0x8000_0001 == 1 {
+            return Some(n);
+        }
+        if n < 200 {
+            delay();
+        }
+    }
+    None
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Inventory {
+    pub groups: u16,
+    pub banks: u8,
+    pub extended: bool,
+}
+
+pub fn inventory(id0: u32, id1: u32, cr0: u32) -> Option<Inventory> {
+    let groups = (id0 & 255) as u16;
+    let banks = id1 as u8;
+    let extended = cr0 & 8 != 0;
+    let shift = if id1 >> 31 == 0 { 12 } else { 16 };
+    let first = 1u16 << (((id1 >> 28) & 7) + 1);
+    if [id0, id1, cr0]
+        .iter()
+        .any(|&v| matches!(v, u32::MAX | 0xdead_beef))
+        || id0 & (1 << 27) == 0
+        || groups == 0
+        || banks == 0
+        || banks as u16 > first
+        || (id1 >> 16) as u8 > banks
+        || (extended && id0 & (1 << 8) == 0)
+    {
+        return None;
+    }
+    context_register_address(shift, first, banks, banks - 1, CB_FSYNR0).ok()?;
+    Some(Inventory {
+        groups,
+        banks,
+        extended,
+    })
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn vote_preserves_bits_and_bounds_wait() {
+        let reg = Cell::new(0x80004220);
+        let delays = Cell::new(0);
+        assert_eq!(
+            clock_vote(
+                || reg.get(),
+                |v| reg.set(v),
+                || delays.set(delays.get() + 1)
+            ),
+            None
+        );
+        assert_eq!(reg.get(), 0x80004221);
+        assert_eq!(delays.get(), 199);
+        assert_eq!(clock_vote(|| 0x4221, |_| panic!(), || panic!()), Some(1));
+        assert_eq!(clock_vote(|| u32::MAX, |_| panic!(), || panic!()), None);
+    }
+
+    #[test]
+    fn reject_invalid_or_oversized_smmu_layouts() {
+        let id0 = 0x08000010;
+        let id1 = 0x20000008;
+        assert_eq!(
+            inventory(id0, id1, 0),
+            Some(Inventory {
+                groups: 16,
+                banks: 8,
+                extended: false
+            })
+        );
+        assert!(inventory(id0, id1, 8).is_none());
+        assert!(inventory(id0 | 256, id1, 8).unwrap().extended);
+        for bad in [0, id1 + 1, id1 | 0x80000000, 0x30000008, u32::MAX] {
+            assert!(inventory(id0, bad, 0).is_none());
+        }
     }
 }
