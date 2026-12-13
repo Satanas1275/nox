@@ -664,6 +664,26 @@ Une opération matérielle peut bloquer. La sonde laisse les changements en
 place jusqu’au redémarrage manuel en fastboot. Reconstruction avec
 `NOX_GPU_PATH=vm ./build.sh sm6225 release`.
 
+Sur Topaz, la v1 s’est arrêtée après MAIR, avant activation. FSR=0x400
+indique FORMAT=2 sans bit de faute. La v2 isolée corrige cette interprétation
+dans `build-output/nox-boot-rpm-adreno-vm-v2.img`.
+
+### Activation CB0 et essai temporaire des flux 0 et 1
+
+Depuis `nox`, démarrer directement la variante combinée sans flash.
+
+```bash
+fastboot boot build-output/nox-boot-rpm-adreno-route-v1.img
+```
+
+Elle inclut la correction et vérifie CB0 avant de raccorder temporairement
+les flux 0 et 1 via le groupe 0. Elle contrôle la route après 100 µs puis
+tente de la retirer et de restaurer la destination initiale. En cas d’échec
+du retrait, CB0 reste la destination. Le flux 2 reste inchangé. Aucun paquet
+PM4 envoyé. Photographier les lignes depuis VM ROOT jusqu’au dernier STOP
+ou DONE, avec G0 final, SCTLR, GFSR et FSR. Redémarrer manuellement en
+fastboot après le test. Construction avec `NOX_GPU_PATH=route ./build.sh sm6225 release`.
+
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
 Elle vérifie la convention SMC64, la disponibilité des commandes PAS

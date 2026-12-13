@@ -140,7 +140,7 @@ pub fn probe() {
         if groups.invalid == 4
             && id2 == 0x5511
             && gfsr == 0
-            && fsr == 0
+            && super::adreno_vm::fsr_clean(fsr as u64)
             && cbar == 0
             && cba2r == 0
             && sctlr & 1 == 0

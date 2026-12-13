@@ -1,4 +1,4 @@
-//! Isolated CB0 probe. No stream assignment or CP submission.
+//! CB0 setup with optional temporary stream match. No CP submission.
 //! 64 KiB pinned allocation: three tables, result page, eight ring pages,
 //! four unused pages. Only the result and ring have GPU virtual addresses.
 use super::{adreno_hw_plan as hw, adreno_pm4 as pm4};
@@ -66,6 +66,12 @@ pub fn verify(base: u64, memory: &[u64]) -> bool {
         && memory[4 * WORDS + 1] == (MARK as u64) << 32
 }
 
+// ARM_SMMU_CB_FSR_FORMAT is metadata, including 0x400 observed after
+// selecting AArch64. Reject all other nonzero bits, including unknown ones.
+pub const fn fsr_clean(raw: u64) -> bool {
+    raw & !0x600 == 0
+}
+
 pub const CB: u64 = 0x8000;
 const ASID: u64 = 1;
 #[derive(Debug, PartialEq)]
@@ -84,7 +90,7 @@ pub fn configure(
     write: impl Fn(u64, u64),
     delay: impl Fn(),
 ) -> Result<u16, Error> {
-    let clean = || read(0x48) == 0 && read(CB + 0x58) == 0;
+    let clean = || read(0x48) == 0 && fsr_clean(read(CB + 0x58));
     if base == 0
         || base & 4095 != 0
         || base > (1u64 << 32) - BYTES as u64
@@ -135,6 +141,82 @@ pub fn configure(
         }
     }
     Err(Error::SyncTimeout)
+}
+
+#[cfg(any(test, feature = "rpm_gpu_route_probe"))]
+#[derive(Debug, PartialEq)]
+pub enum RouteError {
+    Preconditions,
+    Target(u64),
+    Match(u64),
+    Fault,
+    Detach(u64),
+    Restore(u64),
+}
+
+/// Group 0 only, legacy SMR mode. The Topaz DT masks SID bit 0.
+/// Prepare the destination before setting VALID. On every exit after
+/// publication, invalidate and verify the match before restoring S2CR.
+#[cfg(any(test, feature = "rpm_gpu_route_probe"))]
+pub fn route_test(
+    base: u64,
+    read: impl Fn(u64) -> u64,
+    write: impl Fn(u64, u64),
+    settle: impl FnOnce(),
+) -> Result<(), RouteError> {
+    const SMR: u64 = 0x800;
+    const S2CR: u64 = 0xc00;
+    const FIELDS: u64 = 0x030300ff; // PRIVCFG, TYPE, CBNDX
+    const MATCH: u64 = 0x80010000;
+    let clean = || read(0x48) == 0 && fsr_clean(read(CB + 0x58));
+    let ready = || {
+        read(0) == 0x00200406
+            && read(CB) & 0x11f7 == 0x1007
+            && read(CB + 0x20) == ((ASID << 48) | base)
+            && read(0x1000) & 0x3f300 == 0x1f300
+            && read(0x1800) & 1 == 1
+            && (1..4).all(|i| read(SMR + i * 4) == 0)
+            && clean()
+    };
+    let saved = read(S2CR);
+    if saved & FIELDS != 0x200ff || read(SMR) != 0 || !ready() {
+        return Err(RouteError::Preconditions);
+    }
+    write(S2CR, saved & !FIELDS);
+    let target = read(S2CR);
+    let result = if target & FIELDS != 0 {
+        Err(RouteError::Target(target))
+    } else if !ready() || read(SMR) != 0 {
+        Err(RouteError::Preconditions)
+    } else {
+        write(SMR, MATCH);
+        let got = read(SMR);
+        let result = if got != MATCH {
+            Err(RouteError::Match(got))
+        } else {
+            settle();
+            if !ready() || read(S2CR) & FIELDS != 0 || read(SMR) != MATCH {
+                Err(RouteError::Fault)
+            } else {
+                Ok(())
+            }
+        };
+        write(SMR, 0);
+        result
+    };
+    let detached = read(SMR);
+    if detached != 0 {
+        return Err(RouteError::Detach(detached));
+    }
+    write(S2CR, saved);
+    let restored = read(S2CR);
+    if restored & FIELDS != saved & FIELDS {
+        return Err(RouteError::Restore(restored));
+    }
+    if !clean() {
+        return Err(RouteError::Fault);
+    }
+    result
 }
 
 #[cfg(not(test))]
@@ -190,7 +272,30 @@ pub fn probe() {
     };
     match configure(base, read, write, || timer::busy_wait_us(1)) {
         Ok(n) if isolated() && verify(base, mem) => {
-            fb_println!("[DONE] CB0 enabled, unrouted. Sync polls={}", n)
+            fb_println!("[DONE] CB0 enabled, unrouted. Sync polls={}", n);
+            #[cfg(feature = "rpm_gpu_route_probe")]
+            {
+                fb_println!("[ .. ] Group 0 SID0/1 to CB0 then detach");
+                // No framebuffer logging while the stream match is live.
+                let result = route_test(
+                    base,
+                    read,
+                    |off, v| {
+                        write32(addr(off), v as u32);
+                        unsafe { core::arch::asm!("dsb sy") };
+                    },
+                    || timer::busy_wait_us(100),
+                );
+                fb_println!(
+                    "G0 final SMR={:#x} S2CR={:#x}",
+                    read(sm::SMR),
+                    read(sm::S2CR)
+                );
+                match result {
+                    Ok(()) => fb_println!("[DONE] SID0/1 route read back and detached"),
+                    Err(e) => fb_println!("[STOP] Route {:?}", e),
+                }
+            }
         }
         Ok(_) => fb_println!("[STOP] VM or routing changed"),
         Err(e) => fb_println!("[STOP] CB0 {:?}", e),
@@ -200,6 +305,11 @@ pub fn probe() {
         read(CB),
         read(0x48),
         read(CB + 0x58)
+    );
+    fb_println!(
+        "FSR format={} other bits={:#x}",
+        (read(CB + 0x58) >> 9) & 3,
+        read(CB + 0x58) & !0x600
     );
     fb_println!("No GPU submission or hardware walk tested");
 }

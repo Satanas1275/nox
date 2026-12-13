@@ -48,7 +48,7 @@ if [[ "${NOX_DPU_COMPOSITOR:-0}" == "1" ]]; then
 fi
 case "${NOX_GPU_PATH:-}" in
     "") ;;
-    gcc|power_gcc|gmu|gfx3d|adreno|smmu|cb0|vm)
+    gcc|power_gcc|gmu|gfx3d|adreno|smmu|cb0|vm|route)
         if [[ "${NOX_RPM_GPU_BUS_VOTE_PROBE:-0}" == "1" ]]; then
             echo "error: choose a GPU path or the standalone RPM vote probe" >&2
             exit 2
@@ -56,7 +56,7 @@ case "${NOX_GPU_PATH:-}" in
         NOX_RPM_GPU_BUS_VOTE_PROBE=1
         CARGO_ARGS+=(--features "rpm_gpu_${NOX_GPU_PATH}_probe")
         ;;
-    *) echo "error: NOX_GPU_PATH must be gcc, power_gcc, gmu, gfx3d, adreno, smmu, cb0 or vm" >&2; exit 2 ;;
+    *) echo "error: NOX_GPU_PATH must be gcc, power_gcc, gmu, gfx3d, adreno, smmu, cb0, vm or route" >&2; exit 2 ;;
 esac
 if [[ "${NOX_RPM_GPU_BUS_VOTE_PROBE:-0}" == "1" ]]; then
     if [[ "$TARGET" != "sm6225" ]]; then

@@ -674,6 +674,22 @@ This is an early kernel, **not a complete operating system yet**.
   The probe leaves its allocation and any partial changes until reboot.
   Archived `build-output/nox-boot-rpm-adreno-vm-v1.img` SHA-256
   `d893f4d0f2d3f9f4d7ffb87f7e29554fd3e0aa947d610d9a410747e68553c6a7`.
+  On Topaz v1 stopped after MAIR, before TLBIASID, with GFSR=0,
+  FSR=0x400 and SCTLR.M clear. It incorrectly classified FORMAT as a
+  fault. ARM_SMMU_CB_FSR_FORMAT occupies bits 10:9. The corrected guard
+  ignores only those bits, rejects unexpected bits and never clears FSR.
+  Isolated v2 image `build-output/nox-boot-rpm-adreno-vm-v2.img` SHA-256
+  `46a2f265638e6578b5454c55562853df71b3754bb9edac1b44744d10fc3996a6`.
+- `NOX_GPU_PATH=route ./build.sh sm6225 release` adds a temporary SID0/1
+  match after CB0 enablement, readback and table verification. Requires
+  empty SMRs and the observed group 0 fault destination fields. Program
+  S2CR0 for CB0 before publishing SMR0 0x80010000. Wait 100 µs and check
+  state, then invalidate SMR0 and verify detachment before restoring S2CR0.
+  If invalidation fails the destination remains CB0 until manual reboot.
+  No SID2 assignment or CP submission. The test verifies register state
+  only. CB0 and its allocation stay live until reboot. Archived image
+  `build-output/nox-boot-rpm-adreno-route-v1.img` SHA-256
+  `56517102cdd941bcdddbd0ba2d21cc510045e0dc5fa2aeacd3459de0772f9f5a`.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
