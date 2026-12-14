@@ -759,7 +759,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v1.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v2.img
 ```
 
 Cette image expérimentale démarre le SQE et publie une seule fois les
@@ -773,6 +773,24 @@ blocage, conserver la dernière adresse affichée. Le succès attendu est
 la page de résultat écrite par le GPU. Un compteur actif ou des pointeurs
 égaux sans cette écriture ne suffisent pas. Aucun chargement de ZAP et
 aucun dessin à l’écran dans cette variante.
+
+La v1 a lu zéro sur le mot 0x8c2 avant d’écrire le second seuil. La v2
+configure aussi GBIF puis écrit les deux seuils à la suite. Photographier
+les lignes ROQ et la fin du journal. Les valeurs attendues sont
+`TWO=0x800060 ONE=0x40201b16`.
+
+Si la v2 atteint le vingtième contrôle avec TWO nul et ONE exact, une
+variante expérimentale permet de tester cette hypothèse sur un démarrage
+distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
+
+```bash
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v1.img
+```
+
+Cette variante peut démarrer le SQE avec une taille de file non confirmée.
+Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
+paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
+arrêt de la v2, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

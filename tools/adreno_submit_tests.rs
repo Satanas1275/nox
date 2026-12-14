@@ -48,6 +48,24 @@ impl Model {
 }
 impl Device for Model {
     fn gpu(&self, r: u32) -> u32 {
+        if r == 0x8c2 {
+            assert!(self.writes.borrow().iter().any(|&(reg, _)| reg == 0x8c1));
+            if self.mode == 8 && self.delay.get() < 3 {
+                return 0;
+            }
+            if matches!(self.mode, 9..=12) {
+                return 0;
+            }
+        }
+        if r == 0x8c1 && self.mode == 10 {
+            return 0;
+        }
+        if r == 0x8c1 && self.mode == 11 && self.delay.get() == 1 {
+            return 0;
+        }
+        if r == 0x201 && self.mode == 12 && self.delay.get() == 2 {
+            return 2;
+        }
         *self.gpu.borrow().get(&r).unwrap_or(&0)
     }
     fn smmu(&self, r: u64) -> u64 {
@@ -136,35 +154,40 @@ fn submit_packet() {
 fn submit_good_and_errors() {
     let model = Model::new(0);
     assert_eq!(model.run(), Ok(1));
-    assert_eq!(model.writes.borrow().len(), 15);
-    assert_eq!(&model.writes.borrow()[13..], &[(0x808, 1), (0x807, 12)]);
+    assert_eq!(model.writes.borrow().len(), 22);
+    assert_eq!(&model.writes.borrow()[20..], &[(0x808, 1), (0x807, 12)]);
     for mode in [1, 2, 7] {
         let m = Model::new(mode);
         assert_eq!(m.run(), Err(Error::Timeout));
-        assert_eq!(m.delay.get(), 10000);
-        assert_eq!(m.writes.borrow().len(), 15);
+        assert_eq!(m.delay.get(), 10001);
+        assert_eq!(m.writes.borrow().len(), 22);
     }
     assert_eq!(Model::new(3).run(), Err(Error::Interrupt(1 << 23)));
     assert_eq!(Model::new(4).run(), Err(Error::UnexpectedShadow(13)));
     let m = Model::new(5);
     assert_eq!(m.run(), Err(Error::Context));
-    assert_eq!(m.writes.borrow().len(), 14);
+    assert_eq!(m.writes.borrow().len(), 21);
     assert_eq!(Model::new(6).run(), Err(Error::Route));
 }
 
 #[test]
 fn submit_gates() {
-    for step in 1..=14 {
+    for step in 1..=21 {
         let m = Model::new(0);
         m.drop.set(step);
-        assert!(matches!(m.run(), Err(Error::Register(..))));
-        assert_eq!(m.writes.borrow().len(), step);
+        if matches!(step, 9 | 10) {
+            assert!(matches!(m.run(), Err(Error::Thresholds(_))));
+            assert_eq!(m.writes.borrow().len(), 10);
+        } else {
+            assert!(matches!(m.run(), Err(Error::Register(..))));
+            assert_eq!(m.writes.borrow().len(), step);
+        }
     }
     for bad in [0x800, 0xc00] {
         let m = Model::new(0);
         m.skip_sm.set(bad);
         assert_eq!(m.run(), Err(Error::Route));
-        assert_eq!(m.writes.borrow().len(), 13);
+        assert_eq!(m.writes.borrow().len(), 20);
     }
     for offset in [
         0, 0x48, 0x800, 0x804, 0x808, 0x80c, 0x1000, 0x1800, 0x8000, 0x8020, 0x8058,
@@ -174,4 +197,50 @@ fn submit_gates() {
         assert_eq!(m.run(), Err(Error::Context));
         assert!(m.writes.borrow().is_empty());
     }
+}
+
+#[test]
+fn submit_pair_order_and_late_readback() {
+    let m = Model::new(8);
+    assert_eq!(m.run(), Ok(1));
+    let writes = m.writes.borrow();
+    assert_eq!(
+        &writes[..10],
+        &[
+            (0x3c45, 0),
+            (0x16, 0),
+            (0x842, 1),
+            (0x3c03, 0x71620),
+            (0x3c04, 0x71620),
+            (0x3c05, 0x71620),
+            (0x3c06, 0x71620),
+            (0x11, 3),
+            (0x8c2, 0x800060),
+            (0x8c1, 0x40201b16)
+        ]
+    );
+    assert_eq!(m.delay.get(), 4);
+}
+
+#[test]
+fn submit_zero_policy() {
+    let strict = Model::new(9);
+    assert_eq!(strict.run(), Err(Error::Thresholds([0, 0x40201b16])));
+    assert_eq!(strict.delay.get(), 20);
+    assert_eq!(strict.writes.borrow().len(), 10);
+    assert_eq!(strict.smmu(0x800), 0);
+    let fallback = Model::new(9);
+    assert_eq!(run_profile(&fallback, BASE, true, |_| {}), Ok(1));
+    for mode in [10, 11, 12] {
+        let m = Model::new(mode);
+        assert!(run_profile(&m, BASE, true, |_| {}).is_err());
+        assert_eq!(m.writes.borrow().len(), 10);
+        assert_eq!(m.smmu(0x800), 0);
+    }
+    let corrupt = Model::new(9);
+    corrupt.drop.set(10);
+    assert!(matches!(
+        run_profile(&corrupt, BASE, true, |_| {}),
+        Err(Error::Thresholds(_))
+    ));
 }

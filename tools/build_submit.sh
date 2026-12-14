@@ -2,10 +2,16 @@
 # Keep the already tested preflight images separate from the first live CP test.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-NOX_GPU_PATH=submit ./build.sh sm6225 release
-python3 -I - <<'PY'
+case "${1:-submit}" in
+    submit) tag=submit-v2 ;;
+    roq) tag=roq-v1 ;;
+    *) echo "Usage: $0 [submit|roq]" >&2; exit 2 ;;
+esac
+NOX_GPU_PATH="${1:-submit}" ./build.sh sm6225 release
+python3 -I - "$tag" <<'PY'
 from pathlib import Path
 import gzip
+import sys
 
 raw = Path("build-output/nox-boot.img").read_bytes()
 size = int.from_bytes(raw[8:12], "little")
@@ -15,7 +21,9 @@ fw = Path("../tapas-mainline-project/staging/firmware/usr/lib/firmware/qcom")
 assert (fw / "a630_sqe.fw").read_bytes()[4:] in kernel
 assert b"Publish ME INIT" in kernel and b"CP shadow confirmed" in kernel
 assert b"CP cold register test" not in kernel
+assert b"ROQ pair write" in kernel
+assert (b"WARN ROQ2 zero" in kernel) == (sys.argv[1] == "roq-v1")
 PY
-cp build-output/nox-boot.img build-output/nox-boot-rpm-adreno-submit-v1.img
-cp build-output/nox-kernel-sm6225.elf build-output/nox-kernel-rpm-adreno-submit-v1.elf
-sha256sum build-output/nox-boot-rpm-adreno-submit-v1.img
+cp build-output/nox-boot.img build-output/nox-boot-rpm-adreno-$tag.img
+cp build-output/nox-kernel-sm6225.elf build-output/nox-kernel-rpm-adreno-$tag.elf
+sha256sum build-output/nox-boot-rpm-adreno-$tag.img

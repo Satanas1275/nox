@@ -10,6 +10,10 @@ const S2CR: u64 = 0xc00;
 const MATCH: u64 = 0x80010000;
 const FIELDS: u64 = 0x030300ff;
 const LIMIT: u32 = 10000;
+const ROQ2: u32 = 0x8c2;
+const ROQ1: u32 = 0x8c1;
+const THRESHOLDS: [u32; 2] = [0x00800060, 0x40201b16];
+const ROQ_POLLS: usize = 20;
 pub const LEN: u32 = 12;
 
 // Linux a6xx_cp_init followed by update_shadow_rptr. No other opcode
@@ -48,6 +52,7 @@ pub enum Error {
     Context,
     Busy(u32, u32),
     Register(u32, u32),
+    Thresholds([u32; 2]),
     Route,
     Interrupt(u32),
     Timeout,
@@ -61,6 +66,7 @@ pub trait Device {
     fn set_smmu(&self, offset: u64, value: u32);
     fn shadow(&self) -> u32;
     fn delay(&self);
+    fn thresholds(&self, _pair: [u32; 2], _poll: usize) {}
 }
 
 fn context(d: &impl Device, base: u64) -> bool {
@@ -88,7 +94,55 @@ fn live(d: &impl Device, base: u64) -> Result<(), Error> {
     Ok(())
 }
 
+// Keep the Linux A610 write order. Never insert an MMIO read or a
+// framebuffer write between the two threshold writes. A later dump in
+// a6xx_gpu_state.c uses ROQ2, so a zero is not proof of a write-only CSR.
+fn setup_roq(d: &impl Device, allow_zero: bool, log: &impl Fn(&str)) -> Result<(), Error> {
+    log("ROQ pair write");
+    d.set_gpu(ROQ2, THRESHOLDS[0]);
+    d.set_gpu(ROQ1, THRESHOLDS[1]);
+    let mut pair = [0; 2];
+    let mut stable_zero = true;
+    for poll in 1..=ROQ_POLLS {
+        d.delay();
+        pair = [d.gpu(ROQ2), d.gpu(ROQ1)];
+        let irq = d.gpu(IRQ);
+        if irq & ERRORS != 0 {
+            return Err(Error::Interrupt(irq));
+        }
+        if poll == 1 || poll == ROQ_POLLS || pair == THRESHOLDS {
+            d.thresholds(pair, poll);
+        }
+        if pair == THRESHOLDS {
+            return Ok(());
+        }
+        stable_zero &= pair == [0, THRESHOLDS[1]];
+        if pair
+            .iter()
+            .zip(THRESHOLDS)
+            .any(|(&v, want)| v != 0 && v != want)
+        {
+            return Err(Error::Thresholds(pair));
+        }
+    }
+    if allow_zero && stable_zero {
+        log("WARN ROQ2 zero. ROQ1 exact. Experimental");
+        Ok(())
+    } else {
+        Err(Error::Thresholds(pair))
+    }
+}
+
 pub fn run(d: &impl Device, base: u64, log: impl Fn(&str)) -> Result<u32, Error> {
+    run_profile(d, base, cfg!(feature = "rpm_gpu_roq_probe"), log)
+}
+
+pub fn run_profile(
+    d: &impl Device,
+    base: u64,
+    allow_zero: bool,
+    log: impl Fn(&str),
+) -> Result<u32, Error> {
     let saved = d.smmu(S2CR);
     if !context(d, base) || d.smmu(SMR) != 0 || saved & FIELDS != 0x200ff {
         return Err(Error::Context);
@@ -115,14 +169,30 @@ pub fn run(d: &impl Device, base: u64, log: impl Fn(&str)) -> Result<u32, Error>
     if d.shadow() != 0 || d.gpu(IRQ) & ERRORS != 0 {
         return Err(Error::Context);
     }
-    log("CP setup");
+    log("A610 GBIF and CP setup");
+    // A6xx hw_init: release both halt requests, select CP address mode
+    // and program the four A610 QSB sides and the client QoS.
+    for (reg, value) in [
+        (0x3c45, 0),
+        (0x16, 0),
+        (0x842, 1),
+        (0x3c03, 0x71620),
+        (0x3c04, 0x71620),
+        (0x3c05, 0x71620),
+        (0x3c06, 0x71620),
+        (0x11, 3),
+    ] {
+        d.set_gpu(reg, value);
+        let got = d.gpu(reg);
+        if got != value {
+            return Err(Error::Register(reg, got));
+        }
+    }
+    setup_roq(d, allow_zero, &log)?;
     // A610 address mode, ROQ thresholds, memory pool and AHB error response.
     let ring = RingPlan::new(vm::RING, Some(vm::RESULT), false).unwrap();
     let writes = ring.register_writes();
     for (reg, value) in [
-        (0x842, 1),
-        (0x8c2, 0x00800060),
-        (0x8c1, 0x40201b16),
         (0x8c3, 48),
         (0x90e, 47),
         (0x98d, 1),
@@ -140,6 +210,10 @@ pub fn run(d: &impl Device, base: u64, log: impl Fn(&str)) -> Result<u32, Error>
     }
     if !context(d, base) || d.smmu(SMR) != 0 || d.smmu(S2CR) != saved {
         return Err(Error::Context);
+    }
+    let irq = d.gpu(IRQ);
+    if irq & ERRORS != 0 {
+        return Err(Error::Interrupt(irq));
     }
     log("SID pair to CB0 until reboot");
     d.set_smmu(S2CR, (saved & !FIELDS) as u32);
@@ -202,10 +276,15 @@ pub fn probe(base: u64) {
             read32(0x05900000 + u64::from(mmio_offset(word).unwrap()))
         }
         fn set_gpu(&self, word: u32, value: u32) {
-            fb_println!("CP {:#x} = {:#x}", word, value);
+            if !matches!(word, ROQ1 | ROQ2) {
+                fb_println!("GPU {:#x} = {:#x}", word, value);
+            }
             barrier();
             write32(0x05900000 + u64::from(mmio_offset(word).unwrap()), value);
             barrier();
+        }
+        fn thresholds(&self, pair: [u32; 2], poll: usize) {
+            fb_println!("ROQ poll {} TWO={:#x} ONE={:#x}", poll, pair[0], pair[1]);
         }
         fn smmu(&self, offset: u64) -> u64 {
             let addr = ADRENO_SMMU_BASE + offset;
@@ -234,6 +313,10 @@ pub fn probe(base: u64) {
     let result = run(&d, base, |stage| fb_println!("[ .. ] {}", stage));
     match result {
         Ok(n) => fb_println!("[DONE] CP shadow confirmed. Polls={}", n),
+        Err(Error::Thresholds(pair)) => {
+            fb_println!("[STOP] ROQ TWO={:#x} ONE={:#x}", pair[0], pair[1])
+        }
+        Err(Error::Register(r, v)) => fb_println!("[STOP] GPU word={:#x} got={:#x}", r, v),
         Err(e) => fb_println!("[STOP] Submit {:?}", e),
     }
     fb_println!(
@@ -254,6 +337,8 @@ pub fn probe(base: u64) {
         d.smmu(0x8058),
         d.smmu(0x8068)
     );
-    fb_println!("Fault VA={:#x} / {:#x}", d.smmu(0x8064), d.smmu(0x8060));
+    if !vm::fsr_clean(d.smmu(0x8058)) {
+        fb_println!("Fault VA={:#x} / {:#x}", d.smmu(0x8064), d.smmu(0x8060));
+    }
     fb_println!("No ZAP or drawing. Reboot to fastboot");
 }

@@ -759,6 +759,26 @@ This is an early kernel, **not a complete operating system yet**.
   parity, setup readbacks, missing shadow writes, faults and timeout.
   First local build of `build-output/nox-boot-rpm-adreno-submit-v1.img`
   SHA-256 `de08113e11fb784ca29f123d150451e69644ffccb61f40ce56ed7bd9ab1dbfe6`.
+  Topaz submit v1 stopped at CP_ROQ_THRESHOLDS_2 (word 0x8c2,
+  decimal 2242), with zero readback before the second threshold write.
+  No SQE start or WPTR publication occurred. FSR=0x400 carries only
+  FORMAT, so fault address registers have no diagnostic value in this log.
+  Linux a6xx_gpu.c programs ROQ2 then ROQ1 consecutively. Its state dump
+  reads ROQ2 later. Neither observation establishes why Topaz returned zero.
+- Submit v2 releases both GBIF halt requests and sets A610 QSB and client
+  QoS before programming ROQ. After one paired write, read both thresholds
+  up to 20 times with a 10 µs delay before each sample. Stop immediately
+  on a nonzero mismatch or monitored IRQ error. The default profile requires
+  exact ROQ2/ROQ1 values 0x00800060 and 0x40201b16 before continuing.
+  `./tools/build_submit.sh roq` builds an experimental alternative for
+  exactly 20 observations of zero ROQ2 with exact ROQ1. It warns before
+  proceeding with an unverified queue size. This may hang the device.
+  Neither variant retries a write. Both retain the shadow completion checks.
+  The two local image hashes are
+  `ddd0721e5bd3b2eda6017746d98c30512522a74711608a70760bc742613615a7`
+  (submit-v2) and
+  `0504a7cff8396d75574559db3d56ca1347ea2d2105a89a9c3816c7590831332f`
+  (roq-v1).
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

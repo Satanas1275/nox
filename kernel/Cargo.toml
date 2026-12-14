@@ -79,6 +79,8 @@ rpm_gpu_route_probe = ["rpm_gpu_vm_probe"]
 rpm_gpu_sqe_probe = ["rpm_gpu_route_probe"]
 rpm_gpu_preflight_probe = ["rpm_gpu_sqe_probe"]
 rpm_gpu_submit_probe = ["rpm_gpu_sqe_probe"]
+# Explicit experimental fallback for stable ROQ2=0 with exact ROQ1.
+rpm_gpu_roq_probe = ["rpm_gpu_submit_probe"]
 
 [profile.dev]
 panic = "abort"
