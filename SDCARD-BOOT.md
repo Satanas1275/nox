@@ -759,7 +759,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v8.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v9.img
 ```
 
 Sur le téléphone, la v3 a confirmé ME_INIT et WHERE_AM_I au premier
@@ -801,7 +801,12 @@ témoins intacts malgré le marqueur couleur à 651. La v8 initialise aussi
 quatre registres UCHE avant le démarrage du SQE. Elle demande un vidage
 UCHE après le vidage couleur et vérifie séparément les deux marqueurs.
 
-| Pointeur attendu | Contrôle de la v8 |
+Sur Topaz, la v8 s’est arrêtée avant le SQE au mot 0xe19. La v9
+conserve l’écriture 0x81 et accepte pour ce seul registre la relecture
+0x01 observée sur la photo ou 0x81. Vérifier la ligne UCHE CLIENT PF.
+Les deux marqueurs restent à tester sur le téléphone.
+
+| Pointeur attendu | Contrôle de la v9 |
 |---|---|
 | 323 | N obtenu par transfert de valeurs explicites |
 | 585 | Surface témoin vérifiée en mémoire |
@@ -844,19 +849,19 @@ Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
 et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
 d’attribuer la faute avec certitude aux permissions d’exécution.
 
-Conserver le profil strict pour ce test. Si la v8 atteint le vingtième
+Conserver le profil strict pour ce test. Si la v9 atteint le vingtième
 contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v7.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v8.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.
 Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
 paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
-arrêt de la v8, conserver le relevé pour diagnostic.
+arrêt de la v9, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

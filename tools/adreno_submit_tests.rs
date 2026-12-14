@@ -25,6 +25,7 @@ struct Model {
     skip_sm: Cell<u64>,
     delay: Cell<usize>,
     mode: u32,
+    client_pf: Option<u32>,
 }
 impl Model {
     fn new(mode: u32) -> Self {
@@ -48,6 +49,12 @@ impl Model {
 }
 impl Device for Model {
     fn gpu(&self, r: u32) -> u32 {
+        if r == 0xe19
+            && let Some(v) = self.client_pf
+        {
+            assert_eq!(self.gpu.borrow().get(&r), Some(&0x81));
+            return v;
+        }
         if r == 0x8c2 {
             assert!(self.writes.borrow().iter().any(|&(reg, _)| reg == 0x8c1));
             if self.mode == 8 && self.delay.get() < 3 {
@@ -710,6 +717,26 @@ fn submit_a2d_seed_distinguishes_untouched_surface() {
                     [256, 0, 658, 0xa55ac33c, 0xa55ac33c, 256]
                 ))
             );
+        }
+    }
+}
+
+#[test]
+fn submit_topaz_client_pf_readback() {
+    for value in [1, 0x81, 0, 2, 0x80, 0x82, 0x101, u32::MAX] {
+        let mut d = Model::new(0);
+        d.client_pf = Some(value);
+        let result = d.run();
+        let writes = d.writes.borrow();
+        assert_eq!(writes.iter().filter(|&&(r, _)| r == 0xe19).count(), 1);
+        if matches!(value, 1 | 0x81) {
+            assert_eq!(result, Ok(1));
+            assert_eq!(d.shadow.get(), 12);
+        } else {
+            assert_eq!(result, Err(Error::Register(0xe19, value)));
+            assert_eq!(writes.last(), Some(&(0xe19, 0x81)));
+            assert_eq!(d.smmu(0x800), 0);
+            assert_eq!(d.gpu(CP_SQE_CNTL), 0);
         }
     }
 }

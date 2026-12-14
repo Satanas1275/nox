@@ -215,15 +215,25 @@ pub fn run_profile(
         }
     }
     setup_roq(d, allow_zero, &log)?;
-    // Linux a6xx_hw_init UCHE address mode, filter, ways and client prefetch.
+    // Linux a6xx_hw_init UCHE address mode, filter, ways and client fault reporting.
     // Only while the SQE is stopped and streams are still detached.
     log("UCHE setup");
-    for (reg, value) in [(0xe00, 1), (0xe18, 0x804), (0xe17, 4), (0xe19, 0x81)] {
+    for (reg, value) in [(0xe00, 1), (0xe18, 0x804), (0xe17, 4)] {
         d.set_gpu(reg, value);
         let got = d.gpu(reg);
         if got != value {
             return Err(Error::Register(reg, got));
         }
+    }
+    // Linux a6xx_gpu.c writes BIT(7)|1 but reads UCHE_CLIENT_PF as a
+    // client ID during fault diagnosis. Topaz returned 1 before SQE start.
+    // Keep the write and restrict this exception to that single register.
+    const CLIENT_PF: u32 = 0xe19;
+    d.set_gpu(CLIENT_PF, 0x81);
+    match d.gpu(CLIENT_PF) {
+        1 => log("UCHE CLIENT PF read 1 (Topaz)"),
+        0x81 => log("UCHE CLIENT PF read 0x81"),
+        got => return Err(Error::Register(CLIENT_PF, got)),
     }
     // A610 address mode, ROQ thresholds, memory pool and AHB error response.
     let ring = RingPlan::new(vm::RING, Some(vm::RESULT), false).unwrap();
@@ -501,6 +511,11 @@ pub fn probe(base: u64) {
     let syn = d.smmu(0x8068);
     fb_println!("GFSR={:#x} FSR={:#x} FSYNR={:#x}", d.smmu(0x48), fsr, syn);
     if !vm::fsr_clean(fsr) {
+        fb_println!(
+            "FSYNR1={:#x} UCHE CLIENT={:#x}",
+            d.smmu(0x806c),
+            d.gpu(0xe19)
+        );
         let va = (d.smmu(0x8064) << 32) | d.smmu(0x8060);
         let (access, level, walk, tf, aff, pf) = syndrome(fsr, syn);
         fb_println!("Fault VA={:#x} {} L{} PTW={}", va, access, level, walk);

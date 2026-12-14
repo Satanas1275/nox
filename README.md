@@ -846,6 +846,12 @@ This is an early kernel, **not a complete operating system yet**.
   The CCU counters sample events 0, 5, 10, 27 and 28 from a6xx_perfcntrs.xml.
   Counters alone do not prove a system memory write. Hardware validation
   of this extra flush and the CCU counters is pending.
+- Topaz v8 stopped before routing or SQE start at UCHE_CLIENT_PF (word
+  0xe19), writing 0x81 and reading 1. Linux a6xx_gpu.c writes BIT(7)|1
+  during init and consults this register for client identification on
+  faults. Submit v9 accepts exactly 1 or 0x81 here with a single write.
+  Other UCHE setup checks remain exact. On a CB0 fault the probe also
+  prints FSYNR1 and the raw UCHE client value.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
