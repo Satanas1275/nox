@@ -1,4 +1,4 @@
-//! CB0 setup with optional temporary stream match. No CP submission.
+//! CB0 setup. Only the explicit submit image can publish a CP ring.
 //! 64 KiB pinned allocation: three tables, result page, eight ring pages,
 //! four unused pages. SQE mode pins another 64 KiB in the same allocation.
 use super::{adreno_hw_plan as hw, adreno_pm4 as pm4};
@@ -354,7 +354,10 @@ pub fn probe() {
     }
     unsafe { core::arch::asm!("dsb sy") };
     fb_println!("[ OK ] VM root={:#x} ring={:#x} RO", base, RING);
+    #[cfg(not(feature = "rpm_gpu_submit_probe"))]
     fb_println!("Result={:#x} RW, PM4 staged={} words", RESULT, len);
+    #[cfg(feature = "rpm_gpu_submit_probe")]
+    fb_println!("Result={:#x} RW. Seed words={}", RESULT, len);
     let addr = |off| sm::ADRENO_SMMU_BASE + off;
     let wide = |off| matches!(off, 0x8020 | 0x8028);
     let read = |off| {
@@ -383,7 +386,20 @@ pub fn probe() {
     match configure(base, read, write, || timer::busy_wait_us(1)) {
         Ok(n) if isolated() && verify_layout(base, mem, SQE) => {
             fb_println!("[DONE] CB0 enabled, unrouted. Sync polls={}", n);
-            #[cfg(feature = "rpm_gpu_route_probe")]
+            #[cfg(feature = "rpm_gpu_submit_probe")]
+            {
+                if !super::adreno_submit::stage(mem) {
+                    fb_println!("[STOP] ME packet");
+                    return;
+                }
+                for addr in (base + 0x4000..base + 0xc000).step_by(line) {
+                    unsafe { core::arch::asm!("dc cvac, {}",in(reg)addr) };
+                }
+                unsafe { core::arch::asm!("dsb sy") };
+                super::adreno_submit::probe(base);
+                return;
+            }
+            #[cfg(all(feature = "rpm_gpu_route_probe", not(feature = "rpm_gpu_submit_probe")))]
             {
                 #[cfg(feature = "rpm_gpu_preflight_probe")]
                 if !super::adreno_preflight::pattern_valid(mem) {

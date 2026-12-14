@@ -1,0 +1,259 @@
+//! Single A610 CP bootstrap. No user packets, rendering, ZAP or mode switch.
+//! Once published, ring and SMMU mappings stay pinned until reboot.
+use super::{adreno_hw_plan::*, adreno_vm as vm};
+const STATUS: u32 = 0x210;
+const IRQ: u32 = 0x201;
+const ERRORS: u32 = (1 << 1) | (1 << 7) | (1 << 9) | (1 << 23) | (3 << 24);
+const SQE: u32 = 0x40030000;
+const SMR: u64 = 0x800;
+const S2CR: u64 = 0xc00;
+const MATCH: u64 = 0x80010000;
+const FIELDS: u64 = 0x030300ff;
+const LIMIT: u32 = 10000;
+pub const LEN: u32 = 12;
+
+// Linux a6xx_cp_init followed by update_shadow_rptr. No other opcode
+// can be submitted by this diagnostic.
+pub const PACKET: [u32; LEN as usize] = [
+    0x70c80008,
+    0x2f,
+    3,
+    0x20000000,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0x70620002,
+    vm::RESULT as u32,
+    0,
+];
+
+pub fn stage(memory: &mut [u64]) -> bool {
+    if memory.len() != vm::BYTES / 8 || memory[1536..2048].iter().any(|&v| v != 0) {
+        return false;
+    }
+    memory[2048..6144].fill(0);
+    for (dst, pair) in memory[2048..].iter_mut().zip(PACKET.chunks_exact(2)) {
+        *dst = u64::from(pair[0]) | (u64::from(pair[1]) << 32);
+    }
+    memory[2048..2054]
+        .iter()
+        .zip(PACKET.chunks_exact(2))
+        .all(|(&v, p)| v as u32 == p[0] && (v >> 32) as u32 == p[1])
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Error {
+    Context,
+    Busy(u32, u32),
+    Register(u32, u32),
+    Route,
+    Interrupt(u32),
+    Timeout,
+    UnexpectedShadow(u32),
+}
+
+pub trait Device {
+    fn gpu(&self, word: u32) -> u32;
+    fn set_gpu(&self, word: u32, value: u32);
+    fn smmu(&self, offset: u64) -> u64;
+    fn set_smmu(&self, offset: u64, value: u32);
+    fn shadow(&self) -> u32;
+    fn delay(&self);
+}
+
+fn context(d: &impl Device, base: u64) -> bool {
+    let r = |o| d.smmu(o);
+    r(0) == 0x00200406
+        && r(0x48) == 0
+        && vm::fsr_clean(r(0x8058))
+        && vm::enabled(r(vm::CB))
+        && r(0x8020) == ((1 << 48) | base)
+        && r(0x1000) & 0x3f300 == 0x1f300
+        && r(0x1800) == 1
+        && (1..4).all(|i| r(SMR + i * 4) == 0)
+}
+fn live(d: &impl Device, base: u64) -> Result<(), Error> {
+    if !context(d, base) {
+        return Err(Error::Context);
+    }
+    if d.smmu(SMR) != MATCH || d.smmu(S2CR) & FIELDS != 0 {
+        return Err(Error::Route);
+    }
+    let irq = d.gpu(IRQ);
+    if irq & ERRORS != 0 {
+        return Err(Error::Interrupt(irq));
+    }
+    Ok(())
+}
+
+pub fn run(d: &impl Device, base: u64, log: impl Fn(&str)) -> Result<u32, Error> {
+    let saved = d.smmu(S2CR);
+    if !context(d, base) || d.smmu(SMR) != 0 || saved & FIELDS != 0x200ff {
+        return Err(Error::Context);
+    }
+    for reg in [
+        CP_SQE_CNTL,
+        CP_RB_RPTR,
+        CP_RB_WPTR,
+        CP_RB_CNTL,
+        CP_RB_BASE,
+        CP_RB_BASE_HI,
+        CP_SQE_INSTR_BASE,
+        CP_SQE_INSTR_BASE_HI,
+    ] {
+        let v = d.gpu(reg);
+        if v != 0 {
+            return Err(Error::Busy(reg, v));
+        }
+    }
+    let status = d.gpu(STATUS);
+    if status & !1 != 0 {
+        return Err(Error::Busy(STATUS, status));
+    }
+    if d.shadow() != 0 || d.gpu(IRQ) & ERRORS != 0 {
+        return Err(Error::Context);
+    }
+    log("CP setup");
+    // A610 address mode, ROQ thresholds, memory pool and AHB error response.
+    let ring = RingPlan::new(vm::RING, Some(vm::RESULT), false).unwrap();
+    let writes = ring.register_writes();
+    for (reg, value) in [
+        (0x842, 1),
+        (0x8c2, 0x00800060),
+        (0x8c1, 0x40201b16),
+        (0x8c3, 48),
+        (0x90e, 47),
+        (0x98d, 1),
+        (CP_SQE_INSTR_BASE, SQE),
+        (CP_SQE_INSTR_BASE_HI, 0),
+    ]
+    .into_iter()
+    .chain(writes.as_slice().iter().map(|w| (w.register, w.value)))
+    {
+        d.set_gpu(reg, value);
+        let got = d.gpu(reg);
+        if got != value {
+            return Err(Error::Register(reg, got));
+        }
+    }
+    if !context(d, base) || d.smmu(SMR) != 0 || d.smmu(S2CR) != saved {
+        return Err(Error::Context);
+    }
+    log("SID pair to CB0 until reboot");
+    d.set_smmu(S2CR, (saved & !FIELDS) as u32);
+    if d.smmu(S2CR) & FIELDS != 0 {
+        return Err(Error::Route);
+    }
+    d.set_smmu(SMR, MATCH as u32);
+    live(d, base)?;
+    if d.gpu(CP_SQE_CNTL) != 0 || d.gpu(CP_RB_WPTR) != 0 || d.gpu(CP_RB_RPTR) != 0 {
+        return Err(Error::Context);
+    }
+    log("Start SQE with empty ring");
+    d.set_gpu(CP_SQE_CNTL, 1);
+    d.delay();
+    live(d, base)?;
+    let control = d.gpu(CP_SQE_CNTL);
+    if control != 1 {
+        return Err(Error::Register(CP_SQE_CNTL, control));
+    }
+    if d.shadow() != 0 || d.gpu(CP_RB_WPTR) != 0 || d.gpu(CP_RB_RPTR) != 0 {
+        return Err(Error::Context);
+    }
+    log("Publish ME INIT and WHERE AM I");
+    d.set_gpu(CP_RB_WPTR, LEN);
+    for n in 1..=LIMIT {
+        live(d, base)?;
+        let shadow = d.shadow();
+        if shadow > LEN {
+            return Err(Error::UnexpectedShadow(shadow));
+        }
+        if shadow == LEN
+            && d.gpu(CP_RB_RPTR) == LEN
+            && d.gpu(CP_RB_WPTR) == LEN
+            && d.gpu(STATUS) & !1 == 0
+        {
+            live(d, base)?;
+            return Ok(n);
+        }
+        if n < LIMIT {
+            d.delay();
+        }
+    }
+    Err(Error::Timeout)
+}
+
+#[cfg(not(test))]
+pub fn probe(base: u64) {
+    use super::super::{
+        registers::mmio::{read32, read64, write32},
+        timer,
+    };
+    use super::adreno_smmu_plan::ADRENO_SMMU_BASE;
+    use crate::fb_println;
+    struct Hardware(u64);
+    fn barrier() {
+        unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
+    }
+    impl Device for Hardware {
+        fn gpu(&self, word: u32) -> u32 {
+            read32(0x05900000 + u64::from(mmio_offset(word).unwrap()))
+        }
+        fn set_gpu(&self, word: u32, value: u32) {
+            fb_println!("CP {:#x} = {:#x}", word, value);
+            barrier();
+            write32(0x05900000 + u64::from(mmio_offset(word).unwrap()), value);
+            barrier();
+        }
+        fn smmu(&self, offset: u64) -> u64 {
+            let addr = ADRENO_SMMU_BASE + offset;
+            if offset == 0x8020 {
+                read64(addr)
+            } else {
+                u64::from(read32(addr))
+            }
+        }
+        fn set_smmu(&self, offset: u64, value: u32) {
+            write32(ADRENO_SMMU_BASE + offset, value);
+            barrier();
+        }
+        fn delay(&self) {
+            timer::busy_wait_us(10);
+        }
+        fn shadow(&self) -> u32 {
+            // Dedicated, previously cleaned result page. Never written by
+            // the CPU again after publishing the ring.
+            unsafe { core::arch::asm!("dc ivac, {}",in(reg) self.0) };
+            barrier();
+            read32(self.0)
+        }
+    }
+    let d = Hardware(base + 0x3000);
+    let result = run(&d, base, |stage| fb_println!("[ .. ] {}", stage));
+    match result {
+        Ok(n) => fb_println!("[DONE] CP shadow confirmed. Polls={}", n),
+        Err(e) => fb_println!("[STOP] Submit {:?}", e),
+    }
+    fb_println!(
+        "RPTR={} WPTR={} SHADOW={}",
+        d.gpu(CP_RB_RPTR),
+        d.gpu(CP_RB_WPTR),
+        d.shadow()
+    );
+    fb_println!(
+        "STATUS={:#x} IRQ={:#x} CP INT={:#x}",
+        d.gpu(STATUS),
+        d.gpu(IRQ),
+        d.gpu(0x823)
+    );
+    fb_println!(
+        "GFSR={:#x} FSR={:#x} FSYNR={:#x}",
+        d.smmu(0x48),
+        d.smmu(0x8058),
+        d.smmu(0x8068)
+    );
+    fb_println!("Fault VA={:#x} / {:#x}", d.smmu(0x8064), d.smmu(0x8060));
+    fb_println!("No ZAP or drawing. Reboot to fastboot");
+}

@@ -737,6 +737,28 @@ This is an early kernel, **not a complete operating system yet**.
   for SQE v2 and
   `464ca0c268fe3a6894365b5cb6fd34a94c100256aae5611b192a5f5ddc56b5ec`
   for preflight v1.
+  The physical Topaz preflight log reported CP bases and control restored,
+  SID pair OK, faults clear, and DetachedPending(2908160). The SMR was
+  invalidated but the previous S2CR fields did not return. This establishes
+  the live register check independently of cleanup. It does not establish
+  a GPU memory access. Prefer the decoded milestones over OCR numbers.
+- `./tools/build_submit.sh` builds and verifies the opt-in first command
+  image (`NOX_GPU_PATH=submit`). It uses the SQE staging path with no ZAP,
+  replaces the seed packet before starting CP, and submits only the A6xx
+  ME_INIT and WHERE_AM_I packets from the local Linux a6xx_cp_init and
+  update_shadow_rptr sequence. Only the CP-specific setup is implemented.
+  This is experimental and may hang. The legacy SMR0 match for SIDs 0/1
+  remains bound to CB0 until reboot to avoid detaching active DMA.
+  The SQE and ring pages are read-only to the GPU. Only the result page
+  is writable. The single WPTR publication is 12 dwords. The test allows
+  10,000 observations spaced 10 µs apart. Success requires shadow, RPTR and
+  WPTR all equal to 12, idle status excluding the AHB master bit, no
+  detected SMMU faults and no selected GPU errors. No retries, rendering,
+  secure mode change or implicit reset. Hardware MMIO accesses may stall
+  independently of the poll limit. The host model checks exact packet
+  parity, setup readbacks, missing shadow writes, faults and timeout.
+  First local build of `build-output/nox-boot-rpm-adreno-submit-v1.img`
+  SHA-256 `de08113e11fb784ca29f123d150451e69644ffccb61f40ce56ed7bd9ab1dbfe6`.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
@@ -769,12 +791,12 @@ This is an early kernel, **not a complete operating system yet**.
   streams, tracks bounded read/write positions, leaves one empty marker slot and
   inserts CP_NOP padding rather than splitting a stream at wraparound. Failed
   appends are transactional; publishing the returned write position remains a
-  separate, unimplemented hardware step. Sixteen host tests check golden packet
+  separate hardware step exercised only by the fixed submit probe. Sixteen host tests check golden packet
   headers, parity, payload and capacity limits, address overflow, ring geometry,
   full/empty handling, exact-tail writes and wraparound without partial output.
   This is protocol preparation only: it has no MMIO access and does not
   initialize SQE, a hardware ringbuffer, the Adreno SMMU, firmware, clocks or
-  power domains, and no GPU command has been submitted.
+  power domains. Physical command completion awaits the submit probe.
 - A pure A6xx ring-register plan distinguishes PM4 dword register numbers from
   byte MMIO offsets, splits 64-bit ring/RPTR-shadow IOVAs and derives the
   reference 32 KiB ring control value (`0x20c`, plus `NO_UPDATE` without extended

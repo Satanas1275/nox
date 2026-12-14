@@ -748,6 +748,32 @@ résultats se lisent séparément.
 Même en cas de succès, la sonde laisse CB0 et les horloges configurées
 jusqu’au redémarrage. La traduction effective par le GPU reste à tester.
 
+Le test physique du 14 décembre a confirmé la restauration des registres CP,
+le contrôle de la route active et le retrait du SMR. La destination S2CR
+n’a pas retrouvé sa valeur initiale. La sonde suivante conserve donc le
+routage tant que le GPU peut encore lire ses pages.
+
+### Premier envoi de commandes Adreno
+
+Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
+démarrer sans flash.
+
+```bash
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v1.img
+```
+
+Cette image expérimentale démarre le SQE et publie une seule fois les
+12 mots de ME_INIT et WHERE_AM_I. Elle n’envoie pas le motif de pixels.
+Les flux 0 et 1 restent raccordés à CB0 après publication de la route.
+La sonde peut bloquer. Revenir manuellement en fastboot après le relevé.
+
+Photographier depuis « CP setup » jusqu’aux dernières lignes. En cas de
+blocage, conserver la dernière adresse affichée. Le succès attendu est
+« CP shadow confirmed » avec RPTR, WPTR et SHADOW à 12. SHADOW correspond à
+la page de résultat écrite par le GPU. Un compteur actif ou des pointeurs
+égaux sans cette écriture ne suffisent pas. Aucun chargement de ZAP et
+aucun dessin à l’écran dans cette variante.
+
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
 Elle vérifie la convention SMC64, la disponibilité des commandes PAS

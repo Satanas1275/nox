@@ -15,6 +15,8 @@ pub mod adreno_smmu_plan;
 pub mod adreno_vm;
 #[cfg(feature = "rpm_gpu_preflight_probe")]
 pub mod adreno_preflight;
+#[cfg(feature = "rpm_gpu_submit_probe")]
+pub mod adreno_submit;
 #[cfg(feature = "rpm_gpu_smmu_probe")]
 pub mod adreno_smmu_probe;
 pub mod adreno_zap_plan;

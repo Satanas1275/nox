@@ -118,6 +118,8 @@ rustc --edition=2024 --test tools/adreno_vm_tests.rs -o build-output/nox-adreno-
 build-output/nox-adreno-vm-tests
 rustc --edition=2024 --test tools/adreno_preflight_tests.rs -o build-output/nox-preflight-tests
 build-output/nox-preflight-tests --skip real_topaz_firmware_and_pm4_walk --skip adreno_
+rustc --edition=2024 --test tools/adreno_submit_tests.rs -o build-output/nox-submit-tests
+build-output/nox-submit-tests submit_
 if [[ -f ../tapas-mainline-project/staging/firmware/usr/lib/firmware/qcom/a630_sqe.fw ]]; then
     build-output/nox-preflight-tests --exact real_topaz_firmware_and_pm4_walk
 fi
