@@ -749,8 +749,8 @@ This is an early kernel, **not a complete operating system yet**.
   update_shadow_rptr sequence. Only the CP-specific setup is implemented.
   This is experimental and may hang. The legacy SMR0 match for SIDs 0/1
   remains bound to CB0 until reboot to avoid detaching active DMA.
-  The SQE and ring pages are read-only to the GPU. Only the result page
-  is writable. The first WPTR publication is 12 dwords. The test allows
+  The SQE and ring pages are read-only to the GPU. Only the result page and
+  the v12 aligned scratch page are writable. The first WPTR publication is 12 dwords. The test allows
   10,000 observations spaced 10 µs apart per batch. Bootstrap requires shadow, RPTR and
   WPTR all equal to 12, idle status excluding the AHB master bit, no
   detected SMMU faults and no selected GPU errors. No retries, rendering,
@@ -872,6 +872,15 @@ This is an early kernel, **not a complete operating system yet**.
   Hardware counters aggregate all three operations. Per-path match
   counts are based on CPU readback. All checks must pass before the O
   and X at 765 and 951. Hardware validation is pending.
+- Topaz v11 reached 722 with no matching solid, copy or blend pixels.
+  Submit v12 adds one RW XN page at 0x40040000 backed by allocation
+  offset 0xc000, with unmapped neighbors. It checks a 16x16 solid fill
+  at 256-byte pitch and all 768 padding words. After both flushes,
+  six single-source CP_MEM_TO_MEM packets sample two known controls
+  and the four first pixels into result words 448..453. These samples
+  are frozen at 778 and retained through 821 and 1007. They measure
+  CP reads, not internal CCU contents. The CPU independently checks
+  both pages. No framebuffer access is granted. Pending hardware test.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

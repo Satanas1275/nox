@@ -6,6 +6,7 @@ use super::{
     CP_RB_RPTR, CP_RB_WPTR, CP_SQE_CNTL, Device, Error, FINAL, STATUS, live, publish, tile, vm,
 };
 
+const ALIGNED: u32 = 0x4004_0000;
 const DST: u32 = vm::RESULT as u32 + 0x800;
 const FENCE: u32 = vm::RESULT as u32 + 0x600;
 const DARK: u32 = 0xff29172b;
@@ -14,7 +15,7 @@ const SEED: u32 = 0xa55ac33c;
 const PRIME: u32 = FINAL + 259 + 3;
 const UCHE_FENCE: u32 = FENCE + 64;
 const DRAIN: u32 = 7;
-pub const CLEAR: u32 = PRIME + 56 + 7 + 2 + 1 + DRAIN + 16 + 48;
+pub const CLEAR: u32 = PRIME + 56 + 7 + 2 + 1 + DRAIN + 16 + 48 + 19 + 6 * 6 + 1;
 pub const OUTLINE: u32 = CLEAR + 36 + DRAIN;
 pub const END: u32 = OUTLINE + 13 * 13 + 10 + DRAIN;
 const REPLACE: u32 = 1 | (1 << 6) | (1 << 19);
@@ -46,6 +47,22 @@ fn finish(e: &mut Encoder, target: u32) -> Result<(), EncodeError> {
     e.wait_for_me()?;
     if target == CLEAR {
         e.snapshot_a2d(vm::RESULT + 416 * 4)?;
+        // Bracket four samples with known CP-written data. Freeze the
+        // samples for later batches even when the blend surface changes.
+        for (i, src) in [
+            tile::PIXELS,
+            ALIGNED as u64,
+            (DST + 1024) as u64,
+            (DST + 1280) as u64,
+            DST as u64,
+            tile::END,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            e.copy_word(src, vm::RESULT + 4 * (448 + i as u64))?;
+        }
+        e.wait_for_me()?;
     }
     e.where_am_i(vm::RESULT)
 }
@@ -76,6 +93,11 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     e.write_registers(0x8c00, &[SOLID, 0])?;
     e.write_registers(0x8400, &[SOLID])?;
     e.write_registers(0xacc0, &[(15 << 12) | (0x30 << 3)])?;
+    // Independent aligned control. 16 active words, then 48 guard
+    // words on every row. Use the same solid state as the small strip.
+    e.write_registers(0x8c17, &[0x30, ALIGNED, 0, 4])?;
+    rect(&mut e, 0, 0, 16, GREEN)?;
+    e.wait_for_idle()?;
     // Two disjoint 16x4 controls. Keep the final 512 bytes as guards
     // and marker. All addresses are within the existing result page.
     e.write_registers(0x8c17, &[0x30, DST + 1024, 0, 1])?;
@@ -135,6 +157,14 @@ pub fn expected(i: usize, target: u32) -> u32 {
         // Preserve the first clear snapshot across both later batches.
         416..=421 if target >= CLEAR => [0x30, DST, 0, 1, 0, 0x000f000f][i - 416],
         422..=427 if target >= CLEAR => [0xf03080, REPLACE, 0x2b, 0x17, 0x29, 0xff][i - 422],
+        448..=453 if target >= CLEAR => [
+            tile::pixel(0, 0),
+            GREEN,
+            LIGHT,
+            tile::pixel(0, 0),
+            DARK,
+            tile::END_VALUE,
+        ][i - 448],
         768..=831 if target >= CLEAR => LIGHT,
         832..=895 if target >= CLEAR => tile::pixel(i % 16, (i - 832) / 16),
         512..=767 if target == PRIME => SEED,
@@ -194,13 +224,16 @@ pub fn draw(
                 || page.iter().enumerate().any(|(i, &v)| {
                     !matches!(i, 384 | 400)
                         && !(target == CLEAR
-                            && ((416..428).contains(&i) || (768..896).contains(&i)))
+                            && ((416..428).contains(&i)
+                                || (448..454).contains(&i)
+                                || (768..896).contains(&i)))
                         && !(512..768).contains(&i)
                         && v != expected(i, target)
                 })
                 || (page[384] == expected(384, target)
                     && page[400] == expected(400, target)
                     && (416..428)
+                        .chain(448..454)
                         .chain(768..896)
                         .all(|i| page[i] == expected(i, target))
                     && (512..768).all(|i| page[i] == expected(i, target)))
@@ -211,6 +244,7 @@ pub fn draw(
         }
         if target == CLEAR {
             d.report_dest(&page[416..428]);
+            d.report_samples(&page[448..454]);
             let count = |start: usize, size: usize| {
                 (start..start + size)
                     .filter(|&i| page[i] == expected(i, CLEAR))
@@ -227,6 +261,8 @@ pub fn draw(
         if target != PRIME {
             d.report_fences(page[384], page[400]);
         }
+        let aligned = d.aligned_stats(target != PRIME);
+        live(d, base)?;
         for (i, &word) in page.iter().enumerate() {
             let want = expected(i, target);
             if word != want {
@@ -250,6 +286,9 @@ pub fn draw(
                     ],
                 ));
             }
+        }
+        if aligned.0 != 256 || aligned.1 != 0 {
+            return Err(Error::Aligned(aligned.0, aligned.1));
         }
         if target == PRIME {
             log("Destination seed verified");
@@ -290,4 +329,22 @@ fn counters(d: &impl Device) -> [u32; 9] {
         0x4d6, 0x4d8, 0x4da, 0x4dc, 0x45c, 0x45e, 0x460, 0x462, 0x464,
     ]
     .map(|reg| d.gpu(reg))
+}
+
+pub fn check_aligned(active: bool, read: impl Fn(usize) -> u32) -> (usize, usize, u32) {
+    let mut matched = 0;
+    let mut guards = 0;
+    let mut first = 0;
+    for i in 0..1024 {
+        let v = read(i);
+        if i == 0 {
+            first = v;
+        }
+        if i % 64 < 16 {
+            matched += usize::from(v == if active { GREEN } else { 0 });
+        } else {
+            guards += usize::from(v != 0);
+        }
+    }
+    (matched, guards, first)
 }

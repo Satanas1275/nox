@@ -80,10 +80,13 @@ pub enum Error {
     Timeout,
     UnexpectedShadow(u32),
     ResultWord(usize, u32),
+    Aligned(usize, usize),
     Blit(u32, usize, u32, u32, [u32; 6]),
 }
 
 pub trait Device {
+    fn aligned_stats(&self, active: bool) -> (usize, usize, u32);
+    fn report_samples(&self, _v: &[u32]) {}
     fn report_rb(&self, _delta: [u32; 9]) {}
     fn report_paths(&self, _solid: usize, _copy: usize, _blend: usize, _a: u32, _b: u32) {}
     fn report_dest(&self, _regs: &[u32]) {}
@@ -338,8 +341,8 @@ fn publish(d: &impl Device, base: u64, target: u32) -> Result<u32, Error> {
     Err(Error::Timeout)
 }
 
-// Read the entire page, including both unused guard ranges. The only
-// writable GPU mapping holds the shadow, tile and final marker.
+// Check the full result page. The aligned scratch page is verified
+// separately before and after the A2D work.
 pub fn transfer(
     d: &impl Device,
     base: u64,
@@ -417,6 +420,30 @@ pub fn probe(base: u64) {
         unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
     }
     impl Device for Hardware {
+        fn aligned_stats(&self, active: bool) -> (usize, usize, u32) {
+            let addr = self.0 + 0x9000; // allocation + 0xc000
+            let ctr: u64;
+            unsafe { core::arch::asm!("mrs {}, ctr_el0",out(reg)ctr) };
+            for line in (addr..addr + 4096).step_by(4 << ((ctr >> 16) & 15)) {
+                unsafe { core::arch::asm!("dc ivac, {}",in(reg)line) };
+            }
+            barrier();
+            let stats = a2d::check_aligned(active, |i| read32(addr + 4 * i as u64));
+            if active {
+                fb_println!(
+                    "Aligned={}/256 guards={} first={:#x}",
+                    stats.0,
+                    stats.1,
+                    stats.2
+                );
+            }
+            stats
+        }
+        fn report_samples(&self, v: &[u32]) {
+            fb_println!("CP controls={:#x}/{:#x}", v[0], v[5]);
+            fb_println!("CP aligned={:#x} solid={:#x}", v[1], v[2]);
+            fb_println!("CP copy={:#x} blend={:#x}", v[3], v[4]);
+        }
         fn report_paths(&self, solid: usize, copy: usize, blend: usize, a: u32, b: u32) {
             fb_println!("Solid={}/64 copy={}/64 blend={}/256", solid, copy, blend);
             fb_println!("Solid first={:#x} copy first={:#x}", a, b);
@@ -508,7 +535,7 @@ pub fn probe(base: u64) {
                         );
                         fb_println!("[DONE] A2D verified WPTR={} fence OK", target);
                     };
-                    fb_println!("[ .. ] RB and CCU counters");
+                    fb_println!("[ .. ] V12 aligned and CP readback");
                     if !a2d::setup_counters(&d) {
                         fb_println!("[WARN] RB or CCU counters unconfirmed");
                     }

@@ -1,6 +1,6 @@
 //! CB0 setup. Only the explicit submit image can publish a CP ring.
 //! 64 KiB pinned allocation: three tables, result page, eight ring pages,
-//! four unused pages. SQE mode pins another 64 KiB in the same allocation.
+//! one submit-only 2D page and three unused pages. SQE mode pins another 64 KiB in the same allocation.
 use super::{adreno_hw_plan as hw, adreno_pm4 as pm4};
 
 pub const BYTES: usize = 65536;
@@ -61,6 +61,7 @@ fn verify_layout(base: u64, memory: &[u64], sqe: bool, fetch: bool) -> bool {
             1072..=1079 if sqe => {
                 (base + 0x10000 + (index - 1072) as u64 * PAGE) | 0xfc3 | if fetch { 0 } else { XN }
             }
+            1088 if fetch => (base + 0xc000) | XN | 0xf43,
             1056 => (base + 0x3000) | XN | 0xf43,
             _ => 0,
         };
@@ -107,6 +108,12 @@ pub fn enable_fetch(base: u64, tables: &mut [u64]) -> bool {
     {
         return false;
     }
+    // Dedicated 4 KiB scratch surface at IOVA 0x40040000. The
+    // adjacent slots stay invalid and the page cannot execute.
+    if tables[6144..6656].iter().any(|&v| v != 0) {
+        return false;
+    }
+    tables[1088] = (base + 0xc000) | LEAF;
     for entry in &mut tables[1072..1080] {
         *entry &= !XN;
     }

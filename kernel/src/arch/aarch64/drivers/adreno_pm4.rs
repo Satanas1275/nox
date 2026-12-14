@@ -148,6 +148,13 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
 
+    /// Single source A6xx CP_MEM_TO_MEM, 32-bit copy without arithmetic.
+    pub fn copy_word(&mut self, src: u64, dst: u64) -> Result<(), EncodeError> {
+        validate_address(src, 1)?;
+        validate_address(dst, 1)?;
+        self.packet7(0x73, &[0, dst as u32, (dst >> 32) as u32, src as u32, (src >> 32) as u32])
+    }
+
     pub fn where_am_i(&mut self, address: u64) -> Result<(), EncodeError> {
         validate_address(address, 1)?;
         self.packet7(0x62, &[address as u32, (address >> 32) as u32])

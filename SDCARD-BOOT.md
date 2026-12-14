@@ -759,7 +759,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v11.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v12.img
 ```
 
 Sur le téléphone, la v3 a confirmé ME_INIT et WHERE_AM_I au premier
@@ -832,15 +832,29 @@ Les mots 422 à 427 conservent les contrôles du bloc RB et les composantes
 de la couleur. Même un succès partiel reste visible dans les compteurs
 de correspondance. Les trois résultats doivent être exacts avant le O.
 
-| Pointeur attendu | Contrôle de la v11 |
+Sur la photo de la v11, les trois scores sont nuls à 722. Les témoins
+du carré sont intacts et les deux premiers pixels des bandes valent zéro.
+La v12 ajoute un carré vert de 16 × 16 dans une page dédiée alignée à
+4 Kio, au pas de 256 octets. Les 48 mots de garde de chaque ligne doivent
+rester nuls. ALIGNED attend 256 correspondances et GUARDS attend zéro.
+
+Photographier depuis « A2D CLEAR ». Après les deux vidages, le processeur
+de commandes recopie six mots. Les valeurs CP CONTROLS attendues sont
+0xffffffff et 0x4e4f5802. Si elles correspondent, comparer CP ALIGNED,
+SOLID, COPY et BLEND aux premiers pixels lus par le CPU. Ces échantillons
+sont pris avant les relectures CPU. Un écart peut aussi dépendre du délai.
+Les quatre surfaces, les témoins et les zones de garde sont contrôlés
+avant de poursuivre.
+
+| Pointeur attendu | Contrôle de la v12 |
 |---|---|
 | 323 | N obtenu par transfert de valeurs explicites |
 | 585 | Surface témoin vérifiée en mémoire |
-| 722 | Trois opérations 2D et relecture de douze registres |
-| 765 | O carré obtenu par deux rectangles imbriqués |
-| 951 | X formé de douze blocs de 2 × 2 pixels après effacement |
+| 778 | Quatre opérations 2D, douze registres et six lectures CP |
+| 821 | O carré obtenu par deux rectangles imbriqués |
+| 1007 | X formé de douze blocs de 2 × 2 pixels après effacement |
 
-Photographier depuis « RB and CCU counters » ou depuis « UCHE setup »
+Photographier depuis « V12 aligned and CP readback » ou depuis « UCHE setup »
 si l’arrêt survient plus tôt. Les lignes CCU indiquent les cycles actifs,
 les blocs couleur, les écritures GMEM et les demandes de lecture et
 d’écriture 2D. Les deux valeurs de FENCES doivent égaler le pointeur
@@ -875,19 +889,19 @@ Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
 et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
 d’attribuer la faute avec certitude aux permissions d’exécution.
 
-Conserver le profil strict pour ce test. Si la v11 atteint le vingtième
+Conserver le profil strict pour ce test. Si la v12 atteint le vingtième
 contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v10.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v11.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.
 Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
 paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
-arrêt de la v11, conserver le relevé pour diagnostic.
+arrêt de la v12, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
