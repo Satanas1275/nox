@@ -89,13 +89,13 @@ impl Device for Model {
         }
         if r == CP_RB_WPTR {
             assert_eq!(self.gpu(CP_SQE_CNTL), 1);
-            assert_eq!(v, 12);
+            assert_eq!(v, if self.shadow.get() == 12 { FINAL } else { 12 });
             let mut g = self.gpu.borrow_mut();
             if self.mode != 2 {
-                g.insert(CP_RB_RPTR, 12);
+                g.insert(CP_RB_RPTR, v);
             }
             if self.mode != 1 {
-                self.shadow.set(12);
+                self.shadow.set(v);
             }
             match self.mode {
                 3 => {
@@ -145,7 +145,7 @@ fn submit_packet() {
     }
     assert_eq!(&words[1..9], &[47, 3, 1 << 29, 0, 0, 0, 0, 0]);
     assert_eq!(&words[10..], &[0x40020000, 0]);
-    assert!(m[2054..6144].iter().all(|&v| v == 0));
+    assert!(m[2210..6144].iter().all(|&v| v == 0));
     m[1536] = 12;
     assert!(!stage(&mut m));
 }
@@ -290,4 +290,104 @@ fn submit_only_sqe_executable() {
     assert!(enable_fetch(base, &mut m));
     assert_eq!(m, expected);
     assert!(!enable_fetch(base, &mut m));
+}
+
+// Interpret the actual staged PM4 as a sequence of bounded writes.
+fn emulate_tile() -> [u32; 1024] {
+    let mut m = vec![0; adreno_vm::BYTES / 8];
+    adreno_vm::prepare(BASE, &mut m).unwrap();
+    assert!(stage(&mut m));
+    let words: Vec<_> = m[2048..6144]
+        .iter()
+        .flat_map(|&v| [v as u32, (v >> 32) as u32])
+        .collect();
+    let mut page = [0; 1024];
+    let mut pos = 12;
+    for row in 0..17 {
+        let n = if row == 16 { 1 } else { 16 };
+        assert_eq!(words[pos], if n == 1 { 0x703d8003 } else { 0x703d8012 });
+        assert_eq!(words[pos + 2], 0);
+        let offset = if row == 16 { 1023 } else { 64 + 16 * row };
+        assert_eq!(words[pos + 1], 0x40020000 + 4 * offset as u32);
+        page[offset..offset + n].copy_from_slice(&words[pos + 3..pos + 3 + n]);
+        pos += 3 + n;
+    }
+    assert_eq!(&words[pos..pos + 3], &[0x70620002, 0x40020000, 0]);
+    assert_eq!(pos + 3, 323);
+    assert_eq!(FINAL, 323);
+    assert!(words[pos + 3..].iter().all(|&v| v == 0));
+    assert_eq!(page[1023], 0x4e4f5802);
+    page[0] = FINAL;
+    page
+}
+
+#[test]
+fn submit_tile_complete_and_corrupted() {
+    let result = emulate_tile();
+    for bad in [
+        None,
+        Some(0),
+        Some(1),
+        Some(63),
+        Some(64),
+        Some(319),
+        Some(320),
+        Some(1022),
+        Some(1023),
+    ] {
+        let d = Model::new(0);
+        d.run().unwrap();
+        let mut pixels = [0; 256];
+        let r = transfer(
+            &d,
+            BASE,
+            |page| {
+                if d.shadow.get() == 12 {
+                    page[0] = 12;
+                } else {
+                    *page = result;
+                    if let Some(i) = bad {
+                        page[i] ^= 1;
+                    }
+                }
+            },
+            &mut pixels,
+        );
+        assert_eq!(d.writes.borrow()[22], (CP_RB_WPTR, 323));
+        if let Some(i) = bad {
+            assert_eq!(r, Err(Error::ResultWord(i, result[i] ^ 1)));
+            assert_eq!(pixels, [0; 256]);
+        } else {
+            assert_eq!(r, Ok(1));
+            assert_eq!(pixels, result[64..320]);
+            assert_eq!(pixels[0], 0xffffffff);
+            assert_eq!(pixels[17], 0xff40e0b0);
+            assert_eq!(pixels[18], 0xff182034);
+        }
+    }
+}
+
+#[test]
+fn submit_tile_refuses_dirty_page_or_fault() {
+    for fault in [true, false] {
+        let d = Model::new(0);
+        d.run().unwrap();
+        let mut pixels = [0; 256];
+        let r = transfer(
+            &d,
+            BASE,
+            |page| {
+                page[0] = 12;
+                if fault {
+                    d.sm.borrow_mut().insert(0x8058, 0x406);
+                } else {
+                    page[64] = 1;
+                }
+            },
+            &mut pixels,
+        );
+        assert!(r.is_err());
+        assert_eq!(d.writes.borrow().len(), 22);
+        assert_eq!(pixels, [0; 256]);
+    }
 }

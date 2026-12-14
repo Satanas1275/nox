@@ -16,8 +16,12 @@ const THRESHOLDS: [u32; 2] = [0x00800060, 0x40201b16];
 const ROQ_POLLS: usize = 20;
 pub const LEN: u32 = 12;
 
-// Linux a6xx_cp_init followed by update_shadow_rptr. No other opcode
-// can be submitted by this diagnostic.
+#[path = "adreno_tile.rs"]
+mod tile;
+// Second publication appends one tile and another WHERE_AM_I.
+pub const FINAL: u32 = LEN + tile::EXTRA as u32 + 3;
+
+// Linux a6xx_cp_init followed by update_shadow_rptr.
 pub const PACKET: [u32; LEN as usize] = [
     0x70c80008,
     0x2f,
@@ -37,14 +41,25 @@ pub fn stage(memory: &mut [u64]) -> bool {
     if memory.len() != vm::BYTES / 8 || memory[1536..2048].iter().any(|&v| v != 0) {
         return false;
     }
-    memory[2048..6144].fill(0);
-    for (dst, pair) in memory[2048..].iter_mut().zip(PACKET.chunks_exact(2)) {
-        *dst = u64::from(pair[0]) | (u64::from(pair[1]) << 32);
+    let mut rows = [0; tile::EXTRA];
+    if !tile::encode(&mut rows) {
+        return false;
     }
-    memory[2048..2054]
-        .iter()
-        .zip(PACKET.chunks_exact(2))
-        .all(|(&v, p)| v as u32 == p[0] && (v >> 32) as u32 == p[1])
+    let ring = &mut memory[2048..6144];
+    ring.fill(0);
+    let stream = || {
+        PACKET
+            .iter()
+            .chain(rows.iter())
+            .chain(PACKET[9..].iter())
+            .copied()
+    };
+    for (i, v) in stream().enumerate() {
+        ring[i / 2] |= u64::from(v) << ((i % 2) * 32);
+    }
+    stream()
+        .enumerate()
+        .all(|(i, v)| (ring[i / 2] >> ((i % 2) * 32)) as u32 == v)
 }
 
 #[derive(Debug, PartialEq)]
@@ -57,6 +72,7 @@ pub enum Error {
     Interrupt(u32),
     Timeout,
     UnexpectedShadow(u32),
+    ResultWord(usize, u32),
 }
 
 pub trait Device {
@@ -237,16 +253,20 @@ pub fn run_profile(
         return Err(Error::Context);
     }
     log("Publish ME INIT and WHERE AM I");
-    d.set_gpu(CP_RB_WPTR, LEN);
+    publish(d, base, LEN)
+}
+
+fn publish(d: &impl Device, base: u64, target: u32) -> Result<u32, Error> {
+    d.set_gpu(CP_RB_WPTR, target);
     for n in 1..=LIMIT {
         live(d, base)?;
         let shadow = d.shadow();
-        if shadow > LEN {
+        if shadow > target {
             return Err(Error::UnexpectedShadow(shadow));
         }
-        if shadow == LEN
-            && d.gpu(CP_RB_RPTR) == LEN
-            && d.gpu(CP_RB_WPTR) == LEN
+        if shadow == target
+            && d.gpu(CP_RB_RPTR) == target
+            && d.gpu(CP_RB_WPTR) == target
             && d.gpu(STATUS) & !1 == 0
         {
             live(d, base)?;
@@ -257,6 +277,54 @@ pub fn run_profile(
         }
     }
     Err(Error::Timeout)
+}
+
+// Read the entire page, including both unused guard ranges. The only
+// writable GPU mapping holds the shadow, tile and final marker.
+pub fn transfer(
+    d: &impl Device,
+    base: u64,
+    mut snapshot: impl FnMut(&mut [u32; 1024]),
+    pixels: &mut [u32; 256],
+) -> Result<u32, Error> {
+    let mut page = [0u32; 1024];
+    snapshot(&mut page);
+    check_page(&page, false)?;
+    live(d, base)?;
+    if d.gpu(CP_RB_RPTR) != LEN
+        || d.gpu(CP_RB_WPTR) != LEN
+        || d.gpu(STATUS) & !1 != 0
+        || d.gpu(CP_SQE_CNTL) != 1
+    {
+        return Err(Error::Context);
+    }
+    let n = publish(d, base, FINAL)?;
+    snapshot(&mut page);
+    check_page(&page, true)?;
+    live(d, base)?;
+    pixels.copy_from_slice(&page[64..320]);
+    Ok(n)
+}
+
+fn check_page(page: &[u32; 1024], done: bool) -> Result<(), Error> {
+    for (i, &word) in page.iter().enumerate() {
+        let expected = match i {
+            0 => {
+                if done {
+                    FINAL
+                } else {
+                    LEN
+                }
+            }
+            64..=319 if done => tile::pixel((i - 64) % 16, (i - 64) / 16),
+            1023 if done => tile::END_VALUE,
+            _ => 0,
+        };
+        if word != expected {
+            return Err(Error::ResultWord(i, word));
+        }
+    }
+    Ok(())
 }
 
 // ARM SMMUv2 CB_FSR and CB_FSYNR0. Diagnostic only, never masks faults.
@@ -330,7 +398,33 @@ pub fn probe(base: u64) {
     let d = Hardware(base + 0x3000);
     let result = run(&d, base, |stage| fb_println!("[ .. ] {}", stage));
     match result {
-        Ok(n) => fb_println!("[DONE] CP shadow confirmed. Polls={}", n),
+        Ok(n) => {
+            fb_println!("[DONE] CP shadow confirmed. Polls={}", n);
+            fb_println!("[ .. ] CP MEM WRITE 16x16 plus marker");
+            let mut pixels = [0; 256];
+            let snapshot = |page: &mut [u32; 1024]| {
+                let ctr: u64;
+                unsafe { core::arch::asm!("mrs {}, ctr_el0",out(reg)ctr) };
+                for addr in (d.0..d.0 + 4096).step_by(4 << ((ctr >> 16) & 15)) {
+                    unsafe { core::arch::asm!("dc ivac, {}",in(reg)addr) };
+                }
+                barrier();
+                for (i, v) in page.iter_mut().enumerate() {
+                    *v = read32(d.0 + 4 * i as u64);
+                }
+            };
+            match transfer(&d, base, snapshot, &mut pixels) {
+                Ok(polls) => {
+                    super::fb_console::show_cp_tile(&pixels);
+                    fb_println!("[DONE] CP tile 256 pixels verified polls={}", polls);
+                    fb_println!("Marker and guards OK. CPU display copy");
+                }
+                Err(Error::ResultWord(i, v)) => {
+                    fb_println!("[STOP] Result word {} got {:#x}", i, v)
+                }
+                Err(e) => fb_println!("[STOP] Tile {:?}", e),
+            }
+        }
         Err(Error::Thresholds(pair)) => {
             fb_println!("[STOP] ROQ TWO={:#x} ONE={:#x}", pair[0], pair[1])
         }
@@ -364,5 +458,5 @@ pub fn probe(base: u64) {
             fb_println!("CPU L3 slot={} PTE={:#x}", slot, pte);
         }
     }
-    fb_println!("No ZAP or drawing. Reboot to fastboot");
+    fb_println!("No ZAP or 3D draw");
 }

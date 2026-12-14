@@ -744,14 +744,14 @@ This is an early kernel, **not a complete operating system yet**.
   a GPU memory access. Prefer the decoded milestones over OCR numbers.
 - `./tools/build_submit.sh` builds and verifies the opt-in first command
   image (`NOX_GPU_PATH=submit`). It uses the SQE staging path with no ZAP,
-  replaces the seed packet before starting CP, and submits only the A6xx
+  replaces the seed packet before starting CP, and first submits the A6xx
   ME_INIT and WHERE_AM_I packets from the local Linux a6xx_cp_init and
   update_shadow_rptr sequence. Only the CP-specific setup is implemented.
   This is experimental and may hang. The legacy SMR0 match for SIDs 0/1
   remains bound to CB0 until reboot to avoid detaching active DMA.
   The SQE and ring pages are read-only to the GPU. Only the result page
-  is writable. The single WPTR publication is 12 dwords. The test allows
-  10,000 observations spaced 10 µs apart. Success requires shadow, RPTR and
+  is writable. The first WPTR publication is 12 dwords. The test allows
+  10,000 observations spaced 10 µs apart per batch. Bootstrap requires shadow, RPTR and
   WPTR all equal to 12, idle status excluding the AHB master bit, no
   detected SMMU faults and no selected GPU errors. No retries, rendering,
   secure mode change or implicit reset. Hardware MMIO accesses may stall
@@ -792,6 +792,17 @@ This is an early kernel, **not a complete operating system yet**.
   The root may move between builds. CPU readback cannot prove what the
   SMMU saw. A fault still stops submission and now includes decoded
   syndrome fields and the CPU descriptor for faults in the mapped L3 range.
+- Topaz submit v3 reached CP shadow confirmed on poll 1 with all three
+  pointers at 12 and no active fault. Submit v4 keeps that bootstrap
+  and appends 16 CP_MEM_WRITE rows, one end marker and WHERE_AM_I to
+  the pinned ring before launch. The second WPTR write (323) requires
+  a clean context, idle CP and a result page containing only shadow 12.
+  Completion checks all pointers, idle, faults and every result dword.
+  Word 0 must be 323, words 64 through 319 contain a 16x16 N, word
+  1023 must be 0x4e4f5802 and remaining words must be zero. The CPU
+  supplies literal pixels and presents the verified GPU copy at 8x
+  scale in the header. This tests CP transfers, without shaders or
+  rasterization. No framebuffer mapping is exposed to the GPU.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

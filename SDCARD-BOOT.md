@@ -759,20 +759,27 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v3.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v4.img
 ```
 
-Cette image expérimentale démarre le SQE et publie une seule fois les
-12 mots de ME_INIT et WHERE_AM_I. Elle n’envoie pas le motif de pixels.
-Les flux 0 et 1 restent raccordés à CB0 après publication de la route.
+Sur le téléphone, la v3 a confirmé ME_INIT et WHERE_AM_I au premier
+contrôle, avec RPTR, WPTR et SHADOW à 12. GFSR était nul et FSR valait
+0x400 (format seul). La valeur résiduelle de FSYNR ne signale donc
+aucune nouvelle faute.
+
+La v4 répète ce premier envoi puis contrôle les 1 024 mots de la page
+de résultat. Si seul le premier mot a changé comme prévu, elle publie
+les écritures CP_MEM_WRITE de seize lignes, un marqueur de fin puis
+WHERE_AM_I. Les flux 0 et 1 restent raccordés à CB0 jusqu’au redémarrage.
 La sonde peut bloquer. Revenir manuellement en fastboot après le relevé.
 
-Photographier depuis « VM root » jusqu’aux dernières lignes. En cas de
-blocage, conserver la dernière adresse affichée. Le succès attendu est
-« CP shadow confirmed » avec RPTR, WPTR et SHADOW à 12. SHADOW correspond à
-la page de résultat écrite par le GPU. Un compteur actif ou des pointeurs
-égaux sans cette écriture ne suffisent pas. Aucun chargement de ZAP et
-aucun dessin à l’écran dans cette variante.
+Photographier depuis « CP shadow confirmed » jusqu’aux dernières lignes.
+En cas de blocage, conserver la dernière adresse affichée. Attendre
+« CP tile 256 pixels verified » et RPTR, WPTR et SHADOW à 323. Un N
+encadré de blanc apparaît en haut à droite uniquement si tous les pixels,
+les zones de garde et le marqueur sont corrects. Le CPU fournit les couleurs
+et agrandit la copie relue. Le GPU écrit le motif hors écran, sans accès
+au framebuffer. Ce test n’utilise ni ZAP, ni shaders, ni rastérisation.
 
 La v1 a lu zéro sur le mot 0x8c2 avant d’écrire le second seuil. La v2
 configure aussi GBIF puis écrit les deux seuils à la suite. Photographier
@@ -788,18 +795,19 @@ Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
 et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
 d’attribuer la faute avec certitude aux permissions d’exécution.
 
-Conserver le profil strict pour ce test. Si la v3 atteint le vingtième contrôle avec TWO nul et ONE exact, une
+Conserver le profil strict pour ce test. Si la v4 atteint le vingtième
+contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v2.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v3.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.
 Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
 paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
-arrêt de la v2, conserver le relevé pour diagnostic.
+arrêt de la v4, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

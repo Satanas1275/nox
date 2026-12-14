@@ -161,7 +161,7 @@ fn probe_gpu_path() {
         }
     }
     fb_console::set_color(fb_console::WHITE);
-    fb_println!("No rollback or rendering. Reboot to fastboot");
+    fb_println!("No rollback or 3D render. Reboot to fastboot");
 }
 
 pub mod arch;

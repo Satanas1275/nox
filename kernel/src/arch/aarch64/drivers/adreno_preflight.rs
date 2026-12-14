@@ -133,38 +133,17 @@ pub fn check_registers(
 // A small, bounded memory-write workload for future submission. A leading
 // marker is already installed by vm::prepare. Keep the end marker separate
 // from the pixels so partial writes cannot be mistaken for completion.
-pub const SIDE: usize = 16;
-pub const PIXELS: u64 = vm::RESULT + 256;
-pub const END: u64 = vm::RESULT + 4092;
-pub const END_VALUE: u32 = 0x4e4f5802;
-const EXTRA: usize = SIDE * (3 + SIDE) + 4;
+#[path = "adreno_tile.rs"]
+mod tile;
+pub use tile::{END, END_VALUE, PIXELS, SIDE};
+use tile::{EXTRA, pixel};
 pub const PACKET_WORDS: usize = 4 + EXTRA;
-
-fn pixel(x: usize, y: usize) -> u32 {
-    if x == 0 || y == 0 || x == SIDE - 1 || y == SIDE - 1 {
-        0xffffffff
-    } else if x == 3 || x == 12 || x == y {
-        0xff40e0b0
-    } else {
-        0xff182034
-    }
-}
 
 /// Append row writes using the normal PM4 encoder, then validate the exact
 /// stream in its final location. Never touch the output page on the CPU.
 pub fn pattern(memory: &mut [u64]) -> bool {
     let mut packet = [0u32; EXTRA];
-    let mut encoder = super::adreno_pm4::Encoder::new(&mut packet);
-    for y in 0..SIDE {
-        let row: [u32; SIDE] = core::array::from_fn(|x| pixel(x, y));
-        if encoder
-            .memory_write(PIXELS + (4 * SIDE * y) as u64, &row)
-            .is_err()
-        {
-            return false;
-        }
-    }
-    if encoder.memory_write(END, &[END_VALUE]).is_err() || encoder.len() != EXTRA {
+    if !tile::encode(&mut packet) {
         return false;
     }
     let Some(ring) = memory.get_mut(2048..2048 + PACKET_WORDS / 2) else {

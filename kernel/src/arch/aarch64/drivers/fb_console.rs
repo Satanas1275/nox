@@ -298,3 +298,13 @@ fn glyph(byte: u8) -> [u8; 8] {
         _ => [0x3c, 0x66, 0x06, 0x0c, 0x18, 0x00, 0x18, 0x00],
     }
 }
+
+/// Only present the verified DMA snapshot. Keep clear of the scrolling log.
+#[cfg(feature = "rpm_gpu_submit_probe")]
+pub fn show_cp_tile(pixels: &[u32; 256]) {
+    let mut console = CONSOLE.lock();
+    for (i, &color) in pixels.iter().enumerate() {
+        console.fill_rect(896 + (i % 16) * 8, 162 + (i / 16) * 8, 8, 8, color);
+    }
+    unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
+}
