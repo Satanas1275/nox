@@ -81,6 +81,10 @@ def main():
                             return response["return"]
 
                 command({"execute": "qmp_capabilities"})
+                # Bound guest progress between observations. Dumping and
+                # inspecting 10 MiB can otherwise outlast a synthetic tap.
+                command({"execute": "stop"})
+
                 def capture(phase, ready):
                     # Software rendering under TCG is slower than the synthetic
                     # input sequence. Wait for observable frame states instead of
@@ -90,6 +94,9 @@ def main():
                     while time.monotonic() < deadline:
                         if process.poll() is not None:
                             raise RuntimeError(f"QEMU exited; see {LOG}")
+                        command({"execute": "cont"})
+                        time.sleep(0.025)
+                        command({"execute": "stop"})
                         dump.unlink(missing_ok=True)
                         result = command({
                             "execute": "human-monitor-command",
@@ -104,7 +111,6 @@ def main():
                         raw = dump.read_bytes()
                         if len(raw) == SIZE and ready(raw):
                             return raw
-                        time.sleep(0.1)
                     raise RuntimeError(f"Timed out waiting for the {phase} touch frame")
 
                 orange = bytes([0x57, 0xC8, 0xFF, 0xFF])
