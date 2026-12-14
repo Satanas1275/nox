@@ -12,9 +12,11 @@ const DARK: u32 = 0xff29172b;
 const LIGHT: u32 = 0xff62d6ff;
 const SEED: u32 = 0xa55ac33c;
 const PRIME: u32 = FINAL + 259 + 3;
-pub const CLEAR: u32 = PRIME + 56 + 7 + 2 + 1;
-pub const OUTLINE: u32 = CLEAR + 36;
-pub const END: u32 = OUTLINE + 13 * 13 + 10;
+const UCHE_FENCE: u32 = FENCE + 64;
+const DRAIN: u32 = 7;
+pub const CLEAR: u32 = PRIME + 56 + 7 + 2 + 1 + DRAIN;
+pub const OUTLINE: u32 = CLEAR + 36 + DRAIN;
+pub const END: u32 = OUTLINE + 13 * 13 + 10 + DRAIN;
 const GREEN: u32 = 0xff40e0b0;
 pub const WORDS: usize = (END - FINAL) as usize;
 
@@ -36,6 +38,11 @@ fn finish(e: &mut Encoder, target: u32) -> Result<(), EncodeError> {
     e.wait_for_idle()?;
     e.flush_color(FENCE as u64, target)?;
     e.wait_for_idle()?;
+    // Distinct cache lines for PC_CCU_FLUSH_COLOR_TS and CACHE_FLUSH_TS.
+    // No invalidate here: dirty data must reach RAM before reuse.
+    e.flush_uche(UCHE_FENCE as u64, target)?;
+    e.wait_for_idle()?;
+    e.wait_for_me()?;
     e.where_am_i(vm::RESULT)
 }
 
@@ -93,7 +100,7 @@ pub fn expected(i: usize, target: u32) -> u32 {
     match i {
         0 => target,
         64..=319 => tile::pixel((i - 64) % 16, (i - 64) / 16),
-        384 if target > PRIME => target,
+        384 | 400 if target > PRIME => target,
         512..=767 if target == PRIME => SEED,
         512..=767 if target != FINAL => {
             let x = i % 16;
@@ -148,16 +155,19 @@ pub fn draw(
             // Allow delayed color writeback after a visible fence. Never
             // retry a submission or tolerate changes outside the surface.
             if attempt == 99
-                || page
-                    .iter()
-                    .enumerate()
-                    .any(|(i, &v)| i != 384 && !(512..768).contains(&i) && v != expected(i, target))
+                || page.iter().enumerate().any(|(i, &v)| {
+                    !matches!(i, 384 | 400) && !(512..768).contains(&i) && v != expected(i, target)
+                })
                 || (page[384] == expected(384, target)
+                    && page[400] == expected(400, target)
                     && (512..768).all(|i| page[i] == expected(i, target)))
             {
                 break;
             }
             d.delay();
+        }
+        if target != PRIME {
+            d.report_fences(page[384], page[400]);
         }
         for (i, &word) in page.iter().enumerate() {
             let want = expected(i, target);
@@ -206,9 +216,20 @@ pub fn setup_counters(d: &impl Device) -> bool {
             return false;
         }
     }
+    // CCU busy cycles, color blocks, GMEM writes, 2D reads and writes.
+    for (i, event) in [0, 5, 10, 27, 28].into_iter().enumerate() {
+        let reg = 0x8e18 + i as u32;
+        d.set_gpu(reg, event);
+        if d.gpu(reg) != event {
+            return false;
+        }
+    }
     true
 }
 
-fn counters(d: &impl Device) -> [u32; 4] {
-    core::array::from_fn(|i| d.gpu(0x4d6 + 2 * i as u32))
+fn counters(d: &impl Device) -> [u32; 9] {
+    [
+        0x4d6, 0x4d8, 0x4da, 0x4dc, 0x45c, 0x45e, 0x460, 0x462, 0x464,
+    ]
+    .map(|reg| d.gpu(reg))
 }

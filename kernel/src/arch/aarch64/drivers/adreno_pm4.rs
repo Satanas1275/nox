@@ -129,6 +129,12 @@ impl<'a> Encoder<'a> {
         self.packet7(0x46, &[0x1d, address as u32, (address >> 32) as u32, value])
     }
 
+    /// A6xx CACHE_FLUSH_TS. Write the supplied sequence without an IRQ.
+    pub fn flush_uche(&mut self, address: u64, value: u32) -> Result<(), EncodeError> {
+        validate_address(address, 1)?;
+        self.packet7(0x46, &[4, address as u32, (address >> 32) as u32, value])
+    }
+
     pub fn where_am_i(&mut self, address: u64) -> Result<(), EncodeError> {
         validate_address(address, 1)?;
         self.packet7(0x62, &[address as u32, (address >> 32) as u32])

@@ -95,9 +95,9 @@ impl Device for Model {
                     0 => 12,
                     12 => 323,
                     323 => 585,
-                    585 => 651,
-                    651 => 687,
-                    687 => 866,
+                    585 => 658,
+                    658 => 701,
+                    701 => 887,
                     _ => panic!(),
                 }
             );
@@ -156,7 +156,7 @@ fn submit_packet() {
     }
     assert_eq!(&words[1..9], &[47, 3, 1 << 29, 0, 0, 0, 0, 0]);
     assert_eq!(&words[10..], &[0x40020000, 0]);
-    assert!(m[2481..6144].iter().all(|&v| v == 0));
+    assert!(m[2492..6144].iter().all(|&v| v == 0));
     m[1536] = 12;
     assert!(!stage(&mut m));
 }
@@ -165,25 +165,25 @@ fn submit_packet() {
 fn submit_good_and_errors() {
     let model = Model::new(0);
     assert_eq!(model.run(), Ok(1));
-    assert_eq!(model.writes.borrow().len(), 22);
-    assert_eq!(&model.writes.borrow()[20..], &[(0x808, 1), (0x807, 12)]);
+    assert_eq!(model.writes.borrow().len(), 26);
+    assert_eq!(&model.writes.borrow()[24..], &[(0x808, 1), (0x807, 12)]);
     for mode in [1, 2, 7] {
         let m = Model::new(mode);
         assert_eq!(m.run(), Err(Error::Timeout));
         assert_eq!(m.delay.get(), 10001);
-        assert_eq!(m.writes.borrow().len(), 22);
+        assert_eq!(m.writes.borrow().len(), 26);
     }
     assert_eq!(Model::new(3).run(), Err(Error::Interrupt(1 << 23)));
     assert_eq!(Model::new(4).run(), Err(Error::UnexpectedShadow(13)));
     let m = Model::new(5);
     assert_eq!(m.run(), Err(Error::Context));
-    assert_eq!(m.writes.borrow().len(), 21);
+    assert_eq!(m.writes.borrow().len(), 25);
     assert_eq!(Model::new(6).run(), Err(Error::Route));
 }
 
 #[test]
 fn submit_gates() {
-    for step in 1..=21 {
+    for step in 1..=25 {
         let m = Model::new(0);
         m.drop.set(step);
         if matches!(step, 9 | 10) {
@@ -198,7 +198,7 @@ fn submit_gates() {
         let m = Model::new(0);
         m.skip_sm.set(bad);
         assert_eq!(m.run(), Err(Error::Route));
-        assert_eq!(m.writes.borrow().len(), 20);
+        assert_eq!(m.writes.borrow().len(), 24);
     }
     for offset in [
         0, 0x48, 0x800, 0x804, 0x808, 0x80c, 0x1000, 0x1800, 0x8000, 0x8020, 0x8058,
@@ -364,7 +364,7 @@ fn submit_tile_complete_and_corrupted() {
             },
             &mut pixels,
         );
-        assert_eq!(d.writes.borrow()[22], (CP_RB_WPTR, 323));
+        assert_eq!(d.writes.borrow()[26], (CP_RB_WPTR, 323));
         if let Some(i) = bad {
             assert_eq!(r, Err(Error::ResultWord(i, result[i] ^ 1)));
             assert_eq!(pixels, [0; 256]);
@@ -398,7 +398,7 @@ fn submit_tile_refuses_dirty_page_or_fault() {
             &mut pixels,
         );
         assert!(r.is_err());
-        assert_eq!(d.writes.borrow().len(), 22);
+        assert_eq!(d.writes.borrow().len(), 26);
         assert_eq!(pixels, [0; 256]);
     }
 }
@@ -422,7 +422,7 @@ fn blit_pages() -> [[u32; 1024]; 3] {
     assert_eq!(&words[582..585], &[0x70620002, 0x40020000, 0]);
     let mut i = 585;
     let mut draws = 0;
-    for (batch, end) in [651, 687, 866].into_iter().enumerate() {
+    for (batch, end) in [658, 701, 887].into_iter().enumerate() {
         while i < end {
             let h = words[i];
             i += 1;
@@ -442,9 +442,14 @@ fn blit_pages() -> [[u32; 1024]; 3] {
             let p = &words[i..i + n];
             i += n;
             match op {
-                0x26 => assert_eq!(n, 0),
+                0x26 | 0x13 => assert_eq!(n, 0),
                 0x65 => assert_eq!(p, [12]),
                 0x46 if n == 1 => assert!(matches!(p[0], 0x18 | 0x19 | 0x31 | 0x3f)),
+                0x46 if p[0] == 4 => {
+                    assert_eq!(page[384], end as u32);
+                    assert_eq!(p, [4, 0x40020640, 0, end as u32]);
+                    page[400] = p[3];
+                }
                 0x46 => {
                     assert_eq!(p, [0x1d, 0x40020600, 0, end as u32]);
                     page[384] = p[3];
@@ -501,6 +506,9 @@ fn submit_a2d_validates_every_batch() {
     for bad in [
         None,
         Some((0, 384)),
+        Some((0, 400)),
+        Some((1, 400)),
+        Some((2, 400)),
         Some((0, 512)),
         Some((1, 64)),
         Some((1, 767)),
@@ -534,9 +542,9 @@ fn submit_a2d_validates_every_batch() {
                     return;
                 }
                 let b = match d.shadow.get() {
-                    651 => 0,
-                    687 => 1,
-                    866 => 2,
+                    658 => 0,
+                    701 => 1,
+                    887 => 2,
                     _ => panic!(),
                 };
                 *p = pages[b];
@@ -555,10 +563,10 @@ fn submit_a2d_validates_every_batch() {
         if let Some((batch, i)) = bad {
             assert!(matches!(r,Err(Error::Blit(_,j,_,_,_)) if i==j));
             assert_eq!(shown.len(), batch);
-            assert_eq!(d.writes.borrow().len(), 25 + batch);
+            assert_eq!(d.writes.borrow().len(), 29 + batch);
         } else {
             assert_eq!(r, Ok(()));
-            assert_eq!(shown, [651, 687, 866]);
+            assert_eq!(shown, [658, 701, 887]);
         }
     }
 }
@@ -594,9 +602,9 @@ fn submit_a2d_fence_before_pixels() {
                 }
                 reads += 1;
                 *p = match d.shadow.get() {
-                    651 => pages[0],
-                    687 => pages[1],
-                    866 => pages[2],
+                    658 => pages[0],
+                    701 => pages[1],
+                    887 => pages[2],
                     _ => panic!(),
                 };
                 if !late || reads <= 3 {
@@ -612,10 +620,10 @@ fn submit_a2d_fence_before_pixels() {
         } else {
             assert_eq!(
                 result,
-                Err(Error::Blit(651, 512, 0xff29172b, 0, [0, 0, 651, 0, 0, 0]))
+                Err(Error::Blit(658, 512, 0xff29172b, 0, [0, 0, 658, 0, 0, 0]))
             );
             assert_eq!((reads, shown), (100, 0));
-            assert_eq!(d.writes.borrow().len(), 25);
+            assert_eq!(d.writes.borrow().len(), 29);
         }
     }
 }
@@ -637,7 +645,12 @@ fn submit_rb_counters() {
             (0x8e10, 23),
             (0x8e11, 28),
             (0x8e12, 39),
-            (0x8e13, 40)
+            (0x8e13, 40),
+            (0x8e18, 0),
+            (0x8e19, 5),
+            (0x8e1a, 10),
+            (0x8e1b, 27),
+            (0x8e1c, 28)
         ]
     );
     let d = Model::new(0);
@@ -671,9 +684,10 @@ fn submit_a2d_seed_distinguishes_untouched_surface() {
                 *p = prime;
                 if prime_fails {
                     p[767] = 0;
-                } else if d.shadow.get() == 651 {
-                    p[0] = 651;
-                    p[384] = 651;
+                } else if d.shadow.get() == 658 {
+                    p[0] = 658;
+                    p[384] = 658;
+                    p[400] = 658;
                 }
             },
             |_, _| panic!("invalid surface displayed"),
@@ -689,11 +703,11 @@ fn submit_a2d_seed_distinguishes_untouched_surface() {
             assert_eq!(
                 result,
                 Err(Error::Blit(
-                    651,
+                    658,
                     512,
                     0xff29172b,
                     0xa55ac33c,
-                    [256, 0, 651, 0xa55ac33c, 0xa55ac33c, 256]
+                    [256, 0, 658, 0xa55ac33c, 0xa55ac33c, 256]
                 ))
             );
         }

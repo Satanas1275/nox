@@ -84,7 +84,8 @@ pub enum Error {
 }
 
 pub trait Device {
-    fn report_rb(&self, _delta: [u32; 4]) {}
+    fn report_rb(&self, _delta: [u32; 9]) {}
+    fn report_fences(&self, _color: u32, _uche: u32) {}
     fn gpu(&self, word: u32) -> u32;
     fn set_gpu(&self, word: u32, value: u32);
     fn smmu(&self, offset: u64) -> u64;
@@ -214,6 +215,16 @@ pub fn run_profile(
         }
     }
     setup_roq(d, allow_zero, &log)?;
+    // Linux a6xx_hw_init UCHE address mode, filter, ways and client prefetch.
+    // Only while the SQE is stopped and streams are still detached.
+    log("UCHE setup");
+    for (reg, value) in [(0xe00, 1), (0xe18, 0x804), (0xe17, 4), (0xe19, 0x81)] {
+        d.set_gpu(reg, value);
+        let got = d.gpu(reg);
+        if got != value {
+            return Err(Error::Register(reg, got));
+        }
+    }
     // A610 address mode, ROQ thresholds, memory pool and AHB error response.
     let ring = RingPlan::new(vm::RING, Some(vm::RESULT), false).unwrap();
     let writes = ring.register_writes();
@@ -367,7 +378,12 @@ pub fn probe(base: u64) {
         unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
     }
     impl Device for Hardware {
-        fn report_rb(&self, [alive, pixels, input, dst]: [u32; 4]) {
+        fn report_fences(&self, color: u32, uche: u32) {
+            fb_println!("Fences color={} UCHE={}", color, uche);
+        }
+        fn report_rb(&self, [alive, pixels, input, dst, busy, blocks, gmem, rd, wr]: [u32; 9]) {
+            fb_println!("CCU cycles={} blocks={} GMEM={}", busy, blocks, gmem);
+            fb_println!("CCU 2D reads={} writes={}", rd, wr);
             fb_println!(
                 "RB cycles={} pixels={} in={} dst={}",
                 alive,
@@ -443,9 +459,9 @@ pub fn probe(base: u64) {
                         );
                         fb_println!("[DONE] A2D verified WPTR={} fence OK", target);
                     };
-                    fb_println!("[ .. ] RB 2D counters");
+                    fb_println!("[ .. ] RB and CCU counters");
                     if !a2d::setup_counters(&d) {
-                        fb_println!("[WARN] RB counters unconfirmed");
+                        fb_println!("[WARN] RB or CCU counters unconfirmed");
                     }
                     match a2d::draw(&d, base, snapshot, show, |s| fb_println!("[ .. ] {}", s)) {
                         Ok(()) => fb_println!("[DONE] A2D O and X verified. CPU display copy"),

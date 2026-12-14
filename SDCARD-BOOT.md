@@ -759,7 +759,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v7.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v8.img
 ```
 
 Sur le téléphone, la v3 a confirmé ME_INIT et WHERE_AM_I au premier
@@ -796,15 +796,24 @@ exacte du remplissage. Elle ajoute les invalidations de cache, le mode
 BLIT2DSCALE, un événement DEBUG_LABEL par rectangle et une attente avant
 le vidage couleur. Le N reste le témoin du premier transfert.
 
-| Pointeur attendu | Contrôle de la v7 |
+Sur le téléphone, la v7 a mesuré 256 pixels RB et retrouvé les 256
+témoins intacts malgré le marqueur couleur à 651. La v8 initialise aussi
+quatre registres UCHE avant le démarrage du SQE. Elle demande un vidage
+UCHE après le vidage couleur et vérifie séparément les deux marqueurs.
+
+| Pointeur attendu | Contrôle de la v8 |
 |---|---|
 | 323 | N obtenu par transfert de valeurs explicites |
 | 585 | Surface témoin vérifiée en mémoire |
-| 651 | Carré sombre produit par un remplissage A2D |
-| 687 | O carré obtenu par deux rectangles imbriqués |
-| 866 | X formé de douze blocs de 2 × 2 pixels après effacement |
+| 658 | Carré sombre produit par un remplissage A2D |
+| 701 | O carré obtenu par deux rectangles imbriqués |
+| 887 | X formé de douze blocs de 2 × 2 pixels après effacement |
 
-Photographier depuis « RB 2D counters ». La ligne RB donne les variations
+Photographier depuis « RB and CCU counters » ou depuis « UCHE setup »
+si l’arrêt survient plus tôt. Les lignes CCU indiquent les cycles actifs,
+les blocs couleur, les écritures GMEM et les demandes de lecture et
+d’écriture 2D. Les deux valeurs de FENCES doivent égaler le pointeur
+attendu à chaque étape A2D. La ligne RB donne les variations
 des compteurs de cycles 2D, pixels valides et transactions en entrée et
 en sortie. Les interpréter avec prudence, surtout en cas de WARN.
 Au premier remplissage, SEED=256 indique que la surface relue conserve
@@ -817,7 +826,7 @@ Les trois dernières étapes utilisent CP_BLIT. Les seules données envoyées
 pour chaque rectangle sont les coins et la couleur. La console agrandit
 la surface relue uniquement après vérification de toute la page. Pour le
 diagnostic, le mot 384 reçoit la confirmation de vidage du cache couleur,
-les mots 512 à 767 contiennent les pixels A2D. Un arrêt après le N peut
+le mot 400 celle du cache UCHE et les mots 512 à 767 contiennent les pixels A2D. Un arrêt après le N peut
 donc être localisé avec la dernière ligne A2D, les trois pointeurs, IRQ,
 GFSR et FSR. Aucun accès direct du GPU au framebuffer.
 
@@ -835,19 +844,19 @@ Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
 et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
 d’attribuer la faute avec certitude aux permissions d’exécution.
 
-Conserver le profil strict pour ce test. Si la v7 atteint le vingtième
+Conserver le profil strict pour ce test. Si la v8 atteint le vingtième
 contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v6.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v7.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.
 Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
 paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
-arrêt de la v7, conserver le relevé pour diagnostic.
+arrêt de la v8, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

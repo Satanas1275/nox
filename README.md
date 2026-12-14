@@ -837,6 +837,15 @@ This is an early kernel, **not a complete operating system yet**.
   Low-word deltas of RB events 23/28/39/40 from a6xx_perfcntrs.xml
   are diagnostic only. The probe leaves their selectors configured until
   reboot. No pixel result is inferred from a counter or a fence alone.
+- Topaz v7 reported 203 RB cycles, 256 valid pixels and fence 651,
+  yet all 256 destination words retained the seed. Submit v8 configures
+  UCHE address mode, filter, ways and client PF before routing streams
+  (local Linux a6xx_gpu.c). Each blit batch now follows the color flush
+  with CACHE_FLUSH_TS without IRQ, writing a second sequence at 0x40020640.
+  Both sequences, all pixels and guards must match at 658, 701 and 887.
+  The CCU counters sample events 0, 5, 10, 27 and 28 from a6xx_perfcntrs.xml.
+  Counters alone do not prove a system memory write. Hardware validation
+  of this extra flush and the CCU counters is pending.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
