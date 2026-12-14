@@ -77,6 +77,7 @@ rpm_gpu_cb0_probe = ["rpm_gpu_smmu_probe"]
 rpm_gpu_vm_probe = ["rpm_gpu_cb0_probe"]
 rpm_gpu_route_probe = ["rpm_gpu_vm_probe"]
 rpm_gpu_sqe_probe = ["rpm_gpu_route_probe"]
+rpm_gpu_preflight_probe = ["rpm_gpu_sqe_probe"]
 
 [profile.dev]
 panic = "abort"

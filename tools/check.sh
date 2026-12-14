@@ -116,6 +116,12 @@ rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_smmu_plan.rs 
 build-output/nox-adreno-smmu-plan-tests
 rustc --edition=2024 --test tools/adreno_vm_tests.rs -o build-output/nox-adreno-vm-tests
 build-output/nox-adreno-vm-tests
+rustc --edition=2024 --test tools/adreno_preflight_tests.rs -o build-output/nox-preflight-tests
+build-output/nox-preflight-tests --skip real_topaz_firmware_and_pm4_walk --skip adreno_
+if [[ -f ../tapas-mainline-project/staging/firmware/usr/lib/firmware/qcom/a630_sqe.fw ]]; then
+    build-output/nox-preflight-tests --exact real_topaz_firmware_and_pm4_walk
+fi
+
 
 printf '\n== Adreno PM4 command-stream encoding tests ==\n'
 rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/adreno_pm4.rs \

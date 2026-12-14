@@ -153,7 +153,7 @@ fn topaz_format_transition_and_real_faults() {
 
 #[test]
 fn route_lifecycle_and_dropped_writes() {
-    for fail in 0..=6 {
+    for fail in 0..=7 {
         let regs = RefCell::new(HashMap::from([
             (0, 0x00200406),
             (CB, 7),
@@ -173,7 +173,7 @@ fn route_lifecycle_and_dropped_writes() {
             |r, v| {
                 let mut w = writes.borrow_mut();
                 w.push((r, v));
-                if w.len() != fail {
+                if w.len() != fail && !(fail == 7 && matches!(w.len(), 2 | 4)) {
                     regs.borrow_mut().insert(r, v);
                 }
             },
@@ -185,6 +185,8 @@ fn route_lifecycle_and_dropped_writes() {
             },
         );
         let w = writes.borrow();
+        let cleanup = res.cleanup;
+        let res = res.active;
         match fail {
             0 => {
                 assert_eq!(res, Ok(()));
@@ -204,17 +206,24 @@ fn route_lifecycle_and_dropped_writes() {
             }
             2 => assert_eq!(res, Err(RouteError::Match(0))),
             3 => {
-                assert!(matches!(res, Err(RouteError::Detach(_))));
+                assert_eq!(cleanup, Cleanup::StillMatched(0x80010000));
                 assert_eq!(w.len(), 3);
             }
-            4 => assert!(matches!(res, Err(RouteError::Restore(_)))),
+            4 => {
+                assert_eq!(res, Ok(()));
+                assert_eq!(cleanup, Cleanup::DetachedPending(0x2c6000));
+            }
+            7 => {
+                assert_eq!(res, Err(RouteError::Match(0)));
+                assert_eq!(cleanup, Cleanup::DetachedPending(0x2c6000));
+            }
             5 => assert_eq!(res, Err(RouteError::Fault)),
             _ => {
                 assert_eq!(res, Err(RouteError::Preconditions));
                 assert!(w.is_empty());
             }
         }
-        if fail != 3 && fail != 4 {
+        if !matches!(fail, 3 | 4 | 7) {
             assert_eq!(regs.borrow()[&0xc00], 0x2e60ff);
             assert_eq!(*regs.borrow().get(&0x800).unwrap_or(&0), 0);
         }

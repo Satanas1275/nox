@@ -704,6 +704,50 @@ en gardant les lignes CB0, ASIDPNE et G0 final. Si la sonde bloque plus tôt,
 photographier la dernière ligne visible. Redémarrer manuellement en fastboot.
 Reconstruction avec `NOX_GPU_PATH=sqe ./build.sh sm6225 release`.
 
+### Test combiné des registres Adreno et du routage
+
+Depuis `nox`, construire les deux images avec `./tools/build_adreno.sh`.
+La première commande ci-dessous démarre le test complet sans flash.
+
+```bash
+fastboot boot build-output/nox-boot-rpm-adreno-preflight-v1.img
+```
+
+Le test prépare SQE, les métadonnées ZAP et le segment B02. ZAP reste dans
+le tas du noyau, hors des pages du GPU. Aucun appel à TrustZone. Les 312
+mots PM4 en mémoire décrivent un motif de 16 × 16 pixels et deux marqueurs.
+Le processeur de commandes reste arrêté. Aucun motif ne doit apparaître.
+
+Avant de raccorder les flux, NOX exige des registres CP initialement à zéro.
+Il écrit les adresses SQE et ring ainsi que le contrôle du ring, vérifie
+les valeurs puis tente de les remettre à zéro. Un échec arrête la séquence
+avant le routage. Une lecture ou écriture matérielle peut bloquer. Conserver
+la dernière ligne visible et redémarrer manuellement en fastboot.
+
+Si le test s’arrête avant « Group 0 », utiliser cette seconde image lors
+d’un démarrage distinct. Elle conserve SQE et le diagnostic du routage,
+sans écrire dans les registres CP ni préparer ZAP.
+
+```bash
+fastboot boot build-output/nox-boot-rpm-adreno-sqe-v2.img
+```
+
+Photographier le bas de l’écran à partir de « SQE 206 ». La transcription
+du précédent essai indiquait une restauration incomplète. Les nouveaux
+résultats se lisent séparément.
+
+| Ligne | Interprétation |
+| --- | --- |
+| CP bases and control restored | Les cinq registres testés sont revenus à zéro. |
+| SID pair Ok | La paire de flux a passé les contrôles pendant la fenêtre de test. |
+| Cleanup Restored | SMR0 est nul et les champs de destination initiaux sont rétablis. |
+| Cleanup DetachedPending | SMR0 est nul mais la destination initiale n’a pas été rétablie. |
+| Cleanup StillMatched | Le retrait n’est pas confirmé. Redémarrer sans autre opération. |
+| Cleanup Untouched | Le test s’est arrêté avant de modifier le groupe. |
+
+Même en cas de succès, la sonde laisse CB0 et les horloges configurées
+jusqu’au redémarrage. La traduction effective par le GPU reste à tester.
+
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
 Elle vérifie la convention SMC64, la disponibilité des commandes PAS

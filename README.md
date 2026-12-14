@@ -707,6 +707,36 @@ This is an early kernel, **not a complete operating system yet**.
   layout before activating CB0. No SQE start, ZAP load, CP submission or
   hardware walk is tested. Archived `build-output/nox-boot-rpm-adreno-sqe-v1.img`
   SHA-256 `9a0cbcada060015355a782eca134982ed5b64b29c793c10f13a530d8944bd3a9`.
+  The transcribed SQE v1 run reached CB0 enablement, then reported
+  Restore(2908160) or 0x002c6000 after trying to restore 0x002e60ff.
+  The old error path discarded the result of the live match. A firmware
+  that ignores FAULT writes, as described in Linux arm-smmu-qcom.c,
+  could explain this. The device behavior needs separate confirmation.
+  SQE v2 reports the live check, fault state and cleanup separately.
+  It never requests BYPASS. A detached SMR with stale destination fields
+  remains a warning, and a failed detach prevents any destination change.
+- `NOX_GPU_PATH=preflight ./build.sh sm6225 release` adds a stopped-CP
+  register test before SID publication. It validates pinned SQE, MDT and
+  B02 inputs. The packed metadata and zero-padded external segment go
+  into the CPU-only tail of the pinned allocation. No reserved ZAP memory
+  access, secure calls or authentication. The ring holds 312 words for
+  two markers and 16 rows of 16 pixels in the result page. This is a
+  memory-write workload. No commands are submitted.
+  With empty SMRs and cold CP registers, the probe writes SQE base, ring
+  base and ring control, reads them back and attempts reverse restoration.
+  An unexpected CP state, isolation loss or failed readback stops the test.
+  It never writes CP_SQE_CNTL, RPTR or WPTR. A stalled MMIO access can
+  prevent cleanup. Reboot after every probe.
+  `./tools/build_adreno.sh` builds both phone images and checks their
+  decompressed firmware contents. See SDCARD-BOOT.md for boot commands.
+  `tools/adreno_preflight_tests.rs` exercises the register transaction,
+  real local firmware where available, a software table walk and the PM4
+  output model. These tests do not establish device-side memory access.
+  Release image SHA-256 values for the first local builds are
+  `cda0fca6b10156f81006dfe90e0f433de5643f5cffcee92073e31ffd5b40fdec`
+  for SQE v2 and
+  `464ca0c268fe3a6894365b5cb6fd34a94c100256aae5611b192a5f5ddc56b5ec`
+  for preflight v1.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture
@@ -750,7 +780,8 @@ This is an early kernel, **not a complete operating system yet**.
   reference 32 KiB ring control value (`0x20c`, plus `NO_UPDATE` without extended
   APRIV). It validates alignment, overflow and ring/shadow overlap, and never
   emits the SQE-enable write. Six host tests cover the exact XML offsets,
-  controls, write ordering and invalid layouts; no hardware write is performed.
+  controls, write ordering and invalid layouts. The opt-in preflight probe
+  uses the plan for the isolated register test described above.
 - A pure Adreno-SMMU plan records the exact SM6225 DT descriptors for GPU SIDs
   0, 1 and 2, decodes SMR/S2CR validity and translation/bypass/fault routing,
   and bounds mapping/context reads to the 64-KiB device window using the layout
@@ -765,7 +796,7 @@ This is an early kernel, **not a complete operating system yet**.
   `.b01` and `.b02` segments are also present in the reference firmware tree;
   the DTS reserves 8 KiB at `0x55b15000`. Six host tests cover prefix stripping,
   native and patched versions, malformed lengths and the firmware/region names.
-  No firmware has been copied to GPU memory or loaded, and TrustZone/PAS image
+  SQE staging is opt-in. TrustZone/PAS image
   authentication is not implemented (the separate probe only queries its
   availability). A bounded ELF32/MDT parser also validated
   the actual signed zap image on the host: entry `0x5000`, three program headers,

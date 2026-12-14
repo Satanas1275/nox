@@ -192,8 +192,23 @@ pub enum RouteError {
     Target(u64),
     Match(u64),
     Fault,
-    Detach(u64),
-    Restore(u64),
+}
+
+#[cfg(any(test, feature = "rpm_gpu_route_probe"))]
+#[derive(Debug, PartialEq)]
+pub enum Cleanup {
+    Untouched,
+    StillMatched(u64),
+    DetachedPending(u64),
+    Restored,
+}
+
+#[cfg(any(test, feature = "rpm_gpu_route_probe"))]
+#[derive(Debug, PartialEq)]
+pub struct RouteReport {
+    pub active: Result<(), RouteError>,
+    pub cleanup: Cleanup,
+    pub clean: bool,
 }
 
 /// Group 0 only, legacy SMR mode. The Topaz DT masks SID bit 0.
@@ -205,7 +220,7 @@ pub fn route_test(
     read: impl Fn(u64) -> u64,
     write: impl Fn(u64, u64),
     settle: impl FnOnce(),
-) -> Result<(), RouteError> {
+) -> RouteReport {
     const SMR: u64 = 0x800;
     const S2CR: u64 = 0xc00;
     const FIELDS: u64 = 0x030300ff; // PRIVCFG, TYPE, CBNDX
@@ -222,7 +237,11 @@ pub fn route_test(
     };
     let saved = read(S2CR);
     if saved & FIELDS != 0x200ff || read(SMR) != 0 || !ready() {
-        return Err(RouteError::Preconditions);
+        return RouteReport {
+            active: Err(RouteError::Preconditions),
+            cleanup: Cleanup::Untouched,
+            clean: clean(),
+        };
     }
     write(S2CR, saved & !FIELDS);
     let target = read(S2CR);
@@ -246,19 +265,28 @@ pub fn route_test(
         write(SMR, 0);
         result
     };
+    // A failed FAULT write must not hide an earlier match failure.
+    // Never attempt another destination while the match could be live.
     let detached = read(SMR);
-    if detached != 0 {
-        return Err(RouteError::Detach(detached));
+    let cleanup = if detached != 0 {
+        Cleanup::StillMatched(detached)
+    } else {
+        write(S2CR, saved);
+        let restored = read(S2CR);
+        let final_smr = read(SMR);
+        if final_smr != 0 {
+            Cleanup::StillMatched(final_smr)
+        } else if restored & FIELDS != saved & FIELDS {
+            Cleanup::DetachedPending(restored)
+        } else {
+            Cleanup::Restored
+        }
+    };
+    RouteReport {
+        active: result,
+        cleanup,
+        clean: clean(),
     }
-    write(S2CR, saved);
-    let restored = read(S2CR);
-    if restored & FIELDS != saved & FIELDS {
-        return Err(RouteError::Restore(restored));
-    }
-    if !clean() {
-        return Err(RouteError::Fault);
-    }
-    result
 }
 
 #[cfg(not(test))]
@@ -290,7 +318,34 @@ pub fn probe() {
             return;
         }
         fb_println!("[ OK ] SQE 206 staged RO at 0x40030000");
+        #[cfg(feature = "rpm_gpu_preflight_probe")]
+        {
+            // Last 32 KiB of the second allocation half are CPU-only.
+            let plan = super::adreno_preflight::stage_zap(
+                include_bytes!(env!("NOX_ZAP_MDT")),
+                include_bytes!(env!("NOX_ZAP_SEGMENT")),
+                &mut storage[32768..],
+                base + BYTES as u64 + 32768,
+            );
+            let Some(plan) = plan else {
+                fb_println!("[STOP] ZAP layout");
+                return;
+            };
+            fb_println!(
+                "[ OK ] ZAP staged CPU only {} + {}",
+                plan.metadata_bytes,
+                plan.load_bytes
+            );
+        }
     }
+    #[cfg(feature = "rpm_gpu_preflight_probe")]
+    let len = {
+        if len != 4 || !super::adreno_preflight::pattern(mem) {
+            fb_println!("[STOP] PM4 pattern");
+            return;
+        }
+        super::adreno_preflight::PACKET_WORDS
+    };
     let ctr: u64;
     unsafe { core::arch::asm!("mrs {}, ctr_el0",out(reg)ctr) };
     let line = 4usize << ((ctr >> 16) & 15);
@@ -330,6 +385,17 @@ pub fn probe() {
             fb_println!("[DONE] CB0 enabled, unrouted. Sync polls={}", n);
             #[cfg(feature = "rpm_gpu_route_probe")]
             {
+                #[cfg(feature = "rpm_gpu_preflight_probe")]
+                if !super::adreno_preflight::pattern_valid(mem) {
+                    fb_println!("[STOP] PM4 changed");
+                    return;
+                }
+                #[cfg(feature = "rpm_gpu_preflight_probe")]
+                if !super::adreno_preflight::probe(|| {
+                    isolated() && enabled(read(CB)) && read(0x48) == 0 && fsr_clean(read(CB + 0x58))
+                }) {
+                    return;
+                }
                 fb_println!("[ .. ] Group 0 SID0/1 to CB0 then detach");
                 // No framebuffer logging while the stream match is live.
                 let result = route_test(
@@ -346,9 +412,16 @@ pub fn probe() {
                     read(sm::SMR),
                     read(sm::S2CR)
                 );
-                match result {
-                    Ok(()) => fb_println!("[DONE] SID0/1 route read back and detached"),
-                    Err(e) => fb_println!("[STOP] Route {:?}", e),
+                fb_println!("SID pair {:?} faults clear={}", result.active, result.clean);
+                fb_println!("Cleanup {:?}", result.cleanup);
+                match (result.active, result.cleanup, result.clean) {
+                    (Ok(()), Cleanup::Restored, true) => {
+                        fb_println!("[DONE] SID pair verified and restored")
+                    }
+                    (Ok(()), Cleanup::DetachedPending(_), true) if isolated() => {
+                        fb_println!("[WARN] SID pair verified. Detached only")
+                    }
+                    _ => fb_println!("[STOP] Check route and cleanup above"),
                 }
             }
         }

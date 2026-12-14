@@ -13,6 +13,8 @@ pub mod adreno_pm4;
 pub mod adreno_smmu_plan;
 #[cfg(feature = "rpm_gpu_vm_probe")]
 pub mod adreno_vm;
+#[cfg(feature = "rpm_gpu_preflight_probe")]
+pub mod adreno_preflight;
 #[cfg(feature = "rpm_gpu_smmu_probe")]
 pub mod adreno_smmu_probe;
 pub mod adreno_zap_plan;
