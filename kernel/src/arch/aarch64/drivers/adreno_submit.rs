@@ -85,6 +85,7 @@ pub enum Error {
 
 pub trait Device {
     fn report_rb(&self, _delta: [u32; 9]) {}
+    fn report_dest(&self, _regs: &[u32]) {}
     fn report_fences(&self, _color: u32, _uche: u32) {}
     fn gpu(&self, word: u32) -> u32;
     fn set_gpu(&self, word: u32, value: u32);
@@ -223,6 +224,33 @@ pub fn run_profile(
         let got = d.gpu(reg);
         if got != value {
             return Err(Error::Register(reg, got));
+        }
+    }
+    // Linux a6xx_hw_init and a6xx_catalog.c: A610 has 128+4 KiB
+    // of GMEM. Program the UCHE windows before routing any stream.
+    log("A610 UCHE ranges");
+    const TRAP: u64 = 0x1_ffff_ffff_f000;
+    const GMEM: u64 = 0x10_0000;
+    for (reg, addr) in [
+        (0xe05, TRAP + 0xfc0),
+        (0xe09, TRAP),
+        (0xe07, TRAP),
+        (0xe0b, GMEM),
+        (0xe0d, GMEM + 132 * 1024 - 1),
+    ] {
+        d.set_gpu(reg, addr as u32);
+        d.set_gpu(reg + 1, (addr >> 32) as u32);
+        // Only require the GMEM page bounds. The upper UCHE windows
+        // use implementation-specific address widths.
+        if reg >= 0xe0b {
+            let lo = d.gpu(reg);
+            let hi = d.gpu(reg + 1);
+            if lo >> 12 != (addr as u32) >> 12 {
+                return Err(Error::Register(reg, lo));
+            }
+            if hi != 0 {
+                return Err(Error::Register(reg + 1, hi));
+            }
         }
     }
     // Linux a6xx_gpu.c writes BIT(7)|1 but reads UCHE_CLIENT_PF as a
@@ -388,6 +416,10 @@ pub fn probe(base: u64) {
         unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
     }
     impl Device for Hardware {
+        fn report_dest(&self, r: &[u32]) {
+            fb_println!("A2D info={:#x} base={:#x}/{:#x}", r[0], r[2], r[1]);
+            fb_println!("Pitch={} TL={:#x} BR={:#x}", r[3], r[4], r[5]);
+        }
         fn report_fences(&self, color: u32, uche: u32) {
             fb_println!("Fences color={} UCHE={}", color, uche);
         }

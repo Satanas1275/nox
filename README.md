@@ -852,6 +852,15 @@ This is an early kernel, **not a complete operating system yet**.
   faults. Submit v9 accepts exactly 1 or 0x81 here with a single write.
   Other UCHE setup checks remain exact. On a CB0 fault the probe also
   prints FSYNR1 and the raw UCHE client value.
+- Topaz v9 reached both fences at 658 with 64 CCU 2D reads and writes,
+  256 RB pixels and all 256 seed words intact. Submit v10 follows local
+  Linux a6xx_hw_init and a6xx_catalog.c for the UCHE write, trap and
+  write-through boundaries and GMEM range 0x100000 through 0x120fff.
+  Only GMEM page bounds are checked on readback. Two CP_REG_TO_MEM
+  packets following the clear copy RB destination and GRAS corner
+  registers into words 416 through 421 of the existing result page.
+  Verify those words at 666 and retain them through 709 and 895. No
+  additional SMMU mapping. Hardware readback and output remain unverified.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

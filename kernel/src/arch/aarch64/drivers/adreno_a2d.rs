@@ -14,7 +14,7 @@ const SEED: u32 = 0xa55ac33c;
 const PRIME: u32 = FINAL + 259 + 3;
 const UCHE_FENCE: u32 = FENCE + 64;
 const DRAIN: u32 = 7;
-pub const CLEAR: u32 = PRIME + 56 + 7 + 2 + 1 + DRAIN;
+pub const CLEAR: u32 = PRIME + 56 + 7 + 2 + 1 + DRAIN + 8;
 pub const OUTLINE: u32 = CLEAR + 36 + DRAIN;
 pub const END: u32 = OUTLINE + 13 * 13 + 10 + DRAIN;
 const GREEN: u32 = 0xff40e0b0;
@@ -43,6 +43,9 @@ fn finish(e: &mut Encoder, target: u32) -> Result<(), EncodeError> {
     e.flush_uche(UCHE_FENCE as u64, target)?;
     e.wait_for_idle()?;
     e.wait_for_me()?;
+    if target == CLEAR {
+        e.snapshot_a2d(vm::RESULT + 416 * 4)?;
+    }
     e.where_am_i(vm::RESULT)
 }
 
@@ -101,6 +104,8 @@ pub fn expected(i: usize, target: u32) -> u32 {
         0 => target,
         64..=319 => tile::pixel((i - 64) % 16, (i - 64) / 16),
         384 | 400 if target > PRIME => target,
+        // Preserve the first clear snapshot across both later batches.
+        416..=421 if target >= CLEAR => [0x30, DST, 0, 1, 0, 0x000f000f][i - 416],
         512..=767 if target == PRIME => SEED,
         512..=767 if target != FINAL => {
             let x = i % 16;
@@ -156,15 +161,22 @@ pub fn draw(
             // retry a submission or tolerate changes outside the surface.
             if attempt == 99
                 || page.iter().enumerate().any(|(i, &v)| {
-                    !matches!(i, 384 | 400) && !(512..768).contains(&i) && v != expected(i, target)
+                    !matches!(i, 384 | 400)
+                        && !(target == CLEAR && (416..422).contains(&i))
+                        && !(512..768).contains(&i)
+                        && v != expected(i, target)
                 })
                 || (page[384] == expected(384, target)
                     && page[400] == expected(400, target)
+                    && (416..422).all(|i| page[i] == expected(i, target))
                     && (512..768).all(|i| page[i] == expected(i, target)))
             {
                 break;
             }
             d.delay();
+        }
+        if target == CLEAR {
+            d.report_dest(&page[416..422]);
         }
         if target != PRIME {
             d.report_fences(page[384], page[400]);

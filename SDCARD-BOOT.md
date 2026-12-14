@@ -759,7 +759,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v9.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v10.img
 ```
 
 Sur le téléphone, la v3 a confirmé ME_INIT et WHERE_AM_I au premier
@@ -806,13 +806,24 @@ conserve l’écriture 0x81 et accepte pour ce seul registre la relecture
 0x01 observée sur la photo ou 0x81. Vérifier la ligne UCHE CLIENT PF.
 Les deux marqueurs restent à tester sur le téléphone.
 
-| Pointeur attendu | Contrôle de la v9 |
+Sur la photo de la v9, les deux marqueurs valent 658. Le CCU indique
+64 demandes de lecture et 64 d’écriture, le RB compte 256 pixels et les
+256 témoins restent intacts. Le compteur GMEM seul ne localise pas les données.
+
+La v10 programme les plages UCHE et GMEM de l’A610 avant de raccorder
+les flux. Après le premier remplissage, CP_REG_TO_MEM copie six registres
+dans les mots 416 à 421. Relever A2D INFO, BASE, PITCH, TL et BR.
+On attend 0x30, 0x0/0x40020800, 1 (64 octets), 0 et 0xf000f.
+Une différence peut aussi provenir du mécanisme de relecture.
+Si la sonde bloque plus tôt, photographier la dernière ligne visible.
+
+| Pointeur attendu | Contrôle de la v10 |
 |---|---|
 | 323 | N obtenu par transfert de valeurs explicites |
 | 585 | Surface témoin vérifiée en mémoire |
-| 658 | Carré sombre produit par un remplissage A2D |
-| 701 | O carré obtenu par deux rectangles imbriqués |
-| 887 | X formé de douze blocs de 2 × 2 pixels après effacement |
+| 666 | Carré sombre produit par un remplissage A2D |
+| 709 | O carré obtenu par deux rectangles imbriqués |
+| 895 | X formé de douze blocs de 2 × 2 pixels après effacement |
 
 Photographier depuis « RB and CCU counters » ou depuis « UCHE setup »
 si l’arrêt survient plus tôt. Les lignes CCU indiquent les cycles actifs,
@@ -849,19 +860,19 @@ Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
 et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
 d’attribuer la faute avec certitude aux permissions d’exécution.
 
-Conserver le profil strict pour ce test. Si la v9 atteint le vingtième
+Conserver le profil strict pour ce test. Si la v10 atteint le vingtième
 contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v8.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v9.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.
 Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
 paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
-arrêt de la v9, conserver le relevé pour diagnostic.
+arrêt de la v10, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
