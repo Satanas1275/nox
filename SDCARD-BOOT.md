@@ -759,7 +759,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v2.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v3.img
 ```
 
 Cette image expérimentale démarre le SQE et publie une seule fois les
@@ -767,7 +767,7 @@ Cette image expérimentale démarre le SQE et publie une seule fois les
 Les flux 0 et 1 restent raccordés à CB0 après publication de la route.
 La sonde peut bloquer. Revenir manuellement en fastboot après le relevé.
 
-Photographier depuis « CP setup » jusqu’aux dernières lignes. En cas de
+Photographier depuis « VM root » jusqu’aux dernières lignes. En cas de
 blocage, conserver la dernière adresse affichée. Le succès attendu est
 « CP shadow confirmed » avec RPTR, WPTR et SHADOW à 12. SHADOW correspond à
 la page de résultat écrite par le GPU. Un compteur actif ou des pointeurs
@@ -779,12 +779,21 @@ configure aussi GBIF puis écrit les deux seuils à la suite. Photographier
 les lignes ROQ et la fin du journal. Les valeurs attendues sont
 `TWO=0x800060 ONE=0x40201b16`.
 
-Si la v2 atteint le vingtième contrôle avec TWO nul et ONE exact, une
+Sur Topaz, le démarrage suivant a atteint le lancement du SQE. La faute
+à 0x40030000 correspond à la première page du firmware, avant publication
+du pointeur d’écriture. La v3 autorise la lecture d’instructions GPU sur
+les huit pages SQE en lecture seule. La file et le résultat restent
+non exécutables. Vérifier les lignes « SQE RX » et « L3 first ».
+Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
+et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
+d’attribuer la faute avec certitude aux permissions d’exécution.
+
+Conserver le profil strict pour ce test. Si la v3 atteint le vingtième contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v1.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v2.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.

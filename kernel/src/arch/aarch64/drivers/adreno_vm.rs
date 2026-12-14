@@ -46,10 +46,10 @@ pub fn prepare(base: u64, memory: &mut [u64]) -> Option<usize> {
 
 // Check every table slot, including unused entries and both guard gaps.
 pub fn verify(base: u64, memory: &[u64]) -> bool {
-    verify_layout(base, memory, false)
+    verify_layout(base, memory, false, false)
 }
 
-fn verify_layout(base: u64, memory: &[u64], sqe: bool) -> bool {
+fn verify_layout(base: u64, memory: &[u64], sqe: bool, fetch: bool) -> bool {
     if memory.len() != BYTES / 8 {
         return false;
     }
@@ -58,7 +58,9 @@ fn verify_layout(base: u64, memory: &[u64], sqe: bool) -> bool {
             1 => base + 0x1003,
             512 => base + 0x2003,
             1040..=1047 => (base + 0x4000 + (index - 1040) as u64 * PAGE) | XN | 0xfc3,
-            1072..=1079 if sqe => (base + 0x10000 + (index - 1072) as u64 * PAGE) | XN | 0xfc3,
+            1072..=1079 if sqe => {
+                (base + 0x10000 + (index - 1072) as u64 * PAGE) | 0xfc3 | if fetch { 0 } else { XN }
+            }
             1056 => (base + 0x3000) | XN | 0xf43,
             _ => 0,
         };
@@ -91,7 +93,24 @@ pub fn stage_sqe(base: u64, tables: &mut [u64], storage: &mut [u8], file: &[u8])
     for i in 0..8 {
         tables[2 * WORDS + 48 + i] = (base + (16 + i as u64) * PAGE) | LEAF | RO;
     }
-    verify_layout(base, tables, true) && storage.starts_with(fw.payload())
+    verify_layout(base, tables, true, false) && storage.starts_with(fw.payload())
+}
+
+// Before enabling CB0, permit instruction fetch only from the pinned
+// read-only firmware. Reject any unexpected mapping before touching it.
+#[cfg(any(test, feature = "rpm_gpu_submit_probe"))]
+pub fn enable_fetch(base: u64, tables: &mut [u64]) -> bool {
+    if base == 0
+        || base & 4095 != 0
+        || base > (1u64 << 32) - 2 * BYTES as u64
+        || !verify_layout(base, tables, true, false)
+    {
+        return false;
+    }
+    for entry in &mut tables[1072..1080] {
+        *entry &= !XN;
+    }
+    verify_layout(base, tables, true, true)
 }
 
 // Single ASID, TTBR1 disabled. Never depend on ASIDPNE being retained.
@@ -346,11 +365,16 @@ pub fn probe() {
         }
         super::adreno_preflight::PACKET_WORDS
     };
+    #[cfg(feature = "rpm_gpu_submit_probe")]
+    if !enable_fetch(base, mem) {
+        fb_println!("[STOP] SQE permissions");
+        return;
+    }
     let ctr: u64;
     unsafe { core::arch::asm!("mrs {}, ctr_el0",out(reg)ctr) };
     let line = 4usize << ((ctr >> 16) & 15);
     for addr in (base..base + BYTES as u64 * if SQE { 2 } else { 1 }).step_by(line) {
-        unsafe { core::arch::asm!("dc cvac, {}",in(reg)addr) };
+        unsafe { core::arch::asm!("dc civac, {}",in(reg)addr) };
     }
     unsafe { core::arch::asm!("dsb sy") };
     fb_println!("[ OK ] VM root={:#x} ring={:#x} RO", base, RING);
@@ -358,6 +382,21 @@ pub fn probe() {
     fb_println!("Result={:#x} RW, PM4 staged={} words", RESULT, len);
     #[cfg(feature = "rpm_gpu_submit_probe")]
     fb_println!("Result={:#x} RW. Seed words={}", RESULT, len);
+    #[cfg(feature = "rpm_gpu_submit_probe")]
+    {
+        // CPU readback after clean + invalidate, not evidence of a device walk.
+        let descriptor = |i: usize| unsafe { core::ptr::read_volatile(&mem[i]) };
+        fb_println!("SQE RX L1={:#x} L2={:#x}", descriptor(1), descriptor(512));
+        fb_println!(
+            "L3 first={:#x} last={:#x}",
+            descriptor(1072),
+            descriptor(1079)
+        );
+        if !verify_layout(base, mem, true, true) {
+            fb_println!("[STOP] Table readback");
+            return;
+        }
+    }
     let addr = |off| sm::ADRENO_SMMU_BASE + off;
     let wide = |off| matches!(off, 0x8020 | 0x8028);
     let read = |off| {
@@ -384,7 +423,10 @@ pub fn probe() {
         unsafe { core::arch::asm!("dsb sy") };
     };
     match configure(base, read, write, || timer::busy_wait_us(1)) {
-        Ok(n) if isolated() && verify_layout(base, mem, SQE) => {
+        Ok(n)
+            if isolated()
+                && verify_layout(base, mem, SQE, cfg!(feature = "rpm_gpu_submit_probe")) =>
+        {
             fb_println!("[DONE] CB0 enabled, unrouted. Sync polls={}", n);
             #[cfg(feature = "rpm_gpu_submit_probe")]
             {

@@ -259,6 +259,24 @@ pub fn run_profile(
     Err(Error::Timeout)
 }
 
+// ARM SMMUv2 CB_FSR and CB_FSYNR0. Diagnostic only, never masks faults.
+pub fn syndrome(fsr: u64, syn: u64) -> (&'static str, u64, bool, bool, bool, bool) {
+    let access = match (syn & 0x40 != 0, syn & 0x10 != 0) {
+        (true, false) => "FETCH",
+        (false, false) => "READ",
+        (false, true) => "WRITE",
+        (true, true) => "UNKNOWN",
+    };
+    (
+        access,
+        syn & 3,
+        syn & 0x400 != 0,
+        fsr & 2 != 0,
+        fsr & 4 != 0,
+        fsr & 8 != 0,
+    )
+}
+
 #[cfg(not(test))]
 pub fn probe(base: u64) {
     use super::super::{
@@ -331,14 +349,20 @@ pub fn probe(base: u64) {
         d.gpu(IRQ),
         d.gpu(0x823)
     );
-    fb_println!(
-        "GFSR={:#x} FSR={:#x} FSYNR={:#x}",
-        d.smmu(0x48),
-        d.smmu(0x8058),
-        d.smmu(0x8068)
-    );
-    if !vm::fsr_clean(d.smmu(0x8058)) {
-        fb_println!("Fault VA={:#x} / {:#x}", d.smmu(0x8064), d.smmu(0x8060));
+    let fsr = d.smmu(0x8058);
+    let syn = d.smmu(0x8068);
+    fb_println!("GFSR={:#x} FSR={:#x} FSYNR={:#x}", d.smmu(0x48), fsr, syn);
+    if !vm::fsr_clean(fsr) {
+        let va = (d.smmu(0x8064) << 32) | d.smmu(0x8060);
+        let (access, level, walk, tf, aff, pf) = syndrome(fsr, syn);
+        fb_println!("Fault VA={:#x} {} L{} PTW={}", va, access, level, walk);
+        fb_println!("TF={} AFF={} PF={}", tf, aff, pf);
+        if va >> 21 == u64::from(SQE) >> 21 {
+            // Fixed L3 allocation only. Never dereference a fault address.
+            let slot = (va >> 12) & 511;
+            let pte = unsafe { core::ptr::read_volatile((base + 0x2000 + 8 * slot) as *const u64) };
+            fb_println!("CPU L3 slot={} PTE={:#x}", slot, pte);
+        }
     }
     fb_println!("No ZAP or drawing. Reboot to fastboot");
 }

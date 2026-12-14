@@ -774,11 +774,24 @@ This is an early kernel, **not a complete operating system yet**.
   exactly 20 observations of zero ROQ2 with exact ROQ1. It warns before
   proceeding with an unverified queue size. This may hang the device.
   Neither variant retries a write. Both retain the shadow completion checks.
-  The two local image hashes are
+  The two historical image hashes are
   `ddd0721e5bd3b2eda6017746d98c30512522a74711608a70760bc742613615a7`
   (submit-v2) and
   `0504a7cff8396d75574559db3d56ca1347ea2d2105a89a9c3816c7590831332f`
   (roq-v1).
+- On Topaz the paired ROQ setup reached SQE start. The next context
+  check stopped before WPTR with FAR 0x40030000, FSR 0x406 and FSYNR0
+  0x20043 (OCR). Per Linux arm-smmu.h this suggests an instruction read
+  at L3 with TF and AFF set. PF is clear, so XN alone is unproven.
+  Submit v3 and its optional roq-v2 variant clear XN only for the eight
+  read-only SQE pages before enabling CB0. CPU permissions are unchanged.
+  The ring and writable result remain GPU XN. Staging alone retains XN.
+  After cleaning and invalidating the allocation, the CPU prints the SQE
+  descriptors and checks the layout. With the previous root 0x700c9000,
+  expect L1 0x700ca003, L2 0x700cb003 and L3 slot 48 0x700d9fc3.
+  The root may move between builds. CPU readback cannot prove what the
+  SMMU saw. A fault still stops submission and now includes decoded
+  syndrome fields and the CPU descriptor for faults in the mapped L3 range.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

@@ -84,7 +84,7 @@ impl Device for Model {
             assert_eq!(self.gpu(CP_RB_RPTR_ADDR), 0x40020000);
             assert_eq!(self.gpu(CP_SQE_INSTR_BASE), 0x40030000);
             if self.mode == 5 {
-                self.sm.borrow_mut().insert(0x8058, 0x402);
+                self.sm.borrow_mut().insert(0x8058, 0x406);
             }
         }
         if r == CP_RB_WPTR {
@@ -243,4 +243,51 @@ fn submit_zero_policy() {
         run_profile(&corrupt, BASE, true, |_| {}),
         Err(Error::Thresholds(_))
     ));
+}
+
+#[test]
+fn submit_topaz_fetch_fault() {
+    assert_eq!(
+        syndrome(0x406, 0x20043),
+        ("FETCH", 3, false, true, true, false)
+    );
+    assert_eq!(
+        syndrome(0x408, 0x412),
+        ("WRITE", 2, true, false, false, true)
+    );
+    assert_eq!(syndrome(0x402, 1), ("READ", 1, false, true, false, false));
+    assert!(!adreno_vm::fsr_clean(0x406));
+}
+
+#[test]
+fn submit_only_sqe_executable() {
+    use adreno_vm::*;
+    let base = 0x700c9000;
+    let mut m = vec![0; BYTES / 8];
+    prepare(base, &mut m).unwrap();
+    let mut fw = vec![0x55; 32504];
+    fw[4..8].copy_from_slice(&0x206u32.to_le_bytes());
+    assert!(stage_sqe(base, &mut m, &mut vec![0; BYTES], &fw));
+    for (slot, bit) in [
+        (1, 12),
+        (512, 12),
+        (1072, 10),
+        (1079, 7),
+        (1040, 54),
+        (1056, 53),
+        (1080, 0),
+    ] {
+        let mut bad = m.clone();
+        bad[slot] ^= 1 << bit;
+        let before = bad.clone();
+        assert!(!enable_fetch(base, &mut bad));
+        assert_eq!(bad, before);
+    }
+    let mut expected = m.clone();
+    for i in 0..8 {
+        expected[1072 + i] = 0x700d9fc3 + 4096 * i as u64;
+    }
+    assert!(enable_fetch(base, &mut m));
+    assert_eq!(m, expected);
+    assert!(!enable_fetch(base, &mut m));
 }
