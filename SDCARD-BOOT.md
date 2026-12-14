@@ -759,7 +759,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v10.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v11.img
 ```
 
 Sur le téléphone, la v3 a confirmé ME_INIT et WHERE_AM_I au premier
@@ -817,13 +817,28 @@ On attend 0x30, 0x0/0x40020800, 1 (64 octets), 0 et 0xf000f.
 Une différence peut aussi provenir du mécanisme de relecture.
 Si la sonde bloque plus tôt, photographier la dernière ligne visible.
 
-| Pointeur attendu | Contrôle de la v10 |
+Sur la photo de la v10, les six registres ont les valeurs attendues,
+les deux marqueurs valent 666 et les 256 témoins sont intacts.
+La v11 compare trois opérations dans le même lot. Les compteurs matériels
+couvrent donc l’ensemble du lot. Photographier les lignes BLT, PIXEL,
+CLEAR RGBA, SOLID, COPY, BLEND et les marqueurs.
+
+- SOLID compare 64 pixels de couleur uniforme aux mots 768 à 831.
+- COPY compare 64 pixels aux quatre premières lignes du N aux mots 832 à 895.
+- BLEND compare les 256 pixels du carré sombre. Le mélange utilise les
+  facteurs un pour la source et zéro pour la destination.
+
+Les mots 422 à 427 conservent les contrôles du bloc RB et les composantes
+de la couleur. Même un succès partiel reste visible dans les compteurs
+de correspondance. Les trois résultats doivent être exacts avant le O.
+
+| Pointeur attendu | Contrôle de la v11 |
 |---|---|
 | 323 | N obtenu par transfert de valeurs explicites |
 | 585 | Surface témoin vérifiée en mémoire |
-| 666 | Carré sombre produit par un remplissage A2D |
-| 709 | O carré obtenu par deux rectangles imbriqués |
-| 895 | X formé de douze blocs de 2 × 2 pixels après effacement |
+| 722 | Trois opérations 2D et relecture de douze registres |
+| 765 | O carré obtenu par deux rectangles imbriqués |
+| 951 | X formé de douze blocs de 2 × 2 pixels après effacement |
 
 Photographier depuis « RB and CCU counters » ou depuis « UCHE setup »
 si l’arrêt survient plus tôt. Les lignes CCU indiquent les cycles actifs,
@@ -838,8 +853,8 @@ valeurs ont été remplacées par zéro. En cas d’écart, NONZERO indique comb
 MATCH combien sont exacts et FENCE la valeur du marqueur. La sonde
 effectue au plus 100 relectures par étape sans republier les commandes.
 
-Les trois dernières étapes utilisent CP_BLIT. Les seules données envoyées
-pour chaque rectangle sont les coins et la couleur. La console agrandit
+Les trois dernières étapes utilisent CP_BLIT. Les remplissages utilisent
+des coordonnées et une couleur. La copie utilise le N comme texture. La console agrandit
 la surface relue uniquement après vérification de toute la page. Pour le
 diagnostic, le mot 384 reçoit la confirmation de vidage du cache couleur,
 le mot 400 celle du cache UCHE et les mots 512 à 767 contiennent les pixels A2D. Un arrêt après le N peut
@@ -860,19 +875,19 @@ Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
 et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
 d’attribuer la faute avec certitude aux permissions d’exécution.
 
-Conserver le profil strict pour ce test. Si la v10 atteint le vingtième
+Conserver le profil strict pour ce test. Si la v11 atteint le vingtième
 contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v9.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v10.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.
 Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
 paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
-arrêt de la v10, conserver le relevé pour diagnostic.
+arrêt de la v11, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

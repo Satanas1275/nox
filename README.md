@@ -861,6 +861,17 @@ This is an early kernel, **not a complete operating system yet**.
   registers into words 416 through 421 of the existing result page.
   Verify those words at 666 and retain them through 709 and 895. No
   additional SMMU mapping. Hardware readback and output remain unverified.
+- Topaz v10 confirmed destination 0x40020800, pitch 1, corners 0 and
+  0xf000f, and both fences at 666. All seed words remained unchanged.
+  Submit v11 compares three disjoint writes at 722. A solid strip occupies
+  words 768..831, a nearest copy of four N rows occupies 832..895, and
+  a source-one/destination-zero blended clear uses 512..767. The copy
+  uses the TPL1 linear setup from Mesa Turnip r2d_src_buffer, with pitch
+  encoded in bits 9..23 per a6xx.xml. The six additional readbacks
+  (422..427) capture RB control, pixel operation and four clear channels.
+  Hardware counters aggregate all three operations. Per-path match
+  counts are based on CPU readback. All checks must pass before the O
+  and X at 765 and 951. Hardware validation is pending.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

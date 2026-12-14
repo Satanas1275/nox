@@ -135,11 +135,14 @@ impl<'a> Encoder<'a> {
         self.packet7(0x46, &[4, address as u32, (address >> 32) as u32, value])
     }
 
-    /// CP_REG_TO_MEM, 32-bit words. Only the two A2D state ranges.
+    /// CP_REG_TO_MEM, 32-bit words. Only the four A2D state ranges.
     pub fn snapshot_a2d(&mut self, address: u64) -> Result<(), EncodeError> {
-        validate_address(address, 6)?;
-        self.reserve(8)?;
-        for (reg, count, dst) in [(0x8c17, 4, address), (0x8405, 2, address + 16)] {
+        validate_address(address, 12)?;
+        self.reserve(16)?;
+        for (reg, count, dst) in [
+            (0x8c17, 4, address), (0x8405, 2, address + 16),
+            (0x8c00, 2, address + 24), (0x8c2c, 4, address + 32),
+        ] {
             self.packet7(0x3e, &[reg | (count << 18), dst as u32, (dst >> 32) as u32])?;
         }
         Ok(())

@@ -85,6 +85,7 @@ pub enum Error {
 
 pub trait Device {
     fn report_rb(&self, _delta: [u32; 9]) {}
+    fn report_paths(&self, _solid: usize, _copy: usize, _blend: usize, _a: u32, _b: u32) {}
     fn report_dest(&self, _regs: &[u32]) {}
     fn report_fences(&self, _color: u32, _uche: u32) {}
     fn gpu(&self, word: u32) -> u32;
@@ -416,7 +417,13 @@ pub fn probe(base: u64) {
         unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
     }
     impl Device for Hardware {
+        fn report_paths(&self, solid: usize, copy: usize, blend: usize, a: u32, b: u32) {
+            fb_println!("Solid={}/64 copy={}/64 blend={}/256", solid, copy, blend);
+            fb_println!("Solid first={:#x} copy first={:#x}", a, b);
+        }
         fn report_dest(&self, r: &[u32]) {
+            fb_println!("BLT={:#x} pixel={:#x}", r[6], r[7]);
+            fb_println!("Clear RGBA={:x} {:x} {:x} {:x}", r[8], r[9], r[10], r[11]);
             fb_println!("A2D info={:#x} base={:#x}/{:#x}", r[0], r[2], r[1]);
             fb_println!("Pitch={} TL={:#x} BR={:#x}", r[3], r[4], r[5]);
         }

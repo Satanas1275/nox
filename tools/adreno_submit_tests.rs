@@ -104,9 +104,9 @@ impl Device for Model {
                     0 => 12,
                     12 => 323,
                     323 => 585,
-                    585 => 666,
-                    666 => 709,
-                    709 => 895,
+                    585 => 722,
+                    722 => 765,
+                    765 => 951,
                     _ => panic!(),
                 }
             );
@@ -165,7 +165,7 @@ fn submit_packet() {
     }
     assert_eq!(&words[1..9], &[47, 3, 1 << 29, 0, 0, 0, 0, 0]);
     assert_eq!(&words[10..], &[0x40020000, 0]);
-    assert!(m[2496..6144].iter().all(|&v| v == 0));
+    assert!(m[2524..6144].iter().all(|&v| v == 0));
     m[1536] = 12;
     assert!(!stage(&mut m));
 }
@@ -438,7 +438,7 @@ fn blit_pages() -> [[u32; 1024]; 3] {
     assert_eq!(&words[582..585], &[0x70620002, 0x40020000, 0]);
     let mut i = 585;
     let mut draws = 0;
-    for (batch, end) in [666, 709, 895].into_iter().enumerate() {
+    for (batch, end) in [722, 765, 951].into_iter().enumerate() {
         while i < end {
             let h = words[i];
             i += 1;
@@ -477,6 +477,8 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                     let (slot, count) = match reg {
                         0x8c17 => (416, 4),
                         0x8405 => (420, 2),
+                        0x8c00 => (422, 2),
+                        0x8c2c => (424, 4),
                         _ => panic!(),
                     };
                     assert_eq!(
@@ -505,11 +507,29 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                         assert_eq!(regs[&r], 1);
                     }
                     assert_eq!(regs[&0x8c17], 0x30);
-                    assert_eq!(regs[&0x8c18], 0x40020800);
+                    let offset = match draws {
+                        1 => 768,
+                        2 => 832,
+                        _ => 512,
+                    };
+                    assert_eq!(regs[&0x8c18], 0x40020000 + offset as u32 * 4);
+                    let ctl = if draws == 2 { 0xf03000 } else { 0xf03080 };
+                    assert_eq!(regs[&0x8c01], if draws <= 2 { 0 } else { 0x80041 });
+                    if draws == 2 {
+                        for (j, v) in [0x500030, 0x20010, 0x40020100, 0, 512]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            assert_eq!(regs[&(0xb4c0 + j as u32)], v);
+                        }
+                        for (j, v) in [0, 3840, 0, 768].into_iter().enumerate() {
+                            assert_eq!(regs[&(0x8401 + j as u32)], v);
+                        }
+                    }
                     assert_eq!(regs[&0x8c19], 0);
                     assert_eq!(regs[&0x8c1a], 1);
-                    assert_eq!(regs[&0x8400], 0xf03080);
-                    assert_eq!(regs[&0x8c00], 0xf03080);
+                    assert_eq!(regs[&0x8400], ctl);
+                    assert_eq!(regs[&0x8c00], ctl);
                     let color = u32::from_le_bytes(core::array::from_fn(|j| {
                         u8::try_from(regs[&(0x8c2c + j as u32)]).unwrap()
                     }));
@@ -517,12 +537,17 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                     for y in lo >> 16..=hi >> 16 {
                         for x in lo & 65535..=hi & 65535 {
                             assert!(x < 16 && y < 16);
-                            page[512 + (16 * y + x) as usize] = color;
+                            let idx = (16 * y + x) as usize;
+                            if draws <= 2 {
+                                assert!(idx < 64);
+                            }
+                            page[offset + idx] = if draws == 2 { page[64 + idx] } else { color };
                         }
                     }
                 }
                 0x8601 | 0x8e05 | 0xae01 | 0xb601 | 0xbe05 | 0x9804 | 0xa0f8 | 0x8e01 | 0x8e04
-                | 0x8e07 | 0x8c00 | 0x8400 | 0xacc0 | 0x8c17 | 0x8405 | 0x8c2c => {
+                | 0xb4c0 | 0x8c18 | 0x8e07 | 0x8c00 | 0x8400 | 0xacc0 | 0x8c17 | 0x8405
+                | 0x8c2c => {
                     for (j, &v) in p.iter().enumerate() {
                         regs.insert(op + j as u32, v);
                     }
@@ -531,7 +556,7 @@ fn blit_pages() -> [[u32; 1024]; 3] {
             }
         }
         assert_eq!(i, end);
-        assert_eq!(draws, [1, 3, 16][batch]);
+        assert_eq!(draws, [3, 5, 18][batch]);
         pages[batch] = page;
     }
     pages
@@ -553,6 +578,10 @@ fn submit_a2d_validates_every_batch() {
         Some((1, 64)),
         Some((1, 767)),
         Some((1, 768)),
+        Some((0, 832)),
+        Some((0, 895)),
+        Some((0, 896)),
+        Some((0, 427)),
         Some((1, 1023)),
         Some((2, 512)),
         Some((2, 648)),
@@ -582,9 +611,9 @@ fn submit_a2d_validates_every_batch() {
                     return;
                 }
                 let b = match d.shadow.get() {
-                    666 => 0,
-                    709 => 1,
-                    895 => 2,
+                    722 => 0,
+                    765 => 1,
+                    951 => 2,
                     _ => panic!(),
                 };
                 *p = pages[b];
@@ -606,7 +635,7 @@ fn submit_a2d_validates_every_batch() {
             assert_eq!(d.writes.borrow().len(), 39 + batch);
         } else {
             assert_eq!(r, Ok(()));
-            assert_eq!(shown, [666, 709, 895]);
+            assert_eq!(shown, [722, 765, 951]);
         }
     }
 }
@@ -642,9 +671,9 @@ fn submit_a2d_fence_before_pixels() {
                 }
                 reads += 1;
                 *p = match d.shadow.get() {
-                    666 => pages[0],
-                    709 => pages[1],
-                    895 => pages[2],
+                    722 => pages[0],
+                    765 => pages[1],
+                    951 => pages[2],
                     _ => panic!(),
                 };
                 if late && reads == 4 {
@@ -663,7 +692,7 @@ fn submit_a2d_fence_before_pixels() {
         } else {
             assert_eq!(
                 result,
-                Err(Error::Blit(666, 512, 0xff29172b, 0, [0, 0, 666, 0, 0, 0]))
+                Err(Error::Blit(722, 512, 0xff29172b, 0, [0, 0, 722, 0, 0, 0]))
             );
             assert_eq!((reads, shown), (100, 0));
             assert_eq!(d.writes.borrow().len(), 39);
@@ -727,11 +756,14 @@ fn submit_a2d_seed_distinguishes_untouched_surface() {
                 *p = prime;
                 if prime_fails {
                     p[767] = 0;
-                } else if d.shadow.get() == 666 {
-                    p[0] = 666;
-                    p[384] = 666;
-                    p[400] = 666;
-                    p[416..422].copy_from_slice(&[0x30, 0x40020800, 0, 1, 0, 0xf000f]);
+                } else if d.shadow.get() == 722 {
+                    p[0] = 722;
+                    p[384] = 722;
+                    p[400] = 722;
+                    p[416..428].copy_from_slice(&[
+                        0x30, 0x40020800, 0, 1, 0, 0xf000f, 0xf03080, 0x80041, 0x2b, 0x17, 0x29,
+                        0xff,
+                    ]);
                 }
             },
             |_, _| panic!("invalid surface displayed"),
@@ -747,11 +779,11 @@ fn submit_a2d_seed_distinguishes_untouched_surface() {
             assert_eq!(
                 result,
                 Err(Error::Blit(
-                    666,
+                    722,
                     512,
                     0xff29172b,
                     0xa55ac33c,
-                    [256, 0, 666, 0xa55ac33c, 0xa55ac33c, 256]
+                    [256, 0, 722, 0xa55ac33c, 0xa55ac33c, 256]
                 ))
             );
         }

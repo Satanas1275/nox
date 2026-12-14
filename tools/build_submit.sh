@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-submit}" in
-    submit) tag=submit-v10 ;;
-    roq) tag=roq-v9 ;;
+    submit) tag=submit-v11 ;;
+    roq) tag=roq-v10 ;;
     *) echo "Usage: $0 [submit|roq]" >&2; exit 2 ;;
 esac
 NOX_GPU_PATH="${1:-submit}" ./build.sh sm6225 release
@@ -29,7 +29,8 @@ assert b"Destination seed verified" in kernel and b"RB cycles=" in kernel
 assert b"CCU 2D reads=" in kernel and b"Fences color=" in kernel
 assert b"UCHE CLIENT PF read 1 (Topaz)" in kernel
 assert b"A2D info=" in kernel and b"A610 UCHE ranges" in kernel
-assert (b"WARN ROQ2 zero" in kernel) == (sys.argv[1] == "roq-v9")
+assert b"Solid first=" in kernel and b"Clear RGBA=" in kernel
+assert (b"WARN ROQ2 zero" in kernel) == (sys.argv[1] == "roq-v10")
 PY
 cp build-output/nox-boot.img build-output/nox-boot-rpm-adreno-$tag.img
 cp build-output/nox-kernel-sm6225.elf build-output/nox-kernel-rpm-adreno-$tag.elf

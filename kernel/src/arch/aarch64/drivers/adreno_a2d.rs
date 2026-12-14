@@ -14,9 +14,10 @@ const SEED: u32 = 0xa55ac33c;
 const PRIME: u32 = FINAL + 259 + 3;
 const UCHE_FENCE: u32 = FENCE + 64;
 const DRAIN: u32 = 7;
-pub const CLEAR: u32 = PRIME + 56 + 7 + 2 + 1 + DRAIN + 8;
+pub const CLEAR: u32 = PRIME + 56 + 7 + 2 + 1 + DRAIN + 16 + 48;
 pub const OUTLINE: u32 = CLEAR + 36 + DRAIN;
 pub const END: u32 = OUTLINE + 13 * 13 + 10 + DRAIN;
+const REPLACE: u32 = 1 | (1 << 6) | (1 << 19);
 const GREEN: u32 = 0xff40e0b0;
 pub const WORDS: usize = (END - FINAL) as usize;
 
@@ -75,6 +76,33 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     e.write_registers(0x8c00, &[SOLID, 0])?;
     e.write_registers(0x8400, &[SOLID])?;
     e.write_registers(0xacc0, &[(15 << 12) | (0x30 << 3)])?;
+    // Two disjoint 16x4 controls. Keep the final 512 bytes as guards
+    // and marker. All addresses are within the existing result page.
+    e.write_registers(0x8c17, &[0x30, DST + 1024, 0, 1])?;
+    e.write_registers(0x8405, &[0, 0x3000f])?;
+    e.write_registers(0x8c2c, &LIGHT.to_le_bytes().map(u32::from))?;
+    e.wait_for_idle()?;
+    e.blit_scale()?;
+    e.wait_for_idle()?;
+
+    // Linear nearest copy of the first four rows of the verified N.
+    // TPL1_A2D_SRC_TEXTURE_PITCH uses 64-byte units in bits 9..23.
+    const COPY: u32 = SOLID & !(1 << 7);
+    e.write_registers(0x8c00, &[COPY, 0])?;
+    e.write_registers(0x8400, &[COPY, 0, 15 << 8, 0, 3 << 8])?;
+    e.write_registers(
+        0xb4c0,
+        &[0x500030, 16 | (4 << 15), tile::PIXELS as u32, 0, 1 << 9],
+    )?;
+    e.write_registers(0x8c18, &[DST + 1280, 0])?;
+    e.wait_for_idle()?;
+    e.blit_scale()?;
+    e.wait_for_idle()?;
+
+    // Pixel operation BLENDING, source ONE and destination ZERO for
+    // both RGB and alpha. Keep this state for the outline and X.
+    e.write_registers(0x8c00, &[SOLID, REPLACE])?;
+    e.write_registers(0x8400, &[SOLID])?;
     e.write_registers(0x8c17, &[0x30, DST, 0, 1])?; // pitch in 64-byte units
     rect(&mut e, 0, 0, 16, DARK)?;
     finish(&mut e, CLEAR)?;
@@ -106,6 +134,9 @@ pub fn expected(i: usize, target: u32) -> u32 {
         384 | 400 if target > PRIME => target,
         // Preserve the first clear snapshot across both later batches.
         416..=421 if target >= CLEAR => [0x30, DST, 0, 1, 0, 0x000f000f][i - 416],
+        422..=427 if target >= CLEAR => [0xf03080, REPLACE, 0x2b, 0x17, 0x29, 0xff][i - 422],
+        768..=831 if target >= CLEAR => LIGHT,
+        832..=895 if target >= CLEAR => tile::pixel(i % 16, (i - 832) / 16),
         512..=767 if target == PRIME => SEED,
         512..=767 if target != FINAL => {
             let x = i % 16;
@@ -162,13 +193,16 @@ pub fn draw(
             if attempt == 99
                 || page.iter().enumerate().any(|(i, &v)| {
                     !matches!(i, 384 | 400)
-                        && !(target == CLEAR && (416..422).contains(&i))
+                        && !(target == CLEAR
+                            && ((416..428).contains(&i) || (768..896).contains(&i)))
                         && !(512..768).contains(&i)
                         && v != expected(i, target)
                 })
                 || (page[384] == expected(384, target)
                     && page[400] == expected(400, target)
-                    && (416..422).all(|i| page[i] == expected(i, target))
+                    && (416..428)
+                        .chain(768..896)
+                        .all(|i| page[i] == expected(i, target))
                     && (512..768).all(|i| page[i] == expected(i, target)))
             {
                 break;
@@ -176,7 +210,19 @@ pub fn draw(
             d.delay();
         }
         if target == CLEAR {
-            d.report_dest(&page[416..422]);
+            d.report_dest(&page[416..428]);
+            let count = |start: usize, size: usize| {
+                (start..start + size)
+                    .filter(|&i| page[i] == expected(i, CLEAR))
+                    .count()
+            };
+            d.report_paths(
+                count(768, 64),
+                count(832, 64),
+                count(512, 256),
+                page[768],
+                page[832],
+            );
         }
         if target != PRIME {
             d.report_fences(page[384], page[400]);
