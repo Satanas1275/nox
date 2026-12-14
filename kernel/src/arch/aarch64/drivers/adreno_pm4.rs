@@ -106,7 +106,17 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
 
+    // A6xx Gallium fd6_blitter.cc emit_setup / emit_blit_fini.
+    pub fn prepare_blit(&mut self) -> Result<(), EncodeError> {
+        self.packet7(0x46, &[0x31])?; // CACHE_INVALIDATE
+        self.packet7(0x46, &[0x18])?; // PC_CCU_INVALIDATE_DEPTH
+        self.invalidate_color()?;
+        self.wait_for_idle()?;
+        self.packet7(0x65, &[12]) // RM6_BLIT2DSCALE
+    }
+
     pub fn blit_scale(&mut self) -> Result<(), EncodeError> {
+        self.packet7(0x46, &[0x3f])?; // DEBUG_LABEL
         self.packet7(0x2c, &[3])
     }
 

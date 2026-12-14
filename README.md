@@ -828,6 +828,15 @@ This is an early kernel, **not a complete operating system yet**.
   snapshot. Each batch allows up to 100 snapshots for color visibility
   and fails immediately on guard corruption. Failure diagnostics include
   nonzero and matching pixel counts, fence, center and last pixel.
+- Topaz v6 consumed the clear and its fence at 379, with all pixels
+  still zero. Submit v7 first verifies a full 256-word CP_MEM_WRITE
+  to the A2D destination (585). It stops if the seed or guards differ.
+  The clear (651), O (687) and X (866) use additional cache invalidations,
+  a render marker and debug labels based on
+  [Freedreno fd6_blitter.cc](https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/src/gallium/drivers/freedreno/a6xx/fd6_blitter.cc).
+  Low-word deltas of RB events 23/28/39/40 from a6xx_perfcntrs.xml
+  are diagnostic only. The probe leaves their selectors configured until
+  reboot. No pixel result is inferred from a counter or a fence alone.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

@@ -94,9 +94,10 @@ impl Device for Model {
                 match self.shadow.get() {
                     0 => 12,
                     12 => 323,
-                    323 => 379,
-                    379 => 410,
-                    410 => 562,
+                    323 => 585,
+                    585 => 651,
+                    651 => 687,
+                    687 => 866,
                     _ => panic!(),
                 }
             );
@@ -155,7 +156,7 @@ fn submit_packet() {
     }
     assert_eq!(&words[1..9], &[47, 3, 1 << 29, 0, 0, 0, 0, 0]);
     assert_eq!(&words[10..], &[0x40020000, 0]);
-    assert!(m[2329..6144].iter().all(|&v| v == 0));
+    assert!(m[2481..6144].iter().all(|&v| v == 0));
     m[1536] = 12;
     assert!(!stage(&mut m));
 }
@@ -414,9 +415,14 @@ fn blit_pages() -> [[u32; 1024]; 3] {
     let mut page = emulate_tile();
     let mut pages = [[0; 1024]; 3];
     let mut regs = BTreeMap::<u32, u32>::new();
-    let mut i = 323;
+    assert_eq!(words[323] & 0x7fff, 258);
+    assert_eq!((words[323] >> 16) & 127, 0x3d);
+    assert_eq!(&words[324..326], &[0x40020800, 0]);
+    assert!(words[326..582].iter().all(|&x| x == 0xa55ac33c));
+    assert_eq!(&words[582..585], &[0x70620002, 0x40020000, 0]);
+    let mut i = 585;
     let mut draws = 0;
-    for (batch, end) in [379, 410, 562].into_iter().enumerate() {
+    for (batch, end) in [651, 687, 866].into_iter().enumerate() {
         while i < end {
             let h = words[i];
             i += 1;
@@ -437,7 +443,8 @@ fn blit_pages() -> [[u32; 1024]; 3] {
             i += n;
             match op {
                 0x26 => assert_eq!(n, 0),
-                0x46 if n == 1 => assert_eq!(p, [0x19]),
+                0x65 => assert_eq!(p, [12]),
+                0x46 if n == 1 => assert!(matches!(p[0], 0x18 | 0x19 | 0x31 | 0x3f)),
                 0x46 => {
                     assert_eq!(p, [0x1d, 0x40020600, 0, end as u32]);
                     page[384] = p[3];
@@ -522,10 +529,14 @@ fn submit_a2d_validates_every_batch() {
             &d,
             BASE,
             |p| {
+                if d.shadow.get() == 585 {
+                    *p = prime_page();
+                    return;
+                }
                 let b = match d.shadow.get() {
-                    379 => 0,
-                    410 => 1,
-                    562 => 2,
+                    651 => 0,
+                    687 => 1,
+                    866 => 2,
                     _ => panic!(),
                 };
                 *p = pages[b];
@@ -544,10 +555,10 @@ fn submit_a2d_validates_every_batch() {
         if let Some((batch, i)) = bad {
             assert!(matches!(r,Err(Error::Blit(_,j,_,_,_)) if i==j));
             assert_eq!(shown.len(), batch);
-            assert_eq!(d.writes.borrow().len(), 24 + batch);
+            assert_eq!(d.writes.borrow().len(), 25 + batch);
         } else {
             assert_eq!(r, Ok(()));
-            assert_eq!(shown, [379, 410, 562]);
+            assert_eq!(shown, [651, 687, 866]);
         }
     }
 }
@@ -577,11 +588,15 @@ fn submit_a2d_fence_before_pixels() {
             &d,
             BASE,
             |p| {
+                if d.shadow.get() == 585 {
+                    *p = prime_page();
+                    return;
+                }
                 reads += 1;
                 *p = match d.shadow.get() {
-                    379 => pages[0],
-                    410 => pages[1],
-                    562 => pages[2],
+                    651 => pages[0],
+                    687 => pages[1],
+                    866 => pages[2],
                     _ => panic!(),
                 };
                 if !late || reads <= 3 {
@@ -597,10 +612,90 @@ fn submit_a2d_fence_before_pixels() {
         } else {
             assert_eq!(
                 result,
-                Err(Error::Blit(379, 512, 0xff29172b, 0, [0, 0, 379, 0, 0]))
+                Err(Error::Blit(651, 512, 0xff29172b, 0, [0, 0, 651, 0, 0, 0]))
             );
             assert_eq!((reads, shown), (100, 0));
-            assert_eq!(d.writes.borrow().len(), 24);
+            assert_eq!(d.writes.borrow().len(), 25);
+        }
+    }
+}
+
+fn prime_page() -> [u32; 1024] {
+    let mut page = emulate_tile();
+    page[0] = 585;
+    page[512..768].fill(0xa55ac33c);
+    page
+}
+#[test]
+fn submit_rb_counters() {
+    let d = Model::new(0);
+    assert!(a2d::setup_counters(&d));
+    assert_eq!(
+        *d.writes.borrow(),
+        [
+            (0x500, 1),
+            (0x8e10, 23),
+            (0x8e11, 28),
+            (0x8e12, 39),
+            (0x8e13, 40)
+        ]
+    );
+    let d = Model::new(0);
+    d.drop.set(2);
+    assert!(!a2d::setup_counters(&d));
+}
+
+#[test]
+fn submit_a2d_seed_distinguishes_untouched_surface() {
+    for prime_fails in [false, true] {
+        let d = Model::new(0);
+        d.run().unwrap();
+        transfer(
+            &d,
+            BASE,
+            |p| {
+                if d.shadow.get() == 12 {
+                    p[0] = 12
+                } else {
+                    *p = emulate_tile()
+                }
+            },
+            &mut [0; 256],
+        )
+        .unwrap();
+        let prime = prime_page();
+        let result = a2d::draw(
+            &d,
+            BASE,
+            |p| {
+                *p = prime;
+                if prime_fails {
+                    p[767] = 0;
+                } else if d.shadow.get() == 651 {
+                    p[0] = 651;
+                    p[384] = 651;
+                }
+            },
+            |_, _| panic!("invalid surface displayed"),
+            |_| {},
+        );
+        if prime_fails {
+            assert_eq!(d.shadow.get(), 585);
+            assert!(matches!(
+                result,
+                Err(Error::Blit(585, 767, 0xa55ac33c, 0, _))
+            ));
+        } else {
+            assert_eq!(
+                result,
+                Err(Error::Blit(
+                    651,
+                    512,
+                    0xff29172b,
+                    0xa55ac33c,
+                    [256, 0, 651, 0xa55ac33c, 0xa55ac33c, 256]
+                ))
+            );
         }
     }
 }

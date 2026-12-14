@@ -10,9 +10,11 @@ const DST: u32 = vm::RESULT as u32 + 0x800;
 const FENCE: u32 = vm::RESULT as u32 + 0x600;
 const DARK: u32 = 0xff29172b;
 const LIGHT: u32 = 0xff62d6ff;
-pub const CLEAR: u32 = FINAL + 19 + 37;
-pub const OUTLINE: u32 = CLEAR + 31;
-pub const END: u32 = OUTLINE + 13 * 11 + 9;
+const SEED: u32 = 0xa55ac33c;
+const PRIME: u32 = FINAL + 259 + 3;
+pub const CLEAR: u32 = PRIME + 56 + 7 + 2 + 1;
+pub const OUTLINE: u32 = CLEAR + 36;
+pub const END: u32 = OUTLINE + 13 * 13 + 10;
 const GREEN: u32 = 0xff40e0b0;
 pub const WORDS: usize = (END - FINAL) as usize;
 
@@ -31,6 +33,7 @@ fn rect(e: &mut Encoder, x: u32, y: u32, size: u32, color: u32) -> Result<(), En
 
 fn finish(e: &mut Encoder, target: u32) -> Result<(), EncodeError> {
     // PC_CCU_FLUSH_COLOR_TS writes a distinct value to the result page.
+    e.wait_for_idle()?;
     e.flush_color(FENCE as u64, target)?;
     e.wait_for_idle()?;
     e.where_am_i(vm::RESULT)
@@ -38,6 +41,12 @@ fn finish(e: &mut Encoder, target: u32) -> Result<(), EncodeError> {
 
 pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     let mut e = Encoder::new(buf);
+    // Establish a known nonzero baseline on the exact blit destination.
+    e.memory_write(DST as u64, &[SEED; 256])?;
+    e.where_am_i(vm::RESULT)?;
+    if e.len() != (PRIME - FINAL) as usize {
+        return Err(EncodeError::Full);
+    }
     e.wait_for_idle()?;
     // Linux a6xx_hw_init address modes for the 2D pipeline.
     for reg in [0x8601, 0x8e05, 0xae01, 0xb601, 0xbe05] {
@@ -49,9 +58,9 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     e.write_registers(0xa0f8, &[0])?;
     e.write_registers(0x8e01, &[1])?;
     e.write_registers(0x8e04, &[0x04100000])?;
+    e.prepare_blit()?;
     // One CCU, sysmem layout, color cache at 64 KiB, fast clear off.
     e.write_registers(0x8e07, &[0x08000001])?;
-    e.invalidate_color()?; // PC_CCU_INVALIDATE_COLOR
     const SOLID: u32 = (15 << 20) | (0x30 << 8) | (1 << 7);
     e.write_registers(0x8c00, &[SOLID, 0])?;
     e.write_registers(0x8400, &[SOLID])?;
@@ -84,7 +93,8 @@ pub fn expected(i: usize, target: u32) -> u32 {
     match i {
         0 => target,
         64..=319 => tile::pixel((i - 64) % 16, (i - 64) / 16),
-        384 if target != FINAL => target,
+        384 if target > PRIME => target,
+        512..=767 if target == PRIME => SEED,
         512..=767 if target != FINAL => {
             let x = i % 16;
             let y = (i - 512) / 16;
@@ -111,7 +121,8 @@ pub fn draw(
 ) -> Result<(), Error> {
     let mut page = [0; 1024];
     for (prev, target, label) in [
-        (FINAL, CLEAR, "A2D clear"),
+        (FINAL, PRIME, "Prime A2D destination"),
+        (PRIME, CLEAR, "A2D clear"),
         (CLEAR, OUTLINE, "A2D nested rectangles"),
         (OUTLINE, END, "A2D X blocks"),
     ] {
@@ -125,7 +136,12 @@ pub fn draw(
         {
             return Err(Error::Context);
         }
+        let before = counters(d);
         publish(d, base, target)?;
+        let after = counters(d);
+        if target != PRIME {
+            d.report_rb(core::array::from_fn(|i| after[i].wrapping_sub(before[i])));
+        }
         for attempt in 0..100 {
             snapshot(&mut page);
             live(d, base)?;
@@ -136,7 +152,8 @@ pub fn draw(
                     .iter()
                     .enumerate()
                     .any(|(i, &v)| i != 384 && !(512..768).contains(&i) && v != expected(i, target))
-                || (page[384] == target && (512..768).all(|i| page[i] == expected(i, target)))
+                || (page[384] == expected(384, target)
+                    && (512..768).all(|i| page[i] == expected(i, target)))
             {
                 break;
             }
@@ -161,11 +178,37 @@ pub fn draw(
                         page[384],
                         page[648],
                         page[767],
+                        values.iter().filter(|&&v| v == SEED).count() as u32,
                     ],
                 ));
             }
         }
-        show(target, &page[512..768]);
+        if target == PRIME {
+            log("Destination seed verified");
+        } else {
+            show(target, &page[512..768]);
+        }
     }
     Ok(())
+}
+
+// Linux a6xx_perfcntrs.xml RB 2D alive, valid pixels, input and
+// destination transactions. Diagnostics only, sampled as low 32-bit deltas.
+pub fn setup_counters(d: &impl Device) -> bool {
+    d.set_gpu(0x500, 1);
+    if d.gpu(0x500) & 1 == 0 {
+        return false;
+    }
+    for (i, event) in [23, 28, 39, 40].into_iter().enumerate() {
+        let reg = 0x8e10 + i as u32;
+        d.set_gpu(reg, event);
+        if d.gpu(reg) != event {
+            return false;
+        }
+    }
+    true
+}
+
+fn counters(d: &impl Device) -> [u32; 4] {
+    core::array::from_fn(|i| d.gpu(0x4d6 + 2 * i as u32))
 }

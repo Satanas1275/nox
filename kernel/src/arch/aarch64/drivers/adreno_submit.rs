@@ -80,10 +80,11 @@ pub enum Error {
     Timeout,
     UnexpectedShadow(u32),
     ResultWord(usize, u32),
-    Blit(u32, usize, u32, u32, [u32; 5]),
+    Blit(u32, usize, u32, u32, [u32; 6]),
 }
 
 pub trait Device {
+    fn report_rb(&self, _delta: [u32; 4]) {}
     fn gpu(&self, word: u32) -> u32;
     fn set_gpu(&self, word: u32, value: u32);
     fn smmu(&self, offset: u64) -> u64;
@@ -366,6 +367,15 @@ pub fn probe(base: u64) {
         unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
     }
     impl Device for Hardware {
+        fn report_rb(&self, [alive, pixels, input, dst]: [u32; 4]) {
+            fb_println!(
+                "RB cycles={} pixels={} in={} dst={}",
+                alive,
+                pixels,
+                input,
+                dst
+            );
+        }
         fn gpu(&self, word: u32) -> u32 {
             read32(0x05900000 + u64::from(mmio_offset(word).unwrap()))
         }
@@ -433,11 +443,15 @@ pub fn probe(base: u64) {
                         );
                         fb_println!("[DONE] A2D verified WPTR={} fence OK", target);
                     };
+                    fb_println!("[ .. ] RB 2D counters");
+                    if !a2d::setup_counters(&d) {
+                        fb_println!("[WARN] RB counters unconfirmed");
+                    }
                     match a2d::draw(&d, base, snapshot, show, |s| fb_println!("[ .. ] {}", s)) {
                         Ok(()) => fb_println!("[DONE] A2D O and X verified. CPU display copy"),
-                        Err(Error::Blit(t, i, w, v, [nz, matched, fence, center, last])) => {
+                        Err(Error::Blit(t, i, w, v, [nz, matched, fence, center, last, seed])) => {
                             fb_println!("A2D nonzero={} match={} fence={}", nz, matched, fence);
-                            fb_println!("Center={:#x} last={:#x}", center, last);
+                            fb_println!("Seed={} center={:#x} last={:#x}", seed, center, last);
                             fb_println!("[STOP] A2D {} word {} want {:#x} got {:#x}", t, i, w, v)
                         }
                         Err(e) => fb_println!("[STOP] A2D {:?}", e),

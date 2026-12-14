@@ -759,7 +759,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v6.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v7.img
 ```
 
 Sur le téléphone, la v3 a confirmé ME_INIT et WHERE_AM_I au premier
@@ -790,14 +790,26 @@ La v6 prépare aussi les modes d’adressage des blocs graphiques et les
 registres PC, VFD et RB. Le N reste visible après un échec A2D. Photographier
 les motifs en haut à droite et les dernières lignes du journal.
 
-| Pointeur attendu | Contrôle de la v6 |
+La v6 a atteint 379 avec le marqueur attendu et les 256 pixels à zéro.
+La v7 commence par écrire puis vérifier 256 fois 0xa55ac33c à la destination
+exacte du remplissage. Elle ajoute les invalidations de cache, le mode
+BLIT2DSCALE, un événement DEBUG_LABEL par rectangle et une attente avant
+le vidage couleur. Le N reste le témoin du premier transfert.
+
+| Pointeur attendu | Contrôle de la v7 |
 |---|---|
 | 323 | N obtenu par transfert de valeurs explicites |
-| 379 | Carré sombre produit par un remplissage A2D |
-| 410 | O carré obtenu par deux rectangles imbriqués |
-| 562 | X formé de douze blocs de 2 × 2 pixels après effacement |
+| 585 | Surface témoin vérifiée en mémoire |
+| 651 | Carré sombre produit par un remplissage A2D |
+| 687 | O carré obtenu par deux rectangles imbriqués |
+| 866 | X formé de douze blocs de 2 × 2 pixels après effacement |
 
-En cas d’écart, NONZERO indique combien des 256 pixels sont non nuls,
+Photographier depuis « RB 2D counters ». La ligne RB donne les variations
+des compteurs de cycles 2D, pixels valides et transactions en entrée et
+en sortie. Les interpréter avec prudence, surtout en cas de WARN.
+Au premier remplissage, SEED=256 indique que la surface relue conserve
+toutes les valeurs témoins. SEED=0 avec NONZERO=0 indique que les 256
+valeurs ont été remplacées par zéro. En cas d’écart, NONZERO indique combien des 256 pixels sont non nuls,
 MATCH combien sont exacts et FENCE la valeur du marqueur. La sonde
 effectue au plus 100 relectures par étape sans republier les commandes.
 
@@ -823,19 +835,19 @@ Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
 et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
 d’attribuer la faute avec certitude aux permissions d’exécution.
 
-Conserver le profil strict pour ce test. Si la v6 atteint le vingtième
+Conserver le profil strict pour ce test. Si la v7 atteint le vingtième
 contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v5.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v6.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.
 Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
 paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
-arrêt de la v6, conserver le relevé pour diagnostic.
+arrêt de la v7, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
