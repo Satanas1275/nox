@@ -803,6 +803,21 @@ This is an early kernel, **not a complete operating system yet**.
   supplies literal pixels and presents the verified GPU copy at 8x
   scale in the header. This tests CP transfers, without shaders or
   rasterization. No framebuffer mapping is exposed to the GPU.
+- Topaz v4 displayed the N with all 256 pixels and guards verified,
+  shadow/RPTR/WPTR 323, IRQ and GFSR zero, FSR format only. Submit v5
+  attempts two additional batches with the same SMMU mappings. The first
+  clears a linear 16x16 RGBA8 surface at 0x40020800 with CP_BLIT.
+  The second overlays two solid rectangles forming a square O. Each
+  requires a color flush event writing the batch target to 0x40020600,
+  WHERE_AM_I, idle pointers at 360 then 391, and exact 4 KiB readback
+  including the original N. Only the CPU presents verified results.
+  No shaders, ZAP or direct scanout. The A610 CCU layout and blit state
+  remain experimental. The host decoder checks packet boundaries, parity,
+  registers, destination bounds and pixel results, without modeling CCU timing.
+  Register definitions come from Linux msm/registers/adreno/a6xx.xml
+  and adreno_pm4.xml. See also Mesa Turnip
+  [r2d_setup_common and r2d_run](https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/src/freedreno/vulkan/tu_clear_blit.cc)
+  and [emit_rb_ccu_cntl](https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/src/freedreno/vulkan/tu_cmd_buffer.cc).
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-submit}" in
-    submit) tag=submit-v4 ;;
-    roq) tag=roq-v3 ;;
+    submit) tag=submit-v5 ;;
+    roq) tag=roq-v4 ;;
     *) echo "Usage: $0 [submit|roq]" >&2; exit 2 ;;
 esac
 NOX_GPU_PATH="${1:-submit}" ./build.sh sm6225 release
@@ -24,7 +24,8 @@ assert b"CP cold register test" not in kernel
 assert b"ROQ pair write" in kernel
 assert b"SQE RX L1=" in kernel and b"CPU L3 slot=" in kernel
 assert b"CP tile 256 pixels verified" in kernel
-assert (b"WARN ROQ2 zero" in kernel) == (sys.argv[1] == "roq-v3")
+assert b"A2D O verified" in kernel
+assert (b"WARN ROQ2 zero" in kernel) == (sys.argv[1] == "roq-v4")
 PY
 cp build-output/nox-boot.img build-output/nox-boot-rpm-adreno-$tag.img
 cp build-output/nox-kernel-sm6225.elf build-output/nox-kernel-rpm-adreno-$tag.elf

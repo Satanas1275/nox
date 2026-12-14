@@ -89,7 +89,16 @@ impl Device for Model {
         }
         if r == CP_RB_WPTR {
             assert_eq!(self.gpu(CP_SQE_CNTL), 1);
-            assert_eq!(v, if self.shadow.get() == 12 { FINAL } else { 12 });
+            assert_eq!(
+                v,
+                match self.shadow.get() {
+                    0 => 12,
+                    12 => 323,
+                    323 => 360,
+                    360 => 391,
+                    _ => panic!(),
+                }
+            );
             let mut g = self.gpu.borrow_mut();
             if self.mode != 2 {
                 g.insert(CP_RB_RPTR, v);
@@ -145,7 +154,7 @@ fn submit_packet() {
     }
     assert_eq!(&words[1..9], &[47, 3, 1 << 29, 0, 0, 0, 0, 0]);
     assert_eq!(&words[10..], &[0x40020000, 0]);
-    assert!(m[2210..6144].iter().all(|&v| v == 0));
+    assert!(m[2244..6144].iter().all(|&v| v == 0));
     m[1536] = 12;
     assert!(!stage(&mut m));
 }
@@ -315,7 +324,7 @@ fn emulate_tile() -> [u32; 1024] {
     assert_eq!(&words[pos..pos + 3], &[0x70620002, 0x40020000, 0]);
     assert_eq!(pos + 3, 323);
     assert_eq!(FINAL, 323);
-    assert!(words[pos + 3..].iter().all(|&v| v == 0));
+    assert!(words[a2d::END as usize..].iter().all(|&v| v == 0));
     assert_eq!(page[1023], 0x4e4f5802);
     page[0] = FINAL;
     page
@@ -389,5 +398,142 @@ fn submit_tile_refuses_dirty_page_or_fault() {
         assert!(r.is_err());
         assert_eq!(d.writes.borrow().len(), 22);
         assert_eq!(pixels, [0; 256]);
+    }
+}
+
+// Decode actual ring bytes independently of the driver's reference pattern.
+fn blit_pages() -> [[u32; 1024]; 2] {
+    let mut m = vec![0; adreno_vm::BYTES / 8];
+    adreno_vm::prepare(BASE, &mut m).unwrap();
+    assert!(stage(&mut m));
+    let words: Vec<_> = m[2048..6144]
+        .iter()
+        .flat_map(|&v| [v as u32, (v >> 32) as u32])
+        .collect();
+    let mut page = emulate_tile();
+    let mut pages = [[0; 1024]; 2];
+    let mut regs = BTreeMap::<u32, u32>::new();
+    let mut i = 323;
+    let mut draws = 0;
+    for (batch, end) in [360, 391].into_iter().enumerate() {
+        while i < end {
+            let h = words[i];
+            i += 1;
+            let (op, n) = match h >> 28 {
+                4 => {
+                    assert_eq!((h & 255).count_ones() % 2, 1);
+                    assert_eq!(((h >> 8) & 0xfffff).count_ones() % 2, 1);
+                    ((h >> 8) & 0x3ffff, (h & 127) as usize)
+                }
+                7 => {
+                    assert_eq!((h & 65535).count_ones() % 2, 1);
+                    assert_eq!(((h >> 16) & 255).count_ones() % 2, 1);
+                    ((h >> 16) & 127, (h & 32767) as usize)
+                }
+                _ => panic!(),
+            };
+            let p = &words[i..i + n];
+            i += n;
+            match op {
+                0x26 => assert_eq!(n, 0),
+                0x46 if n == 1 => assert_eq!(p, [0x19]),
+                0x46 => {
+                    assert_eq!(p, [0x1d, 0x40020600, 0, end as u32]);
+                    page[384] = p[3];
+                }
+                0x62 => {
+                    assert_eq!(p, [0x40020000, 0]);
+                    assert_eq!(i, end);
+                    page[0] = i as u32;
+                }
+                0x2c => {
+                    draws += 1;
+                    assert_eq!(p, [3]);
+                    assert_eq!(regs[&0x8c17], 0x30);
+                    assert_eq!(regs[&0x8c18], 0x40020800);
+                    assert_eq!(regs[&0x8c19], 0);
+                    assert_eq!(regs[&0x8c1a], 1);
+                    assert_eq!(regs[&0x8400], 0xf03080);
+                    assert_eq!(regs[&0x8c00], 0xf03080);
+                    let color = u32::from_le_bytes(core::array::from_fn(|j| {
+                        u8::try_from(regs[&(0x8c2c + j as u32)]).unwrap()
+                    }));
+                    let (lo, hi) = (regs[&0x8405], regs[&0x8406]);
+                    for y in lo >> 16..=hi >> 16 {
+                        for x in lo & 65535..=hi & 65535 {
+                            assert!(x < 16 && y < 16);
+                            page[512 + (16 * y + x) as usize] = color;
+                        }
+                    }
+                }
+                0x8e07 | 0x8c00 | 0x8400 | 0xacc0 | 0x8c17 | 0x8405 | 0x8c2c => {
+                    for (j, &v) in p.iter().enumerate() {
+                        regs.insert(op + j as u32, v);
+                    }
+                }
+                _ => panic!(),
+            }
+        }
+        assert_eq!(i, end);
+        assert_eq!(draws, 1 + 2 * batch);
+        pages[batch] = page;
+    }
+    pages
+}
+
+#[test]
+fn submit_a2d_validates_every_batch() {
+    let pages = blit_pages();
+    for bad in [
+        None,
+        Some((0, 384)),
+        Some((0, 512)),
+        Some((1, 64)),
+        Some((1, 767)),
+        Some((1, 768)),
+        Some((1, 1023)),
+    ] {
+        let d = Model::new(0);
+        d.run().unwrap();
+        transfer(
+            &d,
+            BASE,
+            |p| {
+                if d.shadow.get() == 12 {
+                    p[0] = 12
+                } else {
+                    *p = emulate_tile()
+                }
+            },
+            &mut [0; 256],
+        )
+        .unwrap();
+        let mut shown = vec![];
+        let r = a2d::draw(
+            &d,
+            BASE,
+            |p| {
+                let b = usize::from(d.shadow.get() == 391);
+                *p = pages[b];
+                if let Some((batch, i)) = bad {
+                    if b == batch {
+                        p[i] ^= 1;
+                    }
+                }
+            },
+            |t, p| {
+                shown.push(t);
+                assert_eq!(p.len(), 256);
+            },
+            |_| {},
+        );
+        if let Some((batch, i)) = bad {
+            assert!(matches!(r,Err(Error::Blit(_,j,_,_)) if i==j));
+            assert_eq!(shown.len(), batch);
+            assert_eq!(d.writes.borrow().len(), 24 + batch);
+        } else {
+            assert_eq!(r, Ok(()));
+            assert_eq!(shown, [360, 391]);
+        }
     }
 }

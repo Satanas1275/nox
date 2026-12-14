@@ -16,6 +16,8 @@ const THRESHOLDS: [u32; 2] = [0x00800060, 0x40201b16];
 const ROQ_POLLS: usize = 20;
 pub const LEN: u32 = 12;
 
+#[path = "adreno_a2d.rs"]
+pub mod a2d;
 #[path = "adreno_tile.rs"]
 mod tile;
 // Second publication appends one tile and another WHERE_AM_I.
@@ -45,6 +47,10 @@ pub fn stage(memory: &mut [u64]) -> bool {
     if !tile::encode(&mut rows) {
         return false;
     }
+    let mut blits = [0; a2d::WORDS];
+    if a2d::encode(&mut blits).is_err() {
+        return false;
+    }
     let ring = &mut memory[2048..6144];
     ring.fill(0);
     let stream = || {
@@ -52,6 +58,7 @@ pub fn stage(memory: &mut [u64]) -> bool {
             .iter()
             .chain(rows.iter())
             .chain(PACKET[9..].iter())
+            .chain(blits.iter())
             .copied()
     };
     for (i, v) in stream().enumerate() {
@@ -73,6 +80,7 @@ pub enum Error {
     Timeout,
     UnexpectedShadow(u32),
     ResultWord(usize, u32),
+    Blit(u32, usize, u32, u32),
 }
 
 pub trait Device {
@@ -415,9 +423,20 @@ pub fn probe(base: u64) {
             };
             match transfer(&d, base, snapshot, &mut pixels) {
                 Ok(polls) => {
-                    super::fb_console::show_cp_tile(&pixels);
+                    super::fb_console::show_cp_tile(&pixels, 752);
                     fb_println!("[DONE] CP tile 256 pixels verified polls={}", polls);
                     fb_println!("Marker and guards OK. CPU display copy");
+                    let show = |target, p: &[u32]| {
+                        super::fb_console::show_cp_tile(p, 896);
+                        fb_println!("[DONE] A2D verified WPTR={} fence OK", target);
+                    };
+                    match a2d::draw(&d, base, snapshot, show, |s| fb_println!("[ .. ] {}", s)) {
+                        Ok(()) => fb_println!("[DONE] A2D O verified. CPU display copy"),
+                        Err(Error::Blit(t, i, w, v)) => {
+                            fb_println!("[STOP] A2D {} word {} want {:#x} got {:#x}", t, i, w, v)
+                        }
+                        Err(e) => fb_println!("[STOP] A2D {:?}", e),
+                    }
                 }
                 Err(Error::ResultWord(i, v)) => {
                     fb_println!("[STOP] Result word {} got {:#x}", i, v)

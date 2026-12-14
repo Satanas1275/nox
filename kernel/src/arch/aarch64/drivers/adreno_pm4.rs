@@ -105,6 +105,24 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
 
+    pub fn blit_scale(&mut self) -> Result<(), EncodeError> {
+        self.packet7(0x2c, &[3])
+    }
+
+    pub fn invalidate_color(&mut self) -> Result<(), EncodeError> {
+        self.packet7(0x46, &[0x19])
+    }
+
+    pub fn flush_color(&mut self, address: u64, value: u32) -> Result<(), EncodeError> {
+        validate_address(address, 1)?;
+        self.packet7(0x46, &[0x1d, address as u32, (address >> 32) as u32, value])
+    }
+
+    pub fn where_am_i(&mut self, address: u64) -> Result<(), EncodeError> {
+        validate_address(address, 1)?;
+        self.packet7(0x62, &[address as u32, (address >> 32) as u32])
+    }
+
     pub fn nop(&mut self) -> Result<(), EncodeError> {
         self.packet7(CP_NOP, &[])
     }

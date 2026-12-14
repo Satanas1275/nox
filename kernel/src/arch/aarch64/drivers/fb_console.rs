@@ -301,10 +301,10 @@ fn glyph(byte: u8) -> [u8; 8] {
 
 /// Only present the verified DMA snapshot. Keep clear of the scrolling log.
 #[cfg(feature = "rpm_gpu_submit_probe")]
-pub fn show_cp_tile(pixels: &[u32; 256]) {
+pub fn show_cp_tile(pixels: &[u32], left:usize) {
     let mut console = CONSOLE.lock();
     for (i, &color) in pixels.iter().enumerate() {
-        console.fill_rect(896 + (i % 16) * 8, 162 + (i / 16) * 8, 8, 8, color);
+        console.fill_rect(left + (i % 16) * 8, 162 + (i / 16) * 8, 8, 8, color);
     }
     unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
 }

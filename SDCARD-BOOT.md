@@ -759,7 +759,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v4.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v5.img
 ```
 
 Sur le téléphone, la v3 a confirmé ME_INIT et WHERE_AM_I au premier
@@ -781,6 +781,25 @@ les zones de garde et le marqueur sont corrects. Le CPU fournit les couleurs
 et agrandit la copie relue. Le GPU écrit le motif hors écran, sans accès
 au framebuffer. Ce test n’utilise ni ZAP, ni shaders, ni rastérisation.
 
+Sur le Topaz, le N de la v4 est apparu avec les trois pointeurs à 323,
+les 256 pixels vérifiés et les zones de garde intactes. La v5 garde ce
+témoin à gauche de la nouvelle zone de test. Photographier les deux motifs
+et les dernières lignes du journal.
+
+| Pointeur attendu | Contrôle de la v5 |
+|---|---|
+| 323 | N obtenu par transfert de valeurs explicites |
+| 360 | Carré sombre produit par un remplissage A2D |
+| 391 | O carré obtenu par deux rectangles imbriqués |
+
+Les deux dernières étapes utilisent CP_BLIT. Les seules données envoyées
+pour chaque rectangle sont les coins et la couleur. La console agrandit
+la surface relue uniquement après vérification de toute la page. Pour le
+diagnostic, le mot 384 reçoit la confirmation de vidage du cache couleur,
+les mots 512 à 767 contiennent les pixels A2D. Un arrêt après le N peut
+donc être localisé avec la dernière ligne A2D, les trois pointeurs, IRQ,
+GFSR et FSR. Aucun accès direct du GPU au framebuffer.
+
 La v1 a lu zéro sur le mot 0x8c2 avant d’écrire le second seuil. La v2
 configure aussi GBIF puis écrit les deux seuils à la suite. Photographier
 les lignes ROQ et la fin du journal. Les valeurs attendues sont
@@ -795,19 +814,19 @@ Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
 et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
 d’attribuer la faute avec certitude aux permissions d’exécution.
 
-Conserver le profil strict pour ce test. Si la v4 atteint le vingtième
+Conserver le profil strict pour ce test. Si la v5 atteint le vingtième
 contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v3.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v4.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.
 Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
 paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
-arrêt de la v4, conserver le relevé pour diagnostic.
+arrêt de la v5, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
