@@ -80,7 +80,7 @@ pub enum Error {
     Timeout,
     UnexpectedShadow(u32),
     ResultWord(usize, u32),
-    Blit(u32, usize, u32, u32),
+    Blit(u32, usize, u32, u32, [u32; 5]),
 }
 
 pub trait Device {
@@ -423,16 +423,21 @@ pub fn probe(base: u64) {
             };
             match transfer(&d, base, snapshot, &mut pixels) {
                 Ok(polls) => {
-                    super::fb_console::show_cp_tile(&pixels, 752);
+                    super::fb_console::show_cp_tile(&pixels, 640);
                     fb_println!("[DONE] CP tile 256 pixels verified polls={}", polls);
                     fb_println!("Marker and guards OK. CPU display copy");
                     let show = |target, p: &[u32]| {
-                        super::fb_console::show_cp_tile(p, 896);
+                        super::fb_console::show_cp_tile(
+                            p,
+                            if target == a2d::END { 912 } else { 776 },
+                        );
                         fb_println!("[DONE] A2D verified WPTR={} fence OK", target);
                     };
                     match a2d::draw(&d, base, snapshot, show, |s| fb_println!("[ .. ] {}", s)) {
-                        Ok(()) => fb_println!("[DONE] A2D O verified. CPU display copy"),
-                        Err(Error::Blit(t, i, w, v)) => {
+                        Ok(()) => fb_println!("[DONE] A2D O and X verified. CPU display copy"),
+                        Err(Error::Blit(t, i, w, v, [nz, matched, fence, center, last])) => {
+                            fb_println!("A2D nonzero={} match={} fence={}", nz, matched, fence);
+                            fb_println!("Center={:#x} last={:#x}", center, last);
                             fb_println!("[STOP] A2D {} word {} want {:#x} got {:#x}", t, i, w, v)
                         }
                         Err(e) => fb_println!("[STOP] A2D {:?}", e),

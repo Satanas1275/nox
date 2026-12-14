@@ -19,6 +19,7 @@ pub enum EncodeError {
     EmptyPayload,
     PayloadTooLarge,
     InvalidOpcode,
+    InvalidSize2d,
     InvalidRegister,
     InvalidIndirectSize,
     MisalignedAddress,

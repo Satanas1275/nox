@@ -10,13 +10,20 @@ const DST: u32 = vm::RESULT as u32 + 0x800;
 const FENCE: u32 = vm::RESULT as u32 + 0x600;
 const DARK: u32 = 0xff29172b;
 const LIGHT: u32 = 0xff62d6ff;
-pub const CLEAR: u32 = FINAL + 37;
-pub const END: u32 = CLEAR + 31;
+pub const CLEAR: u32 = FINAL + 19 + 37;
+pub const OUTLINE: u32 = CLEAR + 31;
+pub const END: u32 = OUTLINE + 13 * 11 + 9;
+const GREEN: u32 = 0xff40e0b0;
 pub const WORDS: usize = (END - FINAL) as usize;
 
-fn rect(e: &mut Encoder, lo: u32, hi: u32, color: u32) -> Result<(), EncodeError> {
+fn rect(e: &mut Encoder, x: u32, y: u32, size: u32, color: u32) -> Result<(), EncodeError> {
+    if size == 0 || size > 16 || x > 16 - size || y > 16 - size {
+        return Err(EncodeError::InvalidSize2d);
+    }
+    let lo = x | (y << 16);
+    let hi = lo + (size - 1) * 0x10001;
     // GRAS_A2D_DEST_TL/BR, RB_A2D_CLEAR_COLOR_DW0..3, CP_BLIT SCALE.
-    e.write_registers(0x8405, &[lo * 0x10001, hi * 0x10001])?;
+    e.write_registers(0x8405, &[lo, hi])?;
     e.write_registers(0x8c2c, &color.to_le_bytes().map(u32::from))?;
     e.wait_for_idle()?;
     e.blit_scale()
@@ -32,6 +39,16 @@ fn finish(e: &mut Encoder, target: u32) -> Result<(), EncodeError> {
 pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     let mut e = Encoder::new(buf);
     e.wait_for_idle()?;
+    // Linux a6xx_hw_init address modes for the 2D pipeline.
+    for reg in [0x8601, 0x8e05, 0xae01, 0xb601, 0xbe05] {
+        e.write_registers(reg, &[1])?;
+    }
+    // Mesa freedreno_devices.py a6xx_gen1_low_raw_magic_regs (GPUId 610).
+    // PC_MODE/POWER, VFD_POWER, RB_RBP and RB_DBG_ECO.
+    e.write_registers(0x9804, &[15, 0])?;
+    e.write_registers(0xa0f8, &[0])?;
+    e.write_registers(0x8e01, &[1])?;
+    e.write_registers(0x8e04, &[0x04100000])?;
     // One CCU, sysmem layout, color cache at 64 KiB, fast clear off.
     e.write_registers(0x8e07, &[0x08000001])?;
     e.invalidate_color()?; // PC_CCU_INVALIDATE_COLOR
@@ -40,13 +57,22 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     e.write_registers(0x8400, &[SOLID])?;
     e.write_registers(0xacc0, &[(15 << 12) | (0x30 << 3)])?;
     e.write_registers(0x8c17, &[0x30, DST, 0, 1])?; // pitch in 64-byte units
-    rect(&mut e, 0, 15, DARK)?;
+    rect(&mut e, 0, 0, 16, DARK)?;
     finish(&mut e, CLEAR)?;
     if e.len() != (CLEAR - FINAL) as usize {
         return Err(EncodeError::Full);
     }
-    rect(&mut e, 2, 13, LIGHT)?;
-    rect(&mut e, 5, 10, DARK)?;
+    rect(&mut e, 2, 2, 12, LIGHT)?;
+    rect(&mut e, 5, 5, 6, DARK)?;
+    finish(&mut e, OUTLINE)?;
+    if e.len() != (OUTLINE - FINAL) as usize {
+        return Err(EncodeError::Full);
+    }
+    rect(&mut e, 0, 0, 16, DARK)?;
+    for y in (2..14).step_by(2) {
+        rect(&mut e, y, y, 2, GREEN)?;
+        rect(&mut e, 14 - y, y, 2, GREEN)?;
+    }
     finish(&mut e, END)?;
     if e.len() != WORDS {
         return Err(EncodeError::Full);
@@ -63,7 +89,9 @@ pub fn expected(i: usize, target: u32) -> u32 {
             let x = i % 16;
             let y = (i - 512) / 16;
             let edge = x.min(15 - x).min(y.min(15 - y));
-            if target == END && (2..5).contains(&edge) {
+            if target == END && edge >= 2 && (x / 2 == y / 2 || x / 2 + y / 2 == 7) {
+                GREEN
+            } else if target == OUTLINE && (2..5).contains(&edge) {
                 LIGHT
             } else {
                 DARK
@@ -84,7 +112,8 @@ pub fn draw(
     let mut page = [0; 1024];
     for (prev, target, label) in [
         (FINAL, CLEAR, "A2D clear"),
-        (CLEAR, END, "A2D nested rectangles"),
+        (CLEAR, OUTLINE, "A2D nested rectangles"),
+        (OUTLINE, END, "A2D X blocks"),
     ] {
         log(label);
         live(d, base)?;
@@ -100,7 +129,15 @@ pub fn draw(
         for attempt in 0..100 {
             snapshot(&mut page);
             live(d, base)?;
-            if page[384] == target || attempt == 99 {
+            // Allow delayed color writeback after a visible fence. Never
+            // retry a submission or tolerate changes outside the surface.
+            if attempt == 99
+                || page
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &v)| i != 384 && !(512..768).contains(&i) && v != expected(i, target))
+                || (page[384] == target && (512..768).all(|i| page[i] == expected(i, target)))
+            {
                 break;
             }
             d.delay();
@@ -108,7 +145,24 @@ pub fn draw(
         for (i, &word) in page.iter().enumerate() {
             let want = expected(i, target);
             if word != want {
-                return Err(Error::Blit(target, i, want, word));
+                let values = &page[512..768];
+                let nonzero = values.iter().filter(|&&v| v != 0).count();
+                let matched = (512..768)
+                    .filter(|&j| page[j] == expected(j, target))
+                    .count();
+                return Err(Error::Blit(
+                    target,
+                    i,
+                    want,
+                    word,
+                    [
+                        nonzero as u32,
+                        matched as u32,
+                        page[384],
+                        page[648],
+                        page[767],
+                    ],
+                ));
             }
         }
         show(target, &page[512..768]);

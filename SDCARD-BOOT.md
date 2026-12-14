@@ -759,7 +759,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v5.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v6.img
 ```
 
 Sur le téléphone, la v3 a confirmé ME_INIT et WHERE_AM_I au premier
@@ -782,17 +782,26 @@ et agrandit la copie relue. Le GPU écrit le motif hors écran, sans accès
 au framebuffer. Ce test n’utilise ni ZAP, ni shaders, ni rastérisation.
 
 Sur le Topaz, le N de la v4 est apparu avec les trois pointeurs à 323,
-les 256 pixels vérifiés et les zones de garde intactes. La v5 garde ce
-témoin à gauche de la nouvelle zone de test. Photographier les deux motifs
-et les dernières lignes du journal.
+les 256 pixels vérifiés et les zones de garde intactes. La v5 a atteint
+360 pour les trois pointeurs et validé le marqueur de vidage, puis lu
+zéro au mot 512 au lieu de 0xff29172b. Les autres pixels restent inconnus.
 
-| Pointeur attendu | Contrôle de la v5 |
+La v6 prépare aussi les modes d’adressage des blocs graphiques et les
+registres PC, VFD et RB. Le N reste visible après un échec A2D. Photographier
+les motifs en haut à droite et les dernières lignes du journal.
+
+| Pointeur attendu | Contrôle de la v6 |
 |---|---|
 | 323 | N obtenu par transfert de valeurs explicites |
-| 360 | Carré sombre produit par un remplissage A2D |
-| 391 | O carré obtenu par deux rectangles imbriqués |
+| 379 | Carré sombre produit par un remplissage A2D |
+| 410 | O carré obtenu par deux rectangles imbriqués |
+| 562 | X formé de douze blocs de 2 × 2 pixels après effacement |
 
-Les deux dernières étapes utilisent CP_BLIT. Les seules données envoyées
+En cas d’écart, NONZERO indique combien des 256 pixels sont non nuls,
+MATCH combien sont exacts et FENCE la valeur du marqueur. La sonde
+effectue au plus 100 relectures par étape sans republier les commandes.
+
+Les trois dernières étapes utilisent CP_BLIT. Les seules données envoyées
 pour chaque rectangle sont les coins et la couleur. La console agrandit
 la surface relue uniquement après vérification de toute la page. Pour le
 diagnostic, le mot 384 reçoit la confirmation de vidage du cache couleur,
@@ -814,19 +823,19 @@ Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
 et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
 d’attribuer la faute avec certitude aux permissions d’exécution.
 
-Conserver le profil strict pour ce test. Si la v5 atteint le vingtième
+Conserver le profil strict pour ce test. Si la v6 atteint le vingtième
 contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v4.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v5.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.
 Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
 paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
-arrêt de la v5, conserver le relevé pour diagnostic.
+arrêt de la v6, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

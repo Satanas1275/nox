@@ -818,6 +818,16 @@ This is an early kernel, **not a complete operating system yet**.
   and adreno_pm4.xml. See also Mesa Turnip
   [r2d_setup_common and r2d_run](https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/src/freedreno/vulkan/tu_clear_blit.cc)
   and [emit_rb_ccu_cntl](https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/src/freedreno/vulkan/tu_cmd_buffer.cc).
+- The v5 Topaz photo shows 360/360/360 and a mismatch at word 512
+  (zero instead of 0xff29172b). Fence word 384 passed. No other A2D
+  pixel value can be inferred. Submit v6 sets address modes for GRAS,
+  RB, SP, TPL1 and HLSQ and includes PC/VFD and RB setup based on
+  [Mesa A610 device data](https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/src/freedreno/common/freedreno_devices.py).
+  These are experimental changes. The clear, O and X end at dwords
+  379, 410 and 562. The X reuses the O surface after its verified CPU
+  snapshot. Each batch allows up to 100 snapshots for color visibility
+  and fails immediately on guard corruption. Failure diagnostics include
+  nonzero and matching pixel counts, fence, center and last pixel.
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

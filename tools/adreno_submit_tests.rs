@@ -94,8 +94,9 @@ impl Device for Model {
                 match self.shadow.get() {
                     0 => 12,
                     12 => 323,
-                    323 => 360,
-                    360 => 391,
+                    323 => 379,
+                    379 => 410,
+                    410 => 562,
                     _ => panic!(),
                 }
             );
@@ -154,7 +155,7 @@ fn submit_packet() {
     }
     assert_eq!(&words[1..9], &[47, 3, 1 << 29, 0, 0, 0, 0, 0]);
     assert_eq!(&words[10..], &[0x40020000, 0]);
-    assert!(m[2244..6144].iter().all(|&v| v == 0));
+    assert!(m[2329..6144].iter().all(|&v| v == 0));
     m[1536] = 12;
     assert!(!stage(&mut m));
 }
@@ -402,7 +403,7 @@ fn submit_tile_refuses_dirty_page_or_fault() {
 }
 
 // Decode actual ring bytes independently of the driver's reference pattern.
-fn blit_pages() -> [[u32; 1024]; 2] {
+fn blit_pages() -> [[u32; 1024]; 3] {
     let mut m = vec![0; adreno_vm::BYTES / 8];
     adreno_vm::prepare(BASE, &mut m).unwrap();
     assert!(stage(&mut m));
@@ -411,11 +412,11 @@ fn blit_pages() -> [[u32; 1024]; 2] {
         .flat_map(|&v| [v as u32, (v >> 32) as u32])
         .collect();
     let mut page = emulate_tile();
-    let mut pages = [[0; 1024]; 2];
+    let mut pages = [[0; 1024]; 3];
     let mut regs = BTreeMap::<u32, u32>::new();
     let mut i = 323;
     let mut draws = 0;
-    for (batch, end) in [360, 391].into_iter().enumerate() {
+    for (batch, end) in [379, 410, 562].into_iter().enumerate() {
         while i < end {
             let h = words[i];
             i += 1;
@@ -449,6 +450,11 @@ fn blit_pages() -> [[u32; 1024]; 2] {
                 0x2c => {
                     draws += 1;
                     assert_eq!(p, [3]);
+                    assert_eq!(regs[&0x8e01], 1);
+                    assert_eq!(regs[&0x8e04], 0x04100000);
+                    for r in [0x8601, 0x8e05, 0xae01, 0xb601, 0xbe05] {
+                        assert_eq!(regs[&r], 1);
+                    }
                     assert_eq!(regs[&0x8c17], 0x30);
                     assert_eq!(regs[&0x8c18], 0x40020800);
                     assert_eq!(regs[&0x8c19], 0);
@@ -466,7 +472,8 @@ fn blit_pages() -> [[u32; 1024]; 2] {
                         }
                     }
                 }
-                0x8e07 | 0x8c00 | 0x8400 | 0xacc0 | 0x8c17 | 0x8405 | 0x8c2c => {
+                0x8601 | 0x8e05 | 0xae01 | 0xb601 | 0xbe05 | 0x9804 | 0xa0f8 | 0x8e01 | 0x8e04
+                | 0x8e07 | 0x8c00 | 0x8400 | 0xacc0 | 0x8c17 | 0x8405 | 0x8c2c => {
                     for (j, &v) in p.iter().enumerate() {
                         regs.insert(op + j as u32, v);
                     }
@@ -475,7 +482,7 @@ fn blit_pages() -> [[u32; 1024]; 2] {
             }
         }
         assert_eq!(i, end);
-        assert_eq!(draws, 1 + 2 * batch);
+        assert_eq!(draws, [1, 3, 16][batch]);
         pages[batch] = page;
     }
     pages
@@ -492,6 +499,8 @@ fn submit_a2d_validates_every_batch() {
         Some((1, 767)),
         Some((1, 768)),
         Some((1, 1023)),
+        Some((2, 512)),
+        Some((2, 648)),
     ] {
         let d = Model::new(0);
         d.run().unwrap();
@@ -513,7 +522,12 @@ fn submit_a2d_validates_every_batch() {
             &d,
             BASE,
             |p| {
-                let b = usize::from(d.shadow.get() == 391);
+                let b = match d.shadow.get() {
+                    379 => 0,
+                    410 => 1,
+                    562 => 2,
+                    _ => panic!(),
+                };
                 *p = pages[b];
                 if let Some((batch, i)) = bad {
                     if b == batch {
@@ -528,12 +542,65 @@ fn submit_a2d_validates_every_batch() {
             |_| {},
         );
         if let Some((batch, i)) = bad {
-            assert!(matches!(r,Err(Error::Blit(_,j,_,_)) if i==j));
+            assert!(matches!(r,Err(Error::Blit(_,j,_,_,_)) if i==j));
             assert_eq!(shown.len(), batch);
             assert_eq!(d.writes.borrow().len(), 24 + batch);
         } else {
             assert_eq!(r, Ok(()));
-            assert_eq!(shown, [360, 391]);
+            assert_eq!(shown, [379, 410, 562]);
+        }
+    }
+}
+
+#[test]
+fn submit_a2d_fence_before_pixels() {
+    let pages = blit_pages();
+    for late in [false, true] {
+        let d = Model::new(0);
+        d.run().unwrap();
+        transfer(
+            &d,
+            BASE,
+            |p| {
+                if d.shadow.get() == 12 {
+                    p[0] = 12
+                } else {
+                    *p = emulate_tile()
+                }
+            },
+            &mut [0; 256],
+        )
+        .unwrap();
+        let mut reads = 0;
+        let mut shown = 0;
+        let result = a2d::draw(
+            &d,
+            BASE,
+            |p| {
+                reads += 1;
+                *p = match d.shadow.get() {
+                    379 => pages[0],
+                    410 => pages[1],
+                    562 => pages[2],
+                    _ => panic!(),
+                };
+                if !late || reads <= 3 {
+                    p[512..768].fill(0);
+                }
+            },
+            |_, _| shown += 1,
+            |_| {},
+        );
+        if late {
+            assert_eq!(result, Ok(()));
+            assert_eq!((reads, shown), (6, 3));
+        } else {
+            assert_eq!(
+                result,
+                Err(Error::Blit(379, 512, 0xff29172b, 0, [0, 0, 379, 0, 0]))
+            );
+            assert_eq!((reads, shown), (100, 0));
+            assert_eq!(d.writes.borrow().len(), 24);
         }
     }
 }
