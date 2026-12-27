@@ -17,11 +17,14 @@ const UCHE_FENCE: u32 = FENCE + 64;
 const DRAIN: u32 = 7;
 // Each isolated draw retires through two timestamp writes and WHERE_AM_I.
 const RETIRE: u32 = 10 + DRAIN;
-const FILL: u32 = PRIME + 56 + RETIRE;
+// Preserve the v20 read-only control stream exactly.
+const SET_LOCATION: bool = !cfg!(feature = "rpm_gpu_write_probe");
+const SYSMEM: u32 = 3 << 22;
+const FILL: u32 = PRIME + 56 + RETIRE + 4 * (SET_LOCATION as u32);
 const CONTROL: u32 = FILL + 7;
 const STRIP: u32 = FILL + 18 + RETIRE;
 const COPY_DONE: u32 = STRIP + 23 + RETIRE;
-pub const CLEAR: u32 = COPY_DONE + 23 + RETIRE + 24 + 3 + 6 * 6 + 1;
+pub const CLEAR: u32 = COPY_DONE + 23 + RETIRE + 32 + 3 + 6 * 6 + 1;
 const RENDER: u32 = CLEAR - (6 * 6 + 1 + 3);
 pub const OUTLINE: u32 = CLEAR + 36 + DRAIN;
 pub const END: u32 = OUTLINE + 13 * 13 + 10 + DRAIN;
@@ -96,6 +99,12 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     e.write_registers(0x8e01, &[1])?;
     e.write_registers(0x8e04, &[0x04100000])?;
     e.prepare_blit()?;
+    // Linux a6xx.xml a6xx_bin_cntl: RENDERING_PASS, BUFFERS_IN_SYSMEM.
+    // CP_SET_MARKER alone does not explicitly program these fields.
+    if SET_LOCATION {
+        e.write_registers(0x80a1, &[SYSMEM])?; // GRAS_SC_BIN_CNTL
+        e.write_registers(0x8800, &[SYSMEM])?; // RB_CNTL
+    }
     // Keep the 64 KiB offset. Topaz v18 appeared to read bit 0 as zero.
     // A610 has 128+4 KiB GMEM. Test the smallest color allocation
     // (A6xx COLOR_CACHE_SIZE=EIGHTH), retaining the same offset.
@@ -188,6 +197,7 @@ pub fn expected(i: usize, target: u32) -> u32 {
         422..=427 if target >= CLEAR => [0xf03088, REPLACE, 0x2b, 0x17, 0x29, 0xff][i - 422],
         428 if target >= CLEAR => CCU_CTRL, // RB_CCU_CNTL
         429 if target >= CLEAR => 0xf180,   // SP_A2D_OUTPUT_INFO
+        430..=431 if target >= CLEAR => SYSMEM,
         448..=453 if target >= CLEAR => [
             tile::pixel(0, 0),
             GREEN,
@@ -347,7 +357,7 @@ pub fn draw(
             // Guard words, the N, marker and future sample slots must be
             // intact. Pixel mismatches are diagnostic until final readback.
             for (i, &word) in page.iter().enumerate() {
-                if matches!(i,384|400|416..=429|512..=895) {
+                if matches!(i,384|400|416..=431|512..=895) {
                     continue;
                 }
                 let want = if i == 0 { RENDER } else { expected(i, PRIME) };
@@ -380,7 +390,7 @@ pub fn draw(
                 || page.iter().enumerate().any(|(i, &v)| {
                     !matches!(i, 384 | 400)
                         && !(target == CLEAR
-                            && ((416..430).contains(&i)
+                            && ((416..432).contains(&i)
                                 || (448..454).contains(&i)
                                 || (768..896).contains(&i)))
                         && !(512..768).contains(&i)
@@ -388,7 +398,7 @@ pub fn draw(
                 })
                 || (page[384] == expected(384, target)
                     && page[400] == expected(400, target)
-                    && (416..430)
+                    && (416..432)
                         .chain(448..454)
                         .chain(768..896)
                         .all(|i| page[i] == expected(i, target))
@@ -399,7 +409,7 @@ pub fn draw(
             d.delay();
         }
         if target == CLEAR {
-            d.report_dest(&page[416..430]);
+            d.report_dest(&page[416..432]);
             d.report_samples(&page[448..454]);
             log(classify_samples(&page));
             let count = |start: usize, size: usize| {

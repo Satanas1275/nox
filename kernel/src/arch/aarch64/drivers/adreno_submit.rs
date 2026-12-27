@@ -454,6 +454,12 @@ pub fn probe(base: u64) {
         }
         fn report_dest(&self, r: &[u32]) {
             fb_println!(
+                "Location GRAS={} RB={} expect 3/3",
+                (r[14] >> 22) & 3,
+                (r[15] >> 22) & 3
+            );
+            fb_println!("Bin raw {:#010x} / {:#010x}", r[14], r[15]);
+            fb_println!(
                 "CCU xor={:#010x} fast clear disable={}",
                 r[12] ^ a2d::CCU_CTRL,
                 r[12] & 1
@@ -567,7 +573,7 @@ pub fn probe(base: u64) {
                         fb_println!("[ .. ] V20 RO write probe page 0x40040000");
                         fb_println!("Expected SMMU stop. No retry");
                     } else {
-                        fb_println!("[ .. ] V19 direct SCALE");
+                        fb_println!("[ .. ] V21 SYSMEM SCALE");
                     }
                     if !a2d::setup_counters(&d) {
                         fb_println!("[WARN] RB CCU or UCHE counters unconfirmed");

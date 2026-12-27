@@ -801,7 +801,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v19.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v21.img
 ```
 
 Sur le téléphone, la v3 a confirmé ME_INIT et WHERE_AM_I au premier
@@ -930,23 +930,31 @@ et affiche CCU XOR pour distinguer les bits divergents. Elle teste aussi
 le marqueur RM6_DIRECT_RENDER à la place de RM6_BLIT2DSCALE. Si les pixels
 changent, il faudra distinguer les effets des deux changements.
 
-| Pointeur attendu | Contrôle de la v19 |
+La v20 a donné CONTROLSTORE à 0x40040fc0 après la retraite à 658.
+La protection a détecté le témoin CP. Aucun défaut sur les pixels actifs
+n’a été observé. La v21 rétablit la page en lecture et écriture et programme
+BUFFERS_IN_SYSMEM dans GRAS_SC_BIN_CNTL et RB_CNTL. Les deux valeurs sont
+relues aux mots 430 et 431. LOCATION GRAS=3 RB=3 confirme la configuration.
+Seuls les scores mémoire et les gardes permettent de valider le rendu.
+Le profil write reste celui de la v20.
+
+| Pointeur attendu | Contrôle de la v21 |
 |---|---|
 | 323 | N obtenu par transfert de valeurs explicites |
 | 585 | Surface témoin vérifiée en mémoire |
-| 658 | SCALE aligné, contrôle des gardes |
-| 693 | SCALE sur la bande unie |
-| 733 | SCALE texture sur la seconde bande |
-| 797 | SCALE avec mélange et capture des registres |
-| 837 | Six lectures CP puis vérification des deux pages |
-| 880 | O carré obtenu par deux rectangles imbriqués |
-| 1066 | X formé de douze blocs de 2 × 2 pixels après effacement |
+| 662 | SCALE aligné, contrôle des gardes |
+| 697 | SCALE sur la bande unie |
+| 737 | SCALE texture sur la seconde bande |
+| 809 | SCALE avec mélange et capture des registres |
+| 849 | Six lectures CP puis vérification des deux pages |
+| 892 | O carré obtenu par deux rectangles imbriqués |
+| 1078 | X formé de douze blocs de 2 × 2 pixels après effacement |
 
-Photographier depuis « V19 direct SCALE » ou depuis « UCHE setup »
+Photographier depuis « V21 SYSMEM SCALE » ou depuis « UCHE setup »
 si l’arrêt survient plus tôt. Les lignes CCU indiquent les cycles actifs,
 les blocs couleur, les écritures GMEM et les demandes de lecture et
 d’écriture 2D. Les deux valeurs de FENCES doivent égaler le pointeur
-attendu à chaque étape A2D sauf au relevé intermédiaire à 797, où les deux marqueurs du lot portent déjà la valeur 837. La ligne RB donne les variations
+attendu à chaque étape A2D sauf au relevé intermédiaire à 809, où les deux marqueurs du lot portent déjà la valeur 849. La ligne RB donne les variations
 des compteurs de cycles 2D, pixels valides et transactions en entrée et
 en sortie. Les interpréter avec prudence, surtout en cas de WARN.
 Au premier remplissage, SEED=256 indique que la surface relue conserve
@@ -955,7 +963,7 @@ valeurs ont été remplacées par zéro. En cas d’écart, NONZERO indique comb
 MATCH combien sont exacts et FENCE la valeur du marqueur. La sonde
 effectue au plus 100 relectures par étape sans republier les commandes.
 
-Les lots de dessin à 658, 693, 733, 797, 880 et 1066 utilisent CP_BLIT. Les remplissages utilisent
+Les lots de dessin à 662, 697, 737, 809, 892 et 1078 utilisent CP_BLIT. Les remplissages utilisent
 des coordonnées et une couleur. La copie utilise le N comme texture. La console agrandit
 la surface relue uniquement après vérification de toute la page. Pour le
 diagnostic, le mot 384 reçoit la confirmation de vidage du cache couleur,
@@ -977,19 +985,19 @@ Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
 et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
 d’attribuer la faute avec certitude aux permissions d’exécution.
 
-Conserver le profil strict pour ce test. Si la v19 atteint le vingtième
+Conserver le profil strict pour ce test. Si la v21 atteint le vingtième
 contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v18.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v20.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.
 Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
 paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
-arrêt de la v19, conserver le relevé pour diagnostic.
+arrêt de la v21, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

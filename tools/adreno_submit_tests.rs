@@ -113,14 +113,15 @@ impl Device for Model {
                     0 => 12,
                     12 => 323,
                     323 => 585,
-                    585 => 658,
+                    585 if cfg!(feature = "rpm_gpu_write_probe") => 658,
+                    585 => 662,
                     658 if cfg!(feature = "rpm_gpu_write_probe") => 665,
-                    658 => 693,
-                    693 => 733,
-                    733 => 797,
-                    797 => 837,
-                    837 => 880,
-                    880 => 1066,
+                    662 => 697,
+                    697 => 737,
+                    737 => 809,
+                    809 => 849,
+                    849 => 892,
+                    892 => 1078,
                     _ => panic!(),
                 }
             );
@@ -473,7 +474,7 @@ fn blit_pages() -> [[u32; 1024]; 3] {
     let mut draws = 0;
     let mut aligned = [0u32; 1024];
     let mut samples = 0;
-    for (batch, end) in [837, 880, 1066].into_iter().enumerate() {
+    for (batch, end) in [849, 892, 1078].into_iter().enumerate() {
         while i < end {
             let h = words[i];
             i += 1;
@@ -492,11 +493,11 @@ fn blit_pages() -> [[u32; 1024]; 3] {
             };
             let p = &words[i..i + n];
             i += n;
-            let stamp = if batch == 0 && i <= 733 {
+            let stamp = if batch == 0 && i <= 737 {
                 match i {
-                    ..=658 => 658,
-                    659..=693 => 693,
-                    _ => 733,
+                    ..=662 => 662,
+                    663..=697 => 697,
+                    _ => 737,
                 }
             } else {
                 end as u32
@@ -538,6 +539,8 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                         0x8c2c => (424, 4),
                         0x8e07 => (428, 1),
                         0xacc0 => (429, 1),
+                        0x80a1 => (430, 1),
+                        0x8800 => (431, 1),
                         _ => panic!(),
                     };
                     assert_eq!(
@@ -554,10 +557,10 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                 }
                 0x62 => {
                     assert_eq!(p, [0x40020000, 0]);
-                    if i <= 733 {
-                        assert_eq!(i, [658, 693, 733][draws]);
+                    if i <= 737 {
+                        assert_eq!(i, [662, 697, 737][draws]);
                         assert_eq!(page[400], i as u32);
-                    } else if i == 797 {
+                    } else if i == 809 {
                         assert_eq!((batch, samples), (0, 0));
                         assert_eq!(page[448..454], [0; 6]);
                     } else {
@@ -567,6 +570,9 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                 }
                 0x2c => {
                     assert_eq!(regs[&0x8e07], 0x08600000);
+                    for reg in [0x80a1, 0x8800] {
+                        assert_eq!(regs[&reg], 0xc00000);
+                    }
                     if regs[&0x8c18] == 0x40040000 {
                         assert_eq!((batch, draws), (0, 0));
                         assert_eq!(regs[&0x8400], 0xf03088);
@@ -630,9 +636,9 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                         }
                     }
                 }
-                0x8601 | 0x8e05 | 0xae01 | 0xb601 | 0xbe05 | 0x9804 | 0xa0f8 | 0x8e01 | 0x8e04
-                | 0xb4c0 | 0x8c18 | 0x8e07 | 0x8c00 | 0x8400 | 0xacc0 | 0x8c17 | 0x8405
-                | 0x8c2c => {
+                0x80a1 | 0x8800 | 0x8601 | 0x8e05 | 0xae01 | 0xb601 | 0xbe05 | 0x9804 | 0xa0f8
+                | 0x8e01 | 0x8e04 | 0xb4c0 | 0x8c18 | 0x8e07 | 0x8c00 | 0x8400 | 0xacc0
+                | 0x8c17 | 0x8405 | 0x8c2c => {
                     for (j, &v) in p.iter().enumerate() {
                         regs.insert(op + j as u32, v);
                     }
@@ -675,6 +681,8 @@ fn submit_a2d_validates_every_batch() {
         Some((0, 832)),
         Some((0, 428)),
         Some((0, 429)),
+        Some((0, 430)),
+        Some((0, 431)),
         Some((0, 895)),
         Some((0, 896)),
         Some((0, 427)),
@@ -705,9 +713,9 @@ fn submit_a2d_validates_every_batch() {
                 if checkpoint(p, d.shadow.get()) {
                     return;
                 }
-                if d.shadow.get() == 797 {
+                if d.shadow.get() == 809 {
                     *p = pages[0];
-                    p[0] = 797;
+                    p[0] = 809;
                     p[448..454].fill(0);
                     return;
                 }
@@ -716,9 +724,9 @@ fn submit_a2d_validates_every_batch() {
                     return;
                 }
                 let b = match d.shadow.get() {
-                    837 => 0,
-                    880 => 1,
-                    1066 => 2,
+                    849 => 0,
+                    892 => 1,
+                    1078 => 2,
                     _ => panic!(),
                 };
                 *p = pages[b];
@@ -740,7 +748,7 @@ fn submit_a2d_validates_every_batch() {
             assert_eq!(d.writes.borrow().len(), 43 + batch);
         } else {
             assert_eq!(r, Ok(()));
-            assert_eq!(shown, [837, 880, 1066]);
+            assert_eq!(shown, [849, 892, 1078]);
         }
     }
 }
@@ -774,9 +782,9 @@ fn submit_a2d_fence_before_pixels() {
                 if checkpoint(p, d.shadow.get()) {
                     return;
                 }
-                if d.shadow.get() == 797 {
+                if d.shadow.get() == 809 {
                     *p = pages[0];
-                    p[0] = 797;
+                    p[0] = 809;
                     p[448..454].fill(0);
                     return;
                 }
@@ -786,9 +794,9 @@ fn submit_a2d_fence_before_pixels() {
                 }
                 reads += 1;
                 *p = match d.shadow.get() {
-                    837 => pages[0],
-                    880 => pages[1],
-                    1066 => pages[2],
+                    849 => pages[0],
+                    892 => pages[1],
+                    1078 => pages[2],
                     _ => panic!(),
                 };
                 if late && reads == 4 {
@@ -807,7 +815,7 @@ fn submit_a2d_fence_before_pixels() {
         } else {
             assert_eq!(
                 result,
-                Err(Error::Blit(837, 512, 0xff29172b, 0, [0, 0, 837, 0, 0, 0]))
+                Err(Error::Blit(849, 512, 0xff29172b, 0, [0, 0, 849, 0, 0, 0]))
             );
             assert_eq!((reads, shown), (100, 0));
             assert_eq!(d.writes.borrow().len(), 43);
@@ -816,7 +824,9 @@ fn submit_a2d_fence_before_pixels() {
 }
 
 fn checkpoint(p: &mut [u32; 1024], target: u32) -> bool {
-    if !matches!(target, 658 | 693 | 733) {
+    if !(cfg!(feature = "rpm_gpu_write_probe") && target == 658)
+        && !matches!(target, 662 | 697 | 737)
+    {
         return false;
     }
     *p = prime_page();
@@ -889,16 +899,16 @@ fn submit_a2d_seed_distinguishes_untouched_surface() {
                 *p = prime;
                 if prime_fails {
                     p[767] = 0;
-                } else if d.shadow.get() == 797 {
-                    p[0] = 797;
-                } else if d.shadow.get() == 837 {
-                    p[0] = 837;
-                    p[384] = 837;
-                    p[400] = 837;
+                } else if d.shadow.get() == 809 {
+                    p[0] = 809;
+                } else if d.shadow.get() == 849 {
+                    p[0] = 849;
+                    p[384] = 849;
+                    p[400] = 849;
                     p[448..454].copy_from_slice(&[
                         0xffffffff, 0xff40e0b0, 0xff62d6ff, 0xffffffff, 0xff29172b, 0x4e4f5802,
                     ]);
-                    p[428..430].copy_from_slice(&[0x08600000, 0xf180]);
+                    p[428..432].copy_from_slice(&[0x08600000, 0xf180, 0xc00000, 0xc00000]);
                     p[416..428].copy_from_slice(&[
                         0x30, 0x40020800, 0, 1, 0, 0xf000f, 0xf03088, 0x80041, 0x2b, 0x17, 0x29,
                         0xff,
@@ -918,11 +928,11 @@ fn submit_a2d_seed_distinguishes_untouched_surface() {
             assert_eq!(
                 result,
                 Err(Error::Blit(
-                    837,
+                    849,
                     512,
                     0xff29172b,
                     0xa55ac33c,
-                    [256, 0, 837, 0xa55ac33c, 0xa55ac33c, 256]
+                    [256, 0, 849, 0xa55ac33c, 0xa55ac33c, 256]
                 ))
             );
         }
@@ -1009,8 +1019,8 @@ fn submit_stops_before_readback_on_corrupt_guard() {
                 return;
             }
             *p = prime_page();
-            if d.shadow.get() == 797 {
-                p[0] = 797;
+            if d.shadow.get() == 809 {
+                p[0] = 809;
                 p[448] = 1;
             }
         },
@@ -1018,7 +1028,7 @@ fn submit_stops_before_readback_on_corrupt_guard() {
         |_| {},
     );
     assert_eq!(result, Err(Error::ResultWord(448, 1)));
-    assert_eq!(d.gpu(CP_RB_WPTR), 797);
+    assert_eq!(d.gpu(CP_RB_WPTR), 809);
 }
 
 #[test]
@@ -1038,12 +1048,12 @@ fn v13_unchanged_pixels_and_control_failures() {
 #[cfg(not(feature = "rpm_gpu_write_probe"))]
 fn isolated_blits_stop_on_wrong_fence_or_premature_write() {
     for (target, slot) in [
-        (658, 768),
-        (693, 832),
-        (733, 512),
-        (658, 384),
-        (693, 400),
-        (733, 448),
+        (662, 768),
+        (697, 832),
+        (737, 512),
+        (662, 384),
+        (697, 400),
+        (737, 448),
     ] {
         let d = Model::new(0);
         d.run().unwrap();

@@ -155,12 +155,13 @@ impl<'a> Encoder<'a> {
 
     /// CP_REG_TO_MEM, 32-bit words. A2D state plus CCU and SP output settings.
     pub fn snapshot_a2d(&mut self, address: u64) -> Result<(), EncodeError> {
-        validate_address(address, 14)?;
-        self.reserve(24)?;
+        validate_address(address, 16)?;
+        self.reserve(32)?;
         for (reg, count, dst) in [
             (0x8c17, 4, address), (0x8405, 2, address + 16),
             (0x8c00, 2, address + 24), (0x8c2c, 4, address + 32),
             (0x8e07, 1, address + 48), (0xacc0, 1, address + 52),
+            (0x80a1, 1, address + 56), (0x8800, 1, address + 60),
         ] {
             self.packet7(0x3e, &[reg | (count << 18), dst as u32, (dst >> 32) as u32])?;
         }
@@ -366,13 +367,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn snapshot_checks_all_fourteen_words_before_encoding() {
-        let mut buf = [0; 24];
+    fn snapshot_checks_all_sixteen_words_before_encoding() {
+        let mut buf = [0; 32];
         let mut e = Encoder::new(&mut buf);
-        assert!(e.snapshot_a2d(u64::MAX - 51).is_err());
+        assert!(e.snapshot_a2d(u64::MAX - 59).is_err());
         assert!(e.is_empty());
         e.snapshot_a2d(0x40020680).unwrap();
-        assert_eq!(e.len(), 24);
+        assert_eq!(e.len(), 32);
     }
 
     #[test]
