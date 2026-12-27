@@ -304,7 +304,9 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
                     fb_println!("       Reboot to fastboot before any new handshake attempt");
                 }
             }
-            #[cfg(feature = "rpm_gpu_gcc_probe")]
+            #[cfg(feature = "rpm_gpu_pad_probe")]
+            fb_println!("       GPU pad ended. No microSD access");
+            #[cfg(all(feature = "rpm_gpu_gcc_probe", not(feature = "rpm_gpu_pad_probe")))]
             fb_println!("       GPU path halts before DPU, touch and microSD");
             #[cfg(not(feature = "rpm_gpu_gcc_probe"))]
             fb_println!("       GPU bus-vote probe halts before DPU, touch and microSD");

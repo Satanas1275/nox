@@ -9,6 +9,9 @@ mod adreno_pm4;
 mod adreno_submit;
 #[path = "../kernel/src/arch/aarch64/drivers/adreno_vm.rs"]
 mod adreno_vm;
+#[cfg(feature = "rpm_gpu_pad_probe")]
+#[path = "../kernel/src/input/focaltech.rs"]
+mod focaltech;
 use adreno_hw_plan::*;
 use adreno_submit::*;
 use std::cell::{Cell, RefCell};
@@ -1733,6 +1736,10 @@ fn scanout_from_staged_commands() {
 
 #[cfg(feature = "rpm_gpu_present_probe")]
 fn decode_field(words: &[u32], field: usize, stamp: u32, frame: &mut [u32]) {
+    decode_at(words, field, stamp, frame, 704);
+}
+#[cfg(feature = "rpm_gpu_present_probe")]
+fn decode_at(words: &[u32], field: usize, stamp: u32, frame: &mut [u32], left: usize) {
     let mut i = 0;
     let end = words.len();
     let mut addr = 0;
@@ -1765,7 +1772,7 @@ fn decode_field(words: &[u32], field: usize, stamp: u32, frame: &mut [u32]) {
                 for y in rect[0] >> 16..=rect[1] >> 16 {
                     for x in rect[0] & 65535..=rect[1] & 65535 {
                         let j = addr / 4 + y as usize * 2160 + x as usize;
-                        assert!((704..1024).contains(&(j % 1080)));
+                        assert!((left..1024).contains(&(j % 1080)));
                         assert!((168..264).contains(&(j / 1080)));
                         assert_eq!((j / 1080) % 2, field);
                         frame[j] = color;
@@ -1875,4 +1882,84 @@ fn animation_ring_and_pixels() {
         &|_| panic!(),
     );
     assert_eq!(stale, Err(Error::ResultWord(384, 1422)));
+}
+
+#[cfg(feature = "rpm_gpu_pad_probe")]
+#[test]
+fn pad_tracks_ids_and_verifies_gpu_edges() {
+    use focaltech::Contact;
+    use present::{motion, pad::Pad};
+    let mut pad = Pad::default();
+    let a = Contact { id: 4, x: 0, y: 0 };
+    let b = Contact {
+        id: 6,
+        x: 1079,
+        y: 2399,
+    };
+    assert!(pad.update(&[]).is_none());
+    let left = pad.update(&[a]).unwrap();
+    assert!(pad.update(&[a]).is_none());
+    let swap = pad.update(&[b, a]).unwrap();
+    assert!(pad.update(&[a, b]).is_none());
+    let right = pad.update(&[b]).unwrap();
+    assert!(pad.update(&[]).is_none());
+    let middle = pad
+        .update(&[Contact {
+            id: 9,
+            x: 540,
+            y: 1200,
+        }])
+        .unwrap();
+    assert_eq!((pad.presses, pad.peak), (2, 2));
+    let page = *resolve_pages().last().unwrap();
+    let d = Model::new(0);
+    d.run().unwrap();
+    let mut prev = 1926;
+    d.shadow.set(prev);
+    d.gpu
+        .borrow_mut()
+        .extend([(CP_RB_WPTR, prev), (CP_RB_RPTR, prev)]);
+    let mut screen = vec![0xff131c29; 1080 * 268];
+    for (i, (state, x, y, ink)) in [
+        (left, 540, 170, 0xff40e0b0),
+        (swap, 540, 170, 0xff62d6ff),
+        (right, 716, 190, 0xff40e0b0),
+        (middle, 628, 180, 0xff40e0b0),
+    ]
+    .into_iter()
+    .cycle()
+    .take(32)
+    .enumerate()
+    {
+        let seq = 193 + i as u32;
+        let mut words = [0; 1284];
+        let (target, len) = motion::prepare(prev, seq, state, &mut words).unwrap();
+        for field in 0..2 {
+            let at = len - 642 + field * 321;
+            decode_at(
+                &words[at..at + 321],
+                field,
+                seq * 2 + field as u32,
+                &mut screen,
+                528,
+            );
+        }
+        assert_eq!(screen[y * 1080 + x], ink);
+        prev = motion::submit(
+            &d,
+            BASE,
+            prev,
+            seq,
+            state,
+            |_, w| w == &words[..len],
+            |out| {
+                *out = page;
+                out[0] = target;
+                out[384] = seq * 2 + 1;
+                out[400] = seq * 2 + 1;
+            },
+            &|pa| screen[((pa - 0x5c000000) / 4) as usize],
+        )
+        .unwrap();
+    }
 }

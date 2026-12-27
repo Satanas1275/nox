@@ -795,6 +795,34 @@ manuel. Relever les lignes depuis V20, y compris WPTR, FSR, FSYNR et Fault VA.
 - Sans faute classifiable, conserver les registres pour analyse. Aucun
   résultat de cette sonde ne valide le rendu des pixels.
 
+### Topaz v33 — pilotage tactile du logo A2D
+
+La v32 a affiché les 192 images sur le téléphone en 6 400 ms avec 16 tours
+de file et les trois pointeurs à 1926. Le profil `pad` poursuit après
+cette animation et initialise le contrôleur FocalTech sur GENI SE2.
+
+Depuis `nox`, sans flash, SIM ni microSD :
+
+```sh
+./tools/test_adreno_submit.sh
+./tools/build_submit.sh pad
+fastboot boot build-output/nox-boot-rpm-adreno-pad-v33.img
+```
+
+Dès `Touch anywhere for 45 s`, faire glisser un doigt horizontalement
+sur tout l’écran. Le logo suit le doigt dans une zone de 496 × 96 pixels
+du bandeau. La course verticale est limitée à 20 pixels. Poser un autre
+doigt inverse les couleurs jusqu’à son retrait. Le suivi conserve
+l’identifiant du premier doigt même si les contacts changent d’ordre.
+
+Les poses identiques ne génèrent aucune commande. Les deux marqueurs de
+fin, les pixels et la bordure sont vérifiés après chaque changement.
+Aucune extension des pages GPU de la v31. La ligne de version descend
+de huit pixels pour dégager la bordure. Un échec tactile ou graphique
+arrête le test. Après 45 secondes, relever le nombre d’images validées,
+les appuis et le pic de contacts. Sans contact le test reste non validé.
+Redémarrer en fastboot après le test.
+
 ### Topaz v32 — animation A2D et réutilisation de la file
 
 La v31 a affiché le logo directement sur le Topaz, avec les deux parités

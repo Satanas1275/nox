@@ -169,7 +169,7 @@ impl Console {
             self.glyph(byte, 80 + i * CELL_W, 224, SCALE, MUTED);
         }
         self.x = 80;
-        self.y = 264;
+        self.y = if cfg!(feature = "rpm_gpu_pad_probe") { 272 } else { 264 };
         self.write_fmt(format_args!("Build {}  |  Xiaomi Topaz / SM6225\n", version))
             .ok();
         self.y = TEXT_TOP;

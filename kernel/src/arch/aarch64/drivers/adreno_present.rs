@@ -23,33 +23,66 @@ const _: () = assert!(
         && ((TOP + HEIGHT - 1) * STRIDE + LEFT + WIDTH - 1) * 4 / 4096 == vm::FB_LAST
 );
 
-pub fn encode(buf: &mut [u32]) -> Result<(), EncodeError> {
-    encode_pose(buf, [0; 3], None)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pose {
+    offsets: [i32; 3],
+    // Extra pixels to the left of the original logo, and position in that space.
+    extra: u32,
+    x: u32,
+    swap: bool,
 }
 
-fn encode_pose(
-    buf: &mut [u32],
-    offsets: [i32; 3],
-    sequence: Option<u32>,
-) -> Result<(), EncodeError> {
+impl Pose {
+    fn wave(offsets: [i32; 3]) -> Self {
+        Self {
+            offsets,
+            extra: 0,
+            x: 0,
+            swap: false,
+        }
+    }
+    fn color(self, c: u32) -> u32 {
+        match (self.swap, c) {
+            (true, MINT) => GOLD,
+            (true, GOLD) => MINT,
+            _ => c,
+        }
+    }
+}
+const MAX_EXTRA: u32 = 176;
+const _: () = assert!((TOP * STRIDE + LEFT - MAX_EXTRA) * 4 / 4096 == vm::FB_FIRST);
+
+pub fn encode(buf: &mut [u32]) -> Result<(), EncodeError> {
+    encode_pose(buf, Pose::wave([0; 3]), None)
+}
+
+fn encode_pose(buf: &mut [u32], pose: Pose, sequence: Option<u32>) -> Result<(), EncodeError> {
+    if pose.extra > MAX_EXTRA || pose.x > pose.extra {
+        return Err(EncodeError::InvalidSize2d);
+    }
     // Inherit RGBA8 SOLID with ONE/ZERO from the verified direct O.
     let mut e = Encoder::new(buf);
     for (field, target) in [(0, EVEN), (1, END)] {
-        let addr = vm::FB_IOVA + ((TOP + field) * STRIDE + LEFT) * 4 - vm::FB_FIRST * 4096;
+        let addr =
+            vm::FB_IOVA + ((TOP + field) * STRIDE + LEFT - pose.extra) * 4 - vm::FB_FIRST * 4096;
         let offset = (addr & 255) / 4;
         e.write_registers(0x8c17, &[0x30, addr & !255, 0, 135])?;
         let mut rect = |x: u32, y: u32, w: u32, h: u32, color: u32| -> Result<(), EncodeError> {
-            let y = if w == WIDTH {
-                y
+            let (x, y, w) = if w == WIDTH {
+                (0, y, WIDTH + pose.extra)
             } else {
-                y.checked_add_signed(offsets[(x / 112) as usize])
-                    .ok_or(EncodeError::InvalidSize2d)?
+                (
+                    pose.x + x,
+                    y.checked_add_signed(pose.offsets[(x / 112) as usize])
+                        .ok_or(EncodeError::InvalidSize2d)?,
+                    w,
+                )
             };
             if w == 0
                 || h == 0
-                || w > WIDTH
+                || w > WIDTH + pose.extra
                 || h > HEIGHT
-                || x > WIDTH - w
+                || x > WIDTH + pose.extra - w
                 || y > HEIGHT - h
                 || (y | h) & 1 != 0
             {
@@ -58,7 +91,7 @@ fn encode_pose(
             let lo = (offset + x) | ((y / 2) << 16);
             let hi = (offset + x + w - 1) | (((y + h) / 2 - 1) << 16);
             e.write_registers(0x8405, &[lo, hi])?;
-            e.write_registers(0x8c2c, &color.to_le_bytes().map(u32::from))?;
+            e.write_registers(0x8c2c, &pose.color(color).to_le_bytes().map(u32::from))?;
             e.wait_for_idle()?;
             e.blit_scale()
         };
@@ -116,22 +149,27 @@ fn pixel(x: u32, y: u32) -> u32 {
 
 // Verify a four-pixel border too. This part of the header is never scrolled.
 pub fn verify(fields: u32, read: &impl Fn(u64) -> u32) -> Result<(), Error> {
-    verify_pose(fields, [0; 3], read)
+    verify_pose(fields, Pose::wave([0; 3]), read)
 }
 
-fn verify_pose(fields: u32, offsets: [i32; 3], read: &impl Fn(u64) -> u32) -> Result<(), Error> {
+fn verify_pose(fields: u32, pose: Pose, read: &impl Fn(u64) -> u32) -> Result<(), Error> {
+    let left = LEFT - pose.extra;
     for y in TOP - 4..TOP + HEIGHT + 4 {
-        for x in LEFT - 4..LEFT + WIDTH + 4 {
-            let expected = if (LEFT..LEFT + WIDTH).contains(&x)
+        for x in left - 4..LEFT + WIDTH + 4 {
+            let expected = if (left..LEFT + WIDTH).contains(&x)
                 && (TOP..TOP + HEIGHT).contains(&y)
                 && y % 2 < fields
             {
-                let local = x - LEFT;
-                let row = (y - TOP) as i32 - offsets[(local / 112) as usize];
-                if (0..HEIGHT as i32).contains(&row) {
-                    pixel(local, row as u32)
-                } else {
+                let local = x.wrapping_sub(left + pose.x);
+                if local >= WIDTH {
                     BG
+                } else {
+                    let row = (y - TOP) as i32 - pose.offsets[(local / 112) as usize];
+                    if (0..HEIGHT as i32).contains(&row) {
+                        pose.color(pixel(local, row as u32))
+                    } else {
+                        BG
+                    }
                 }
             } else {
                 PANEL
@@ -198,10 +236,22 @@ pub mod motion {
         })
     }
 
+    #[cfg(test)]
+    pub fn batch(prev: u32, frame: u32, out: &mut [u32; WORDS * 2]) -> Result<(u32, usize), Error> {
+        if frame > FRAMES {
+            return Err(Error::Context);
+        }
+        prepare(prev, frame, Pose::wave(pose(frame)), out)
+    }
     // Only one batch outstanding. Never split a packet at the physical end.
     // The static LOAD source in the ring has retired before motion starts.
-    pub fn batch(prev: u32, frame: u32, out: &mut [u32; WORDS * 2]) -> Result<(u32, usize), Error> {
-        if prev >= CAP || !(1..=FRAMES).contains(&frame) {
+    pub fn prepare(
+        prev: u32,
+        frame: u32,
+        state: Pose,
+        out: &mut [u32; WORDS * 2],
+    ) -> Result<(u32, usize), Error> {
+        if prev >= CAP || !(1..=FRAMES + 2700).contains(&frame) {
             return Err(Error::Context);
         }
         let tail = CAP - prev;
@@ -214,8 +264,7 @@ pub mod motion {
         for _ in 0..pad {
             e.nop().map_err(|_| Error::Context)?;
         }
-        encode_pose(&mut out[pad..pad + WORDS], pose(frame), Some(frame))
-            .map_err(|_| Error::Context)?;
+        encode_pose(&mut out[pad..pad + WORDS], state, Some(frame)).map_err(|_| Error::Context)?;
         let len = pad + WORDS;
         Ok(((prev + len as u32) % CAP, len))
     }
@@ -225,6 +274,28 @@ pub mod motion {
         base: u64,
         prev: u32,
         frame: u32,
+        upload: impl FnOnce(u32, &[u32]) -> bool,
+        snapshot: impl FnMut(&mut [u32; 1024]),
+        read: &impl Fn(u64) -> u32,
+    ) -> Result<u32, Error> {
+        submit(
+            d,
+            base,
+            prev,
+            frame,
+            Pose::wave(pose(frame)),
+            upload,
+            snapshot,
+            read,
+        )
+    }
+
+    pub fn submit(
+        d: &impl Device,
+        base: u64,
+        prev: u32,
+        frame: u32,
+        state: Pose,
         upload: impl FnOnce(u32, &[u32]) -> bool,
         mut snapshot: impl FnMut(&mut [u32; 1024]),
         read: &impl Fn(u64) -> u32,
@@ -237,7 +308,7 @@ pub mod motion {
             return Err(Error::Context);
         }
         let mut words = [0; WORDS * 2];
-        let (target, len) = batch(prev, frame, &mut words)?;
+        let (target, len) = prepare(prev, frame, state, &mut words)?;
         if !upload(prev, &words[..len]) {
             return Err(Error::Context);
         }
@@ -253,7 +324,7 @@ pub mod motion {
             page[i] = resolve::DIRECT_END;
         }
         resolve::check(&page, resolve::DIRECT_END)?;
-        verify_pose(2, pose(frame), read)?;
+        verify_pose(2, state, read)?;
         resolve::idle(d, base, target)?;
         Ok(target)
     }
@@ -313,5 +384,14 @@ pub mod motion {
             / freq.max(1);
         fb_println!("[DONE] V32 motion 192 verified wraps={}", wraps);
         fb_println!("Elapsed {} ms inc checks. WPTR={}", elapsed, prev);
+        #[cfg(feature = "rpm_gpu_pad_probe")]
+        super::pad::run(|frame, state| {
+            prev = submit(d, base, prev, frame, state, upload, &snapshot, &read)?;
+            Ok(())
+        });
     }
 }
+
+#[cfg(feature = "rpm_gpu_pad_probe")]
+#[path = "adreno_pad.rs"]
+pub mod pad;
