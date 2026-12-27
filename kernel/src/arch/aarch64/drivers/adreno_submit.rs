@@ -1,4 +1,4 @@
-//! Single A610 CP bootstrap. No user packets, ZAP or mode switch.
+//! Single A610 CP bootstrap. Only the ZAP profile requests normal mode.
 //! Once published, ring and SMMU mappings stay pinned until reboot.
 use super::{adreno_hw_plan::*, adreno_vm as vm};
 const STATUS: u32 = 0x210;
@@ -96,6 +96,8 @@ pub(crate) fn stage_profile(memory: &mut [u64], use_resolve: bool) -> bool {
 
 #[derive(Debug, PartialEq)]
 pub enum Error {
+    #[cfg(feature = "rpm_gpu_zap_probe")]
+    ZapRejected,
     Context,
     Busy(u32, u32),
     Register(u32, u32),
@@ -702,15 +704,26 @@ pub fn probe(base: u64) {
                     fb_println!("[DONE] CP tile 256 pixels verified polls={}", polls);
                     fb_println!("Marker and guards OK. CPU display copy");
                     if let Some(bus) = &bus {
-                        fb_println!("[ .. ] V27 GMEM RESOLVE");
-                        match resolve::draw(
-                            &d,
-                            base,
-                            bus,
-                            snapshot,
-                            |x, p| super::fb_console::show_cp_tile(p, x as usize),
-                            |s| fb_println!("[ .. ] {}", s),
-                        ) {
+                        #[cfg(feature = "rpm_gpu_zap_probe")]
+                        let ready = resolve::enter_normal(&d, base, || {
+                            super::adreno_zap::authenticate(base)
+                        });
+                        #[cfg(not(feature = "rpm_gpu_zap_probe"))]
+                        let ready: Result<(), Error> = Ok(());
+                        match ready.and_then(|()| {
+                            #[cfg(feature = "rpm_gpu_zap_probe")]
+                            fb_println!("[ .. ] V28 ZAP GMEM RESOLVE");
+                            #[cfg(not(feature = "rpm_gpu_zap_probe"))]
+                            fb_println!("[ .. ] V27 GMEM RESOLVE");
+                            resolve::draw(
+                                &d,
+                                base,
+                                bus,
+                                snapshot,
+                                |x, p| super::fb_console::show_cp_tile(p, x as usize),
+                                |s| fb_println!("[ .. ] {}", s),
+                            )
+                        }) {
                             Ok(()) => fb_println!("[DONE] GMEM O X verified. CPU display copy"),
                             Err(Error::Resolve(i, w, v)) => {
                                 fb_println!("[STOP] GMEM word {} want {:#x} got {:#x}", i, w, v)
@@ -819,7 +832,10 @@ pub fn probe(base: u64) {
         }
     }
     super::topaz::thermal_summary("after");
+    #[cfg(not(feature = "rpm_gpu_zap_probe"))]
     fb_println!("No ZAP or 3D draw");
+    #[cfg(feature = "rpm_gpu_zap_probe")]
+    fb_println!("ZAP probe ended. No 3D draw");
 }
 
 #[derive(Debug, PartialEq)]

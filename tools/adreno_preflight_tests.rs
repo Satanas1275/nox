@@ -235,3 +235,8 @@ fn pm4_pattern_round_trip_and_mutations() {
     assert!(output[64..320].iter().all(|v| v >> 24 == 255));
     assert_eq!(m[1536], 0);
 }
+
+#[path = "../kernel/src/arch/aarch64/drivers/adreno_zap.rs"]
+mod adreno_zap;
+#[path = "../kernel/src/arch/aarch64/drivers/qcom_scm_plan.rs"]
+mod qcom_scm_plan;

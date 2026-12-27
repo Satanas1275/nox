@@ -5,7 +5,8 @@
 
 pub const GPU_PAS_ID: u64 = 13;
 pub const OWNER_SIP: u32 = 2 << 24;
-pub const SMC64_STD_CALL: u32 = 0x8000_0000;
+// ARM SMCCC: bit 31 is FAST, bit 30 is SMC64.
+pub const SMC64_STD_CALL: u32 = 1 << 30;
 pub const SMC64_FAST_CALL: u32 = 0xc000_0000;
 
 pub const SVC_INFO: u32 = 0x06;
@@ -100,7 +101,7 @@ mod tests {
             (Query::GpuSmmuApertureAvailability, 0x0200_0c1b),
         ] {
             let call = query_call(query);
-            assert_eq!(call.function_id, 0x8200_0601);
+            assert_eq!(call.function_id, 0x4200_0601);
             assert_eq!(call.arginfo, 1);
             assert_eq!(call.args, [argument, 0, 0, 0]);
         }
@@ -109,7 +110,7 @@ mod tests {
     #[test]
     fn gpu_pas_support_is_a_query_not_authentication() {
         let call = query_call(Query::GpuPasSupport);
-        assert_eq!(call.function_id, 0x8200_0207);
+        assert_eq!(call.function_id, 0x4200_0207);
         assert_eq!(call.args, [13, 0, 0, 0]);
         assert_ne!(call.function_id & 0xffff, 0x0205);
     }

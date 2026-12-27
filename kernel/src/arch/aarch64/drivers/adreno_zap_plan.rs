@@ -1,7 +1,7 @@
 //! Pure, non-executable plan for the signed A610 zap PAS sequence.
 //!
 //! There is no SMC instruction, function pointer, MMIO access or firmware copy
-//! in this module. A future executor must first validate the MDT with
+//! in this module. The executor must first validate the MDT with
 //! `adreno_mdt`, place its metadata in DMA-safe memory and prove the reserved
 //! region mapping. PAS_IS_SUPPORTED is deliberately not a gate: Linux and the
 //! read-only MeowOS Topaz path proceed to INIT_IMAGE/MEM_SETUP/AUTH_AND_RESET.
@@ -9,7 +9,8 @@
 pub const GPU_PAS_ID: u64 = 13;
 pub const ZAP_REGION_BASE: u64 = 0x55b1_5000;
 pub const ZAP_REGION_BYTES: u64 = 0x2000;
-pub const SMC64_STD_CALL: u32 = 0x8000_0000;
+// ARM SMCCC: bit 31 is FAST, bit 30 is SMC64.
+pub const SMC64_STD_CALL: u32 = 1 << 30;
 pub const OWNER_SIP: u32 = 2 << 24;
 pub const SVC_PIL: u32 = 2;
 pub const PIL_INIT_IMAGE: u32 = 1;
@@ -36,7 +37,7 @@ pub enum ZapStep {
     /// The complete packed MDT header+hash buffer was copied to DMA-safe memory.
     SystemDataSyncBarrier,
     Call(PasCallKind, PasCall),
-    /// Clear exactly ZAP_REGION_BYTES before copying any validated segment.
+    /// Initialize only load_bytes, with zero padding beyond the signed segment.
     ClearReservedRegion,
     /// Copy only bounded external segments from the validated adreno_mdt plan.
     CopyValidatedSegments,
@@ -232,7 +233,7 @@ mod tests {
         assert_eq!(
             plan.call(PasCallKind::InitImage),
             PasCall {
-                function_id: 0x8200_0201,
+                function_id: 0x4200_0201,
                 arginfo: 0x82,
                 args: [13, 0x8001_0000, 0, 0],
             }
@@ -240,7 +241,7 @@ mod tests {
         assert_eq!(
             plan.call(PasCallKind::MemorySetup),
             PasCall {
-                function_id: 0x8200_0202,
+                function_id: 0x4200_0202,
                 arginfo: 3,
                 args: [13, 0x55b1_5000, 0x1000, 0],
             }
@@ -248,7 +249,7 @@ mod tests {
         assert_eq!(
             plan.call(PasCallKind::AuthAndReset),
             PasCall {
-                function_id: 0x8200_0205,
+                function_id: 0x4200_0205,
                 arginfo: 1,
                 args: [13, 0, 0, 0],
             }

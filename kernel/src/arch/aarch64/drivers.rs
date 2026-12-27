@@ -15,16 +15,18 @@ pub mod adreno_pm4;
 pub mod adreno_smmu_plan;
 #[cfg(feature = "rpm_gpu_vm_probe")]
 pub mod adreno_vm;
-#[cfg(feature = "rpm_gpu_preflight_probe")]
+#[cfg(feature = "rpm_gpu_zap_probe")]
+pub mod adreno_zap;
+#[cfg(any(feature = "rpm_gpu_preflight_probe", feature = "rpm_gpu_zap_probe"))]
 pub mod adreno_preflight;
 #[cfg(feature = "rpm_gpu_submit_probe")]
 pub mod adreno_submit;
 #[cfg(feature = "rpm_gpu_smmu_probe")]
 pub mod adreno_smmu_probe;
 pub mod adreno_zap_plan;
-#[cfg(feature = "scm_probe")]
+#[cfg(any(feature = "scm_probe", feature = "rpm_gpu_zap_probe"))]
 pub mod qcom_scm;
-#[cfg(feature = "scm_probe")]
+#[cfg(any(feature = "scm_probe", feature = "rpm_gpu_zap_probe"))]
 pub mod qcom_scm_plan;
 #[cfg(feature = "rpm_probe")]
 pub mod rpm_msg_ram;

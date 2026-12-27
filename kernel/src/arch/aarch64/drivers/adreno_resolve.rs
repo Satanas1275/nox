@@ -14,7 +14,8 @@ const BR: u32 = 31 | (15 << 16);
 const BIN: u32 = 1 | (1 << 8); // 32x16
 const RECT: u32 = 11;
 const STORE: u32 = 33 + 8;
-pub const PRIME: u32 = FINAL + 2 * 259 + 6 + 1 + 32 + 3;
+pub const START: u32 = FINAL + 5 * (cfg!(feature = "rpm_gpu_zap_probe") as u32);
+pub const PRIME: u32 = START + 2 * 259 + 6 + 1 + 32 + 3;
 // Equal-sized reference, CLEAR and LOAD batches, with identical CP readback.
 pub const CONTROL: u32 = PRIME + 2 + RECT + STORE;
 pub const FIRST: u32 = CONTROL + 2 + RECT + STORE;
@@ -71,6 +72,11 @@ fn store(e: &mut Encoder, target: u32) -> Result<(), EncodeError> {
 
 pub fn encode(buf: &mut [u32]) -> Result<(), EncodeError> {
     let mut e = Encoder::new(buf);
+    #[cfg(feature = "rpm_gpu_zap_probe")]
+    {
+        e.normal_mode()?;
+        e.where_am_i(vm::RESULT)?;
+    }
     for addr in [DST, DST + 1024] {
         e.memory_write(addr, &[SEED; 256])?;
     }
@@ -232,6 +238,34 @@ pub fn excess([seed, reference, clear, load]: [[i64; 2]; 4]) -> Option<[i64; 5]>
     ])
 }
 
+fn idle(d: &impl Device, base: u64, prev: u32) -> Result<(), Error> {
+    live(d, base)?;
+    if d.shadow() != prev
+        || d.gpu(CP_RB_RPTR) != prev
+        || d.gpu(CP_RB_WPTR) != prev
+        || d.gpu(STATUS) & !1 != 0
+        || d.gpu(CP_SQE_CNTL) != 1
+    {
+        return Err(Error::Context);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "rpm_gpu_zap_probe")]
+pub fn enter_normal(
+    d: &impl Device,
+    base: u64,
+    authenticate: impl FnOnce() -> bool,
+) -> Result<(), Error> {
+    idle(d, base, FINAL)?;
+    if !authenticate() {
+        return Err(Error::ZapRejected);
+    }
+    idle(d, base, FINAL)?;
+    publish(d, base, START)?;
+    idle(d, base, START)
+}
+
 pub fn draw(
     d: &impl Device,
     base: u64,
@@ -255,7 +289,7 @@ pub fn draw(
     let counters = || [0x45c, 0x45e, 0x460].map(|reg| d.gpu(reg));
     let mut totals = [None; 4];
     for (step, (prev, target, label)) in [
-        (FINAL, PRIME, "Seed destination and sample source"),
+        (START, PRIME, "Seed destination and sample source"),
         (PRIME, CONTROL, "GBIF reference without pixels"),
         (CONTROL, FIRST, "GMEM clear and store"),
         (FIRST, COPY, "GMEM load and store"),
@@ -264,15 +298,7 @@ pub fn draw(
     .into_iter()
     .enumerate()
     {
-        live(d, base)?;
-        if d.shadow() != prev
-            || d.gpu(CP_RB_RPTR) != prev
-            || d.gpu(CP_RB_WPTR) != prev
-            || d.gpu(STATUS) & !1 != 0
-            || d.gpu(CP_SQE_CNTL) != 1
-        {
-            return Err(Error::Context);
-        }
+        idle(d, base, prev)?;
         log(label);
         let before = enabled.then(counters);
         let start_bus = bus.sample(d);

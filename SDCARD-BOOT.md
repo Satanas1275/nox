@@ -795,6 +795,40 @@ manuel. Relever les lignes depuis V20, y compris WPTR, FSR, FSYNR et Fault VA.
 - Sans faute classifiable, conserver les registres pour analyse. Aucun
   résultat de cette sonde ne valide le rendu des pixels.
 
+### Topaz v28 — firmware signé A610 et transfert GMEM
+
+Sur le téléphone, la v27 a mesuré 68 écritures GBIF pour le remplissage CP,
+7 pour la référence, 7 pour CLEAR/STORE et 7 pour LOAD/STORE. Les 512 mots
+restent à `0xa55ac33c` malgré les compteurs CCU et les barrières terminées.
+La v28 teste si la transition vers le mode normal change ce résultat.
+
+Depuis le dossier `nox`, sans carte microSD ni SIM :
+
+```sh
+./tools/test_adreno_submit.sh
+./tools/build_submit.sh zap
+fastboot boot build-output/nox-boot-rpm-adreno-zap-v28.img
+```
+
+Cette variante expérimentale appelle TrustZone et peut se bloquer. Démarrage
+temporaire uniquement. Redémarrer en fastboot après le test. La v27 reste
+disponible séparément et n’embarque pas ZAP.
+
+Après validation du N à WPTR 323, le DTB doit confirmer une réservation GPU
+`no-map` à `0x55b15000` de 8 Kio. Une adresse nulle dans le journal indique
+une réservation absente ou non reconnue. La variante à `0x55615000` est refusée.
+Les appels PAS 13 utilisent SMC64 standard, avec reprise via x6. Après INIT_IMAGE
+et MEM_SETUP, NOX copie les 2 096 octets du segment signé et complète uniquement
+la première page de 4 Kio avec des zéros. AUTH_AND_RESET doit ensuite réussir.
+Chaque appel exige SCM=0 et PAS=0. Aucun accès direct au registre de confiance.
+
+Le CP doit rester au repos à 323 avant et après PAS. NOX publie ensuite
+CP_SET_SECURE_MODE(0) et WHERE_AM_I jusqu’à 328. Le message
+`V28 ZAP GMEM RESOLVE` confirme la consommation de ces commandes.
+Les étapes suivantes finissent à 888, 942, 996, 1050 et 1258. Seule la
+vérification des pixels et des gardes autorise l’affichage de O puis X
+par copie CPU. Aucun shader 3D utilisateur n’est lancé.
+
 ### Topaz v27 — trafic GBIF pendant les transferts GMEM
 
 La v24 atteint 849 avec les marqueurs attendus et des écritures couleur
@@ -1101,15 +1135,11 @@ au contraire PIL init/memory setup/auth-reset avec PAS 13. Cette référence ne
 prouve pas leur exécution sous Nox : aucun firmware n'a été chargé ou authentifié
 ici et la sonde reste strictement non mutante. Elle ne produit aucun rendu Adreno.
 
-Un plan zap distinct et non exécutable encode maintenant INIT_IMAGE, MEM_SETUP et
-AUTH_AND_RESET avec la convention SMC64. Sa machine à états exige que le statut
-SCM et le résultat PAS soient tous deux nuls, puis que l'effacement de la région,
-toutes les copies de segments validées et la barrière système finale soient
-terminés avant d'accepter AUTH_AND_RESET. Un échec INIT_IMAGE ou MEM_SETUP ferme
-le chemin. Sept tests couvrent les descripteurs, bornes et transitions. Ce module
-ne contient aucune instruction SMC ni copie firmware, n'utilise pas le résultat
-PAS_IS_SUPPORTED comme gate et n'est pas relié à la sonde query-only. Aucun appel
-PAS mutant n'a donc été ajouté au chemin exécuté sur le téléphone.
+Le plan ZAP décrit les trois appels PAS. Seul le profil distinct `zap`
+(v28) les exécute. La sonde de capacités reste en lecture seule. La v28
+corrige aussi le codage des appels standard SMC64 (bit 30) dans les deux
+profils. Les résultats historiques de la sonde v1 concernent son ancien
+encodage pour les requêtes après la détection initiale.
 
 Le parser MDT a également été revérifié contre le vrai firmware : seuls les
 `PT_LOAD` peuvent maintenant produire un segment externe. Les en-têtes ELF/hash

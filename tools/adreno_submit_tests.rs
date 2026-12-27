@@ -123,11 +123,12 @@ impl Device for Model {
                 match self.shadow.get() {
                     0 => 12,
                     12 => 323,
-                    323 if v == 883 => 883,
-                    883 => 937,
-                    937 => 991,
-                    991 => 1045,
-                    1045 => 1253,
+                    323 if cfg!(feature = "rpm_gpu_zap_probe") && v == 328 => 328,
+                    resolve::START if v == resolve::PRIME => resolve::PRIME,
+                    resolve::PRIME => resolve::CONTROL,
+                    resolve::CONTROL => resolve::FIRST,
+                    resolve::FIRST => resolve::COPY,
+                    resolve::COPY => resolve::END,
                     323 => 585,
                     585 if cfg!(feature = "rpm_gpu_write_probe") => 658,
                     585 => 662,
@@ -186,7 +187,7 @@ impl Device for Model {
 
 fn stream_end() -> usize {
     if cfg!(feature = "rpm_gpu_resolve_probe") {
-        1253
+        1253 + SHIFT
     } else {
         1078
     }
@@ -1249,9 +1250,17 @@ fn resolve_pages() -> [[u32; 1024]; 5] {
     let mut gmem = [0; 512];
     let mut regs = BTreeMap::new();
     let mut i = 323;
+    if SHIFT != 0 {
+        assert_eq!(
+            &words[i..i + 5],
+            &[0x70e60001, 0, 0x70620002, 0x40020000, 0]
+        );
+        i += SHIFT;
+    }
     let mut marker = 0;
     let mut stores = 0;
-    let pages = [883, 937, 991, 1045, 1253].map(|end| {
+    let pages = [883, 937, 991, 1045, 1253].map(|original| {
+        let end = original + SHIFT;
         let mut clears = 0;
         while i < end {
             let h = words[i];
@@ -1265,7 +1274,7 @@ fn resolve_pages() -> [[u32; 1024]; 5] {
             i += n;
             match op {
                 0x10 => {
-                    assert_eq!(end, 937);
+                    assert_eq!(original, 937);
                     assert_eq!(n, 0);
                 }
                 0x26 | 0x13 => assert_eq!(n, 0),
@@ -1277,7 +1286,7 @@ fn resolve_pages() -> [[u32; 1024]; 5] {
                     }
                 }
                 0x46 if p == [0x1e] => {
-                    assert_ne!(end, 937);
+                    assert_ne!(original, 937);
                     for r in [0x80a1, 0x8800, 0x88d3] {
                         assert_eq!(regs[&r], 0x101);
                     }
@@ -1286,7 +1295,7 @@ fn resolve_pages() -> [[u32; 1024]; 5] {
                     let (lo, hi) = (regs[&0x88d1], regs[&0x88d2]);
                     match regs[&0x88e3] {
                         3 => {
-                            assert_eq!(end, 1045);
+                            assert_eq!(original, 1045);
                             assert_eq!(marker, 4);
                             assert_eq!(
                                 (regs[&0x88d8], regs[&0x88d9], regs[&0x88da], regs[&0x88db]),
@@ -1327,7 +1336,7 @@ fn resolve_pages() -> [[u32; 1024]; 5] {
                     page[slot as usize] = p[3];
                 }
                 0x3d => {
-                    assert_eq!(end, 883);
+                    assert_eq!(original, 883);
                     assert_eq!(p.len(), 258);
                     assert_eq!(p[1], 0);
                     assert!(matches!(p[0], 0x40020700 | 0x40020b00));
@@ -1343,7 +1352,7 @@ fn resolve_pages() -> [[u32; 1024]; 5] {
                         page[dst + j] = regs[&((p[0] & 0x3ffff) + j as u32)];
                     }
                 }
-                0x73 if end == 883 => {
+                0x73 if original == 883 => {
                     assert_eq!(p, [0, 0x400206c0, 0, 0x40017108, 0]);
                     page[432] = words[7168 + 66];
                 }
@@ -1361,7 +1370,7 @@ fn resolve_pages() -> [[u32; 1024]; 5] {
         }
         assert_eq!(
             clears,
-            match end {
+            match original {
                 991 => 1,
                 1253 => 15,
                 _ => 0,
@@ -1416,6 +1425,8 @@ fn gmem_resolve_all_words_and_publications() {
             &mut [0; 256],
         )
         .unwrap();
+        #[cfg(feature = "rpm_gpu_zap_probe")]
+        resolve::enter_normal(&d, BASE, || true).unwrap();
         let mut shown = vec![];
         let r = resolve::draw(
             &d,
@@ -1493,4 +1504,44 @@ fn gbif_reference_requires_a_positive_control_and_preserves_signed_deltas() {
     d.gpu.borrow_mut().insert(0x3cc6, 0xdeafbead);
     assert_eq!(bus.report(&d, 937, before), None);
     assert!(d.beats.get().is_none());
+}
+
+const SHIFT: usize = 5 * (cfg!(feature = "rpm_gpu_zap_probe") as usize);
+
+#[cfg(feature = "rpm_gpu_zap_probe")]
+#[test]
+fn no_mode_publish_after_rejection_or_changed_context() {
+    for changed in [false, true] {
+        let d = Model::new(0);
+        d.run().unwrap();
+        transfer(
+            &d,
+            BASE,
+            |p| {
+                if d.shadow.get() == 12 {
+                    p[0] = 12;
+                } else {
+                    *p = emulate_tile()
+                }
+            },
+            &mut [0; 256],
+        )
+        .unwrap();
+
+        let r = resolve::enter_normal(&d, BASE, || {
+            if changed {
+                d.gpu.borrow_mut().insert(CP_SQE_CNTL, 0);
+            }
+            changed
+        });
+        assert_eq!(
+            r,
+            Err(if changed {
+                Error::Context
+            } else {
+                Error::ZapRejected
+            })
+        );
+        assert_eq!(d.gpu(CP_RB_WPTR), 323);
+    }
 }

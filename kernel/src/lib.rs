@@ -223,6 +223,9 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
         fb_println!("[ OK ] Heap: {} / {} MiB free", heap_free >> 20, heap_total >> 20);
         fb_console::set_color(fb_console::WHITE);
 
+        #[cfg(feature = "rpm_gpu_zap_probe")]
+        unsafe { arch::aarch64::drivers::adreno_zap::inspect_boot_dtb(dtb_ptr); }
+
         #[cfg(feature = "topaz_inventory")]
         if cfg!(feature = "topaz_inventory") {
             arch::aarch64::drivers::topaz::probe();

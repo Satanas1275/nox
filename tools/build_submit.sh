@@ -3,11 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-submit}" in
+    zap) tag=zap-v28 ;;
     resolve) tag=resolve-v27 ;;
     submit) tag=submit-v24 ;;
     write) tag=write-v20 ;;
     roq) tag=roq-v23 ;;
-    *) echo "Usage: $0 [submit|resolve|write|roq]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [submit|resolve|zap|write|roq]" >&2; exit 2 ;;
 esac
 NOX_GPU_PATH="${1:-submit}" ./build.sh sm6225 release
 python3 -I - "$tag" <<'PY'
@@ -26,8 +27,13 @@ assert b"CP cold register test" not in kernel
 assert b"ROQ pair write" in kernel
 assert b"SQE RX L1=" in kernel and b"CPU L3 slot=" in kernel
 assert b"CP tile 256 pixels verified" in kernel
-resolve = sys.argv[1] == "resolve-v27"
-assert (b"V27 GMEM RESOLVE" in kernel) == resolve
+zap = sys.argv[1] == "zap-v28"
+resolve = zap or sys.argv[1] == "resolve-v27"
+assert (b"V28 ZAP" in kernel) == zap
+for ext in ("mdt", "b02"):
+    blob = (fw / f"sm6225/XIAOMI/TAPAS/a610_zap.{ext}").read_bytes()
+    assert (blob in kernel) == zap
+assert (b"V27 GMEM RESOLVE" in kernel) == (resolve and not zap)
 assert (b"GMEM O X verified" in kernel) == resolve
 assert b"UCHE CLIENT PF read 1 (Topaz)" in kernel and b"TSENS " in kernel
 if resolve:

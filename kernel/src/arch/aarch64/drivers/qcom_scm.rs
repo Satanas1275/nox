@@ -1,7 +1,6 @@
 //! Qualcomm SCM queries over the architectural AArch64 SMC64 convention.
 //!
-//! The public API deliberately exposes only the fixed query-only operations in
-//! `qcom_scm_plan`; callers cannot submit an arbitrary secure-world command.
+//! Only the separate ZAP profile can issue PAS calls for GPU 13.
 
 use super::qcom_scm_plan::{Call, Query, query_call};
 
@@ -28,6 +27,7 @@ fn invoke(call: Call) -> Response {
     const MAX_ATTEMPTS: usize = 4;
 
     let mut function_id = u64::from(call.function_id);
+    let mut x6 = 0_u64;
     for _ in 0..MAX_ATTEMPTS {
         let mut x0 = function_id;
         let mut x1 = u64::from(call.arginfo);
@@ -35,7 +35,6 @@ fn invoke(call: Call) -> Response {
         let mut x3 = call.args[1];
         let mut x4 = call.args[2];
         let mut x5 = call.args[3];
-        let mut x6 = 0_u64;
         let mut x7 = 0_u64;
         unsafe {
             // SMCCC64 uses x0-x3 for arguments/results and permits firmware to
@@ -101,5 +100,22 @@ mod tests {
             .boolean_result(),
             Some(true)
         );
+    }
+}
+
+#[cfg(feature = "rpm_gpu_zap_probe")]
+pub(super) fn gpu_pas(
+    plan: &super::adreno_zap_plan::ZapPlan,
+    kind: super::adreno_zap_plan::PasCallKind,
+) -> super::adreno_zap_plan::PasOutcome {
+    let desc = plan.call(kind);
+    let response = invoke(Call {
+        function_id: desc.function_id,
+        arginfo: desc.arginfo,
+        args: desc.args,
+    });
+    super::adreno_zap_plan::PasOutcome {
+        status: response.status as u64,
+        result: response.results[0],
     }
 }

@@ -106,6 +106,11 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
 
+    #[cfg(feature = "rpm_gpu_zap_probe")]
+    pub fn normal_mode(&mut self) -> Result<(), EncodeError> {
+        self.packet7(0x66, &[0])
+    }
+
     pub fn bin_marker(&mut self, resolve: bool) -> Result<(), EncodeError> {
         self.packet7(0x65, &[if resolve { 6 } else { 4 }])
     }
