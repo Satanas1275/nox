@@ -308,3 +308,43 @@ pub fn show_cp_tile(pixels: &[u32], left:usize) {
     }
     unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
 }
+
+#[cfg(feature="rpm_gpu_mixer_probe")]
+impl Console {
+    fn label(&mut self, x:usize,y:usize,s:usize,color:u32,text:&str){
+        for (i,c) in text.bytes().enumerate(){self.glyph(c,x+8*s*i,y,s,color);}
+    }
+}
+
+#[cfg(feature="rpm_gpu_mixer_probe")]
+pub fn mixer_screen(){
+    let mut c=CONSOLE.lock();
+    c.fill_rect(0,TEXT_TOP,WIDTH,HEIGHT-TEXT_TOP,BACKGROUND);
+    c.label(60,490,3,CYAN,"NOX  /  ADRENO 610");
+    c.label(60,580,8,WHITE,"Color mixer");
+    c.label(60,1060,3,MUTED,"CHANNEL");
+    c.label(430,1060,3,MUTED,"LEVEL");
+    c.label(878,1060,3,MUTED,"RESET");
+    c.label(60,1380,3,WHITE,"Tap a channel and drag the slider.");
+    c.label(60,1440,3,MUTED,"Tap the preview to reset.");
+    c.label(60,1600,3,CYAN,"60 SECOND TOUCH TEST");
+    c.x=MARGIN;c.y=1760;
+    unsafe{core::arch::asm!("dsb sy");}
+}
+
+#[cfg(feature="rpm_gpu_mixer_probe")]
+pub fn mixer_value(color:u32,channel:usize){
+    let mut c=CONSOLE.lock();
+    c.fill_rect(60,784,960,184,BACKGROUND);
+    c.label(60,784,9,WHITE,"#");
+    for i in 0..6{
+        let digit=b"0123456789ABCDEF"[((color>>(4*(5-i)))&15)as usize];
+        c.glyph(digit,132+72*i,784,9,WHITE);
+    }
+    c.label(60,910,3,MUTED,["RED","GREEN","BLUE"][channel]);
+    let v=(color>>(16-channel*8))&255;
+    for (i,d) in [100,10,1].into_iter().enumerate(){
+        c.glyph(b'0'+((v/d)%10)as u8,236+24*i,910,3,WHITE);
+    }
+    unsafe{core::arch::asm!("dsb sy");}
+}

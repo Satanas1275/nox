@@ -5,23 +5,19 @@ cd "$(dirname "$0")/.."
 mkdir -p build-output
 rustc --edition=2024 --test tools/adreno_preflight_tests.rs -o build-output/preflight-tests
 build-output/preflight-tests --quiet
-for profile in pad motion present zap resolve submit write; do
+for profile in mixer pad motion present zap resolve submit write; do
     args=()
     if [[ $profile != submit ]]; then
         args=(--cfg "feature=\"rpm_gpu_${profile}_probe\"")
     fi
-    if [[ $profile == pad ]]; then
-        args+=(--cfg 'feature="rpm_gpu_motion_probe"')
-    fi
-    if [[ $profile == motion || $profile == pad ]]; then
-        args+=(--cfg 'feature="rpm_gpu_present_probe"')
-    fi
-    if [[ $profile == present || $profile == motion || $profile == pad ]]; then
-        args+=(--cfg 'feature="rpm_gpu_zap_probe"')
-    fi
-    if [[ $profile == zap || $profile == present || $profile == motion || $profile == pad ]]; then
-        args+=(--cfg 'feature="rpm_gpu_resolve_probe"')
-    fi
+    # rustc does not resolve the Cargo feature chain.
+    case "$profile" in
+        mixer) args+=(--cfg 'feature="rpm_gpu_pad_probe"') ;&
+        pad) args+=(--cfg 'feature="rpm_gpu_motion_probe"') ;&
+        motion) args+=(--cfg 'feature="rpm_gpu_present_probe"') ;&
+        present) args+=(--cfg 'feature="rpm_gpu_zap_probe"') ;&
+        zap) args+=(--cfg 'feature="rpm_gpu_resolve_probe"') ;;
+    esac
     echo "Testing $profile"
     rustc --edition=2024 "${args[@]}" --test tools/adreno_submit_tests.rs -o "build-output/$profile-tests"
     "build-output/$profile-tests" --quiet

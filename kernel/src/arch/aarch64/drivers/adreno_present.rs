@@ -106,25 +106,49 @@ fn encode_pose(buf: &mut [u32], pose: Pose, sequence: Option<u32>) -> Result<(),
             rect(224 + j, j, 12, 12, MINT)?;
             rect(308 - j, j, 12, 12, MINT)?;
         }
-        let stamp = sequence.map_or(target, |s| s * 2 + field);
-        e.wait_for_idle()?;
-        e.flush_color(vm::RESULT + 384 * 4, stamp)?;
-        e.wait_for_idle()?;
-        e.flush_uche(vm::RESULT + 400 * 4, stamp)?;
-        e.wait_for_idle()?;
-        e.wait_for_me()?;
-        if sequence.is_some() && field == 0 {
-            for _ in 0..3 {
-                e.nop()?;
-            }
-        } else {
-            e.where_am_i(vm::RESULT)?;
-        }
+        finish_field(&mut e, sequence, field, target)?;
         if e.len() != (target - resolve::DIRECT_END) as usize {
             return Err(EncodeError::Full);
         }
     }
     Ok(())
+}
+
+fn finish_field(
+    e: &mut Encoder,
+    sequence: Option<u32>,
+    field: u32,
+    target: u32,
+) -> Result<(), EncodeError> {
+    let stamp = sequence.map_or(target, |s| s * 2 + field);
+    e.wait_for_idle()?;
+    e.flush_color(vm::RESULT + 384 * 4, stamp)?;
+    e.wait_for_idle()?;
+    e.flush_uche(vm::RESULT + 400 * 4, stamp)?;
+    e.wait_for_idle()?;
+    e.wait_for_me()?;
+    if sequence.is_some() && field == 0 {
+        for _ in 0..3 {
+            e.nop()?;
+        }
+    } else {
+        e.where_am_i(vm::RESULT)?;
+    }
+    Ok(())
+}
+
+pub trait Frame: Copy {
+    fn encode(self, buf: &mut [u32], sequence: u32) -> Result<(), EncodeError>;
+    fn verify(self, read: &impl Fn(u64) -> u32) -> Result<(), Error>;
+}
+
+impl Frame for Pose {
+    fn encode(self, buf: &mut [u32], sequence: u32) -> Result<(), EncodeError> {
+        encode_pose(buf, self, Some(sequence))
+    }
+    fn verify(self, read: &impl Fn(u64) -> u32) -> Result<(), Error> {
+        verify_pose(2, self, read)
+    }
 }
 
 fn pixel(x: u32, y: u32) -> u32 {
@@ -248,7 +272,7 @@ pub mod motion {
     pub fn prepare(
         prev: u32,
         frame: u32,
-        state: Pose,
+        state: impl Frame,
         out: &mut [u32; WORDS * 2],
     ) -> Result<(u32, usize), Error> {
         if prev >= CAP || !(1..=FRAMES + 2700).contains(&frame) {
@@ -264,7 +288,9 @@ pub mod motion {
         for _ in 0..pad {
             e.nop().map_err(|_| Error::Context)?;
         }
-        encode_pose(&mut out[pad..pad + WORDS], state, Some(frame)).map_err(|_| Error::Context)?;
+        state
+            .encode(&mut out[pad..pad + WORDS], frame)
+            .map_err(|_| Error::Context)?;
         let len = pad + WORDS;
         Ok(((prev + len as u32) % CAP, len))
     }
@@ -295,7 +321,7 @@ pub mod motion {
         base: u64,
         prev: u32,
         frame: u32,
-        state: Pose,
+        state: impl Frame,
         upload: impl FnOnce(u32, &[u32]) -> bool,
         mut snapshot: impl FnMut(&mut [u32; 1024]),
         read: &impl Fn(u64) -> u32,
@@ -324,7 +350,7 @@ pub mod motion {
             page[i] = resolve::DIRECT_END;
         }
         resolve::check(&page, resolve::DIRECT_END)?;
-        verify_pose(2, state, read)?;
+        state.verify(read)?;
         resolve::idle(d, base, target)?;
         Ok(target)
     }
@@ -384,7 +410,12 @@ pub mod motion {
             / freq.max(1);
         fb_println!("[DONE] V32 motion 192 verified wraps={}", wraps);
         fb_println!("Elapsed {} ms inc checks. WPTR={}", elapsed, prev);
-        #[cfg(feature = "rpm_gpu_pad_probe")]
+        #[cfg(feature = "rpm_gpu_mixer_probe")]
+        super::mixer::run(|frame, state| {
+            prev = submit(d, base, prev, frame, state, upload, &snapshot, &read)?;
+            Ok(())
+        });
+        #[cfg(all(feature = "rpm_gpu_pad_probe", not(feature = "rpm_gpu_mixer_probe")))]
         super::pad::run(|frame, state| {
             prev = submit(d, base, prev, frame, state, upload, &snapshot, &read)?;
             Ok(())
@@ -395,3 +426,7 @@ pub mod motion {
 #[cfg(feature = "rpm_gpu_pad_probe")]
 #[path = "adreno_pad.rs"]
 pub mod pad;
+
+#[cfg(feature = "rpm_gpu_mixer_probe")]
+#[path = "adreno_mixer.rs"]
+pub mod mixer;

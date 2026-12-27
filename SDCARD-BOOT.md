@@ -795,6 +795,32 @@ manuel. Relever les lignes depuis V20, y compris WPTR, FSR, FSYNR et Fault VA.
 - Sans faute classifiable, conserver les registres pour analyse. Aucun
   résultat de cette sonde ne valide le rendu des pixels.
 
+### Topaz v34 — mélangeur RVB tactile
+
+La v33 fonctionne sur le téléphone selon le retour utilisateur. La v34
+reprend l’animation de démarrage, puis remplace le pavé tactile par
+un mélangeur RVB pendant 60 secondes. Depuis `nox` :
+
+```sh
+./tools/test_adreno_submit.sh
+./tools/build_submit.sh mixer
+fastboot boot build-output/nox-boot-rpm-adreno-mixer-v34.img
+```
+
+Choisir le canal avec l’un des trois boutons colorés à gauche, puis
+faire glisser le curseur central. Le premier doigt conserve la commande
+jusqu’au relâchement. Toucher l’aperçu à droite rétablit `#40E0B0`.
+Le réglage reste en RAM et ne modifie aucun paramètre du téléphone.
+
+Le CPU trace le texte et les valeurs numériques. Le GPU écrit directement
+les boutons, le curseur et l’aperçu dans la bande de 960 × 160 pixels
+en (60, 1120). Le profil mixer ajoute les pages 1181 à 1349 du framebuffer
+à partir de l’IOVA 0x40050000, avec des entrées invalides de part et d’autre.
+Chaque rendu vérifie les 153 600 pixels et une marge de quatre pixels.
+Le compteur final inclut le premier dessin. Pour confirmer le tactile,
+observer les changements de couleur lors des gestes. Après le test,
+redémarrer en fastboot. Aucun accès microSD nécessaire.
+
 ### Topaz v33 — pilotage tactile du logo A2D
 
 La v32 a affiché les 192 images sur le téléphone en 6 400 ms avec 16 tours

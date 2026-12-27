@@ -13,6 +13,13 @@ pub const FB_IOVA: u32 = 0x40100000;
 const FB_SLOT: usize = 1024 + ((FB_IOVA as usize >> 12) & 511);
 const FB_END: usize = FB_SLOT + (FB_LAST - FB_FIRST) as usize;
 const _: () = assert!(FB_SLOT > 1089 && FB_END < 1535);
+// Mixer strip, x=60..1019 y=1120..1279. Leave invalid slots at both ends.
+pub const MIX_FIRST: u32 = 1181;
+pub const MIX_LAST: u32 = 1349;
+pub const MIX_IOVA: u32 = 0x40050000;
+const MIX_SLOT: usize = 1024 + ((MIX_IOVA as usize >> 12) & 511);
+const MIX_END: usize = MIX_SLOT + (MIX_LAST - MIX_FIRST) as usize;
+const _: () = assert!(MIX_SLOT > 1089 && MIX_END + 1 < FB_SLOT);
 const PAGE: u64 = 4096;
 const WORDS: usize = 512;
 const XN: u64 = 3 << 53;
@@ -77,6 +84,9 @@ fn verify_layout(base: u64, memory: &[u64], sqe: bool, fetch: bool) -> bool {
                         0xf43
                     }
             }
+            MIX_SLOT..=MIX_END if fetch && cfg!(feature = "rpm_gpu_mixer_probe") => {
+                (0x5c000000 + (MIX_FIRST as u64 + (index - MIX_SLOT) as u64) * PAGE) | LEAF
+            }
             FB_SLOT..=FB_END if fetch && cfg!(feature = "rpm_gpu_present_probe") => {
                 (0x5c000000 + (FB_FIRST as u64 + (index - FB_SLOT) as u64) * PAGE) | LEAF
             }
@@ -133,6 +143,13 @@ pub fn enable_fetch(base: u64, tables: &mut [u64]) -> bool {
     }
     #[cfg(feature = "rpm_gpu_present_probe")]
     for (entry, number) in tables[FB_SLOT..=FB_END].iter_mut().zip(FB_FIRST..=FB_LAST) {
+        *entry = (0x5c000000 + u64::from(number) * PAGE) | LEAF;
+    }
+    #[cfg(feature = "rpm_gpu_mixer_probe")]
+    for (entry, number) in tables[MIX_SLOT..=MIX_END]
+        .iter_mut()
+        .zip(MIX_FIRST..=MIX_LAST)
+    {
         *entry = (0x5c000000 + u64::from(number) * PAGE) | LEAF;
     }
     // Only the isolated write probe denies stores to the scratch page.

@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-submit}" in
+    mixer) tag=mixer-v34 ;;
     pad) tag=pad-v33 ;;
     motion) tag=motion-v32 ;;
     present) tag=present-v31 ;;
@@ -11,7 +12,7 @@ case "${1:-submit}" in
     submit) tag=submit-v24 ;;
     write) tag=write-v20 ;;
     roq) tag=roq-v23 ;;
-    *) echo "Usage: $0 [submit|resolve|pad|motion|present|zap|write|roq]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [submit|resolve|mixer|pad|motion|present|zap|write|roq]" >&2; exit 2 ;;
 esac
 NOX_GPU_PATH="${1:-submit}" ./build.sh sm6225 release
 python3 -I - "$tag" <<'PY'
@@ -30,9 +31,11 @@ assert b"CP cold register test" not in kernel
 assert b"ROQ pair write" in kernel
 assert b"SQE RX L1=" in kernel and b"CPU L3 slot=" in kernel
 assert b"CP tile 256 pixels verified" in kernel
+mixer = sys.argv[1] == "mixer-v34"
+assert (b"V34 mixer" in kernel) == mixer
 pad = sys.argv[1] == "pad-v33"
 assert (b"V33 touch" in kernel) == pad
-motion = pad or sys.argv[1] == "motion-v32"
+motion = mixer or pad or sys.argv[1] == "motion-v32"
 assert (b"V32 motion" in kernel) == motion
 present = motion or sys.argv[1] == "present-v31"
 assert (b"V31 GPU scanout" in kernel) == present

@@ -397,6 +397,10 @@ fn submit_only_sqe_executable() {
     for j in 0..102 {
         expected[1280 + j] = (0x5c0b1000 + j as u64 * 4096) | (3 << 53) | 0xf43;
     }
+    #[cfg(feature = "rpm_gpu_mixer_probe")]
+    for j in 0..169 {
+        expected[1104 + j] = (0x5c000000 + (1181 + j as u64) * 4096) | (3 << 53) | 0xf43;
+    }
     expected[1088] = (base + 0xc000)
         | (3 << 53)
         | if cfg!(feature = "rpm_gpu_write_probe") {
@@ -1761,7 +1765,11 @@ fn decode_at(words: &[u32], field: usize, stamp: u32, frame: &mut [u32], left: u
             0x8c17 => {
                 assert_eq!(p, [0x30, p[1], 0, 135]);
                 assert_eq!(p[1] & 255, 0);
-                addr = 177 * 4096 + (p[1] - 0x40100000) as usize;
+                addr = if left == 60 {
+                    1181 * 4096 + (p[1] - 0x40050000) as usize
+                } else {
+                    177 * 4096 + (p[1] - 0x40100000) as usize
+                };
             }
             0x8405 => rect = p.try_into().unwrap(),
             0x8c2c => {
@@ -1772,8 +1780,13 @@ fn decode_at(words: &[u32], field: usize, stamp: u32, frame: &mut [u32], left: u
                 for y in rect[0] >> 16..=rect[1] >> 16 {
                     for x in rect[0] & 65535..=rect[1] & 65535 {
                         let j = addr / 4 + y as usize * 2160 + x as usize;
-                        assert!((left..1024).contains(&(j % 1080)));
-                        assert!((168..264).contains(&(j / 1080)));
+                        if left == 60 {
+                            assert!((60..1020).contains(&(j % 1080)));
+                            assert!((1120..1280).contains(&(j / 1080)));
+                        } else {
+                            assert!((left..1024).contains(&(j % 1080)));
+                            assert!((168..264).contains(&(j / 1080)));
+                        }
                         assert_eq!((j / 1080) % 2, field);
                         frame[j] = color;
                     }
@@ -1962,4 +1975,91 @@ fn pad_tracks_ids_and_verifies_gpu_edges() {
         )
         .unwrap();
     }
+}
+
+#[cfg(feature = "rpm_gpu_mixer_probe")]
+#[test]
+fn mixer_contact_capture_clamp_and_reset() {
+    use present::mixer::Controls;
+    let mut pad = Controls::default();
+    let contact = |id, x, y| focaltech::Contact { id, x, y };
+    let p = |x| contact(0, x, 1200);
+    assert_eq!(pad.state.color(), 0xff40e0b0);
+    assert!(!pad.update(&[contact(0, 600, 1119)]));
+    assert!(!pad.update(&[p(812)]));
+    pad.update(&[]);
+    assert!(pad.update(&[p(812)]));
+    assert_eq!(pad.state.color(), 0xffffe0b0);
+    assert!(!pad.update(&[contact(1, 930, 1200)]));
+    assert!(pad.update(&[contact(1, 930, 1200), contact(0, 0, 2399)]));
+    assert_eq!(pad.state.color(), 0xff00e0b0);
+    pad.update(&[]);
+    for (x, want) in [(220, 0xff0080b0), (330, 0xff008080)] {
+        assert!(pad.update(&[p(x)]));
+        pad.update(&[]);
+        assert!(pad.update(&[p(632)]));
+        assert_eq!(pad.state.color(), want);
+        pad.update(&[]);
+    }
+    assert!(pad.update(&[p(930)]));
+    assert_eq!(pad.state.color(), 0xff40e0b0);
+}
+
+#[cfg(feature = "rpm_gpu_mixer_probe")]
+#[test]
+fn mixer_packets_match_screen_across_wraps() {
+    use present::{Frame, mixer::Controls, motion};
+    let page = *resolve_pages().last().unwrap();
+    let d = Model::new(0);
+    d.run().unwrap();
+    let mut prev = 1926;
+    d.shadow.set(prev);
+    d.gpu
+        .borrow_mut()
+        .extend([(CP_RB_WPTR, prev), (CP_RB_RPTR, prev)]);
+    let mut screen = vec![0xff0b1018; 1080 * 1284];
+    let mut pad = Controls::default();
+    for seq in 193..217 {
+        pad.update(&[]);
+        pad.update(&[focaltech::Contact {
+            id: 5,
+            x: [120, 452, 812, 220, 632, 330, 450, 840][(seq % 8) as usize],
+            y: 1200,
+        }]);
+        let mut words = [0; 1284];
+        let (target, len) = motion::prepare(prev, seq, pad.state, &mut words).unwrap();
+        for field in 0..2 {
+            let at = len - 642 + field * 321;
+            decode_at(
+                &words[at..at + 321],
+                field,
+                seq * 2 + field as u32,
+                &mut screen,
+                60,
+            );
+        }
+        assert_eq!(screen[1200 * 1080 + 940], pad.state.color());
+        prev = motion::submit(
+            &d,
+            BASE,
+            prev,
+            seq,
+            pad.state,
+            |_, w| w == &words[..len],
+            |out| {
+                *out = page;
+                out[0] = target;
+                out[384] = seq * 2 + 1;
+                out[400] = seq * 2 + 1;
+            },
+            &|pa| screen[((pa - 0x5c000000) / 4) as usize],
+        )
+        .unwrap();
+    }
+    screen[1200 * 1080 + 59] ^= 1;
+    assert!(
+        pad.state
+            .verify(&|pa| screen[((pa - 0x5c000000) / 4) as usize])
+            .is_err()
+    );
 }
