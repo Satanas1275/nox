@@ -14,7 +14,6 @@ enum Error {
     Version,
     Disabled,
     RawCode,
-    NotReady,
     Changed,
     Table,
     Bounds,
@@ -33,14 +32,19 @@ fn temperatures(read: impl Fn(u64) -> u32) -> Result<[Option<i16>; 16], Error> {
     if ctrl & (1 << 21) == 0 {
         return Err(Error::RawCode);
     }
-    if read(TM + 0xe4) & 1 == 0 {
-        return Err(Error::NotReady);
-    }
+    // Linux tsens_read_temp uses per-channel VALID on v2. TRDY gates v0 only.
     let values = core::array::from_fn(|i| {
         if ctrl & (8 << i) == 0 {
             return None;
         }
-        let v = read(TM + 0xa0 + 4 * i as u64);
+        let mut v = 0;
+        for _ in 0..3 {
+            v = read(TM + 0xa0 + 4 * i as u64);
+            if v & (1 << 21) != 0 {
+                break;
+            }
+        }
+        // Keep invalid readings out of telemetry even if the raw code repeats.
         let t = ((v << 20) as i32 >> 20) as i16;
         (v & (1 << 21) != 0 && (-400..=1500).contains(&t)).then_some(t)
     });
@@ -130,7 +134,7 @@ fn link(read: impl Fn(u64) -> u32, pid: u16) -> Result<Option<Link>, Error> {
 pub fn probe() -> ! {
     use super::super::{registers::mmio::read32, timer};
     use crate::fb_println;
-    fb_println!("[ .. ] Topaz inventory V1 SMEM metadata only");
+    fb_println!("[ .. ] Topaz inventory V2 SMEM metadata only");
     for (pid, name) in [(1, "MODEM"), (2, "ADSP"), (5, "CDSP")] {
         fb_println!("[ RD ] {} PID {}", name, pid);
         match link(read32, pid) {
@@ -145,8 +149,9 @@ pub fn probe() -> ! {
         read32(SROT),
         read32(SROT + 4)
     );
+    fb_println!("TRDY raw={:#x} using per-zone VALID", read32(TM + 0xe4));
     let mut ranges = [None::<(i16, i16, u32)>; 16];
-    for i in 0..20 {
+    for _ in 0..20 {
         match temperatures(read32) {
             Ok(values) => {
                 for (range, value) in ranges.iter_mut().zip(values) {
@@ -156,13 +161,21 @@ pub fn probe() -> ! {
                     }
                 }
             }
-            Err(Error::NotReady) if i < 19 => {}
+
             Err(e) => {
                 fb_println!("TSENS {:?}", e);
                 break;
             }
         }
         timer::busy_wait_us(100000);
+    }
+    if read32(SROT) >> 28 == 2 && read32(SROT + 4) & 3 == 1 {
+        let mask = read32(SROT + 4) >> 3;
+        for i in [0, 2, 6, 12, 15] {
+            if mask & (1u32 << i) != 0 {
+                fb_println!("Status {} raw={:#x}", i, read32(TM + 0xa0 + 4 * i as u64));
+            }
+        }
     }
     fb_println!("Zone min/max in tenths of C, valid samples");
     for (name, range) in ZONES.into_iter().zip(ranges) {
@@ -186,7 +199,7 @@ mod tests {
         let v = temperatures(|a| match a - SROT {
             0 => 2 << 28,
             4 => (1 << 21) | 1 | (15 << 3),
-            0x10e4 => 1,
+            0x10e4 => panic!("TRDY must not gate v2"),
             0x10a0 => 0x200fff,
             0x10a4 => 0x200190,
             0x10a8 => 0x200800,
@@ -266,4 +279,21 @@ mod tests {
             );
         }
     }
+}
+
+#[test]
+fn retry_per_zone_without_trdy() {
+    let reads = core::cell::Cell::new(0);
+    let result = temperatures(|a| match a - SROT {
+        0 => 2 << 28,
+        4 => (1 << 21) | 1 | 8,
+        0x10a0 => {
+            reads.set(reads.get() + 1);
+            if reads.get() == 3 { 0x200123 } else { 0 }
+        }
+        _ => panic!(),
+    })
+    .unwrap();
+    assert_eq!(result[0], Some(291));
+    assert_eq!(reads.get(), 3);
 }

@@ -535,6 +535,8 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                 0x2c => {
                     if regs[&0x8c18] == 0x40040000 {
                         assert_eq!((batch, draws), (0, 0));
+                        assert_eq!(regs[&0x8400], 0xf03088);
+                        assert_eq!(regs[&0x8c00], 0xf03088);
                         assert_eq!(p, [3]);
                         assert_eq!(regs[&0x8c19], 0);
                         assert_eq!(regs[&0x8c1a], 4);
@@ -562,7 +564,7 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                         _ => 512,
                     };
                     assert_eq!(regs[&0x8c18], 0x40020000 + offset as u32 * 4);
-                    let ctl = if draws == 2 { 0xf03000 } else { 0xf03080 };
+                    let ctl = if draws == 2 { 0xf03008 } else { 0xf03088 };
                     assert_eq!(regs[&0x8c01], if draws <= 2 { 0 } else { 0x80041 });
                     if draws == 2 {
                         for (j, v) in [0x500030, 0x20010, 0x40020100, 0, 512]
@@ -835,7 +837,7 @@ fn submit_a2d_seed_distinguishes_untouched_surface() {
                         0xffffffff, 0xff40e0b0, 0xff62d6ff, 0xffffffff, 0xff29172b, 0x4e4f5802,
                     ]);
                     p[416..428].copy_from_slice(&[
-                        0x30, 0x40020800, 0, 1, 0, 0xf000f, 0xf03080, 0x80041, 0x2b, 0x17, 0x29,
+                        0x30, 0x40020800, 0, 1, 0, 0xf000f, 0xf03088, 0x80041, 0x2b, 0x17, 0x29,
                         0xff,
                     ]);
                 }
@@ -950,4 +952,16 @@ fn submit_stops_before_readback_on_corrupt_guard() {
     );
     assert_eq!(result, Err(Error::ResultWord(448, 1)));
     assert_eq!(d.gpu(CP_RB_WPTR), 741);
+}
+
+#[test]
+fn v13_unchanged_pixels_and_control_failures() {
+    let mut p = prime_page();
+    p[448..454].copy_from_slice(&[0xffffffff, 0, 0, 0, 0xa55ac33c, 0x4e4f5802]);
+    assert!(a2d::classify_samples(&p).contains("original"));
+    p[768] = 1;
+    assert!(a2d::classify_samples(&p).contains("differ"));
+    p[453] = 0;
+    assert!(a2d::classify_samples(&p).contains("failed"));
+    assert!(a2d::classify_samples(&blit_pages()[0]).contains("agree"));
 }

@@ -91,7 +91,10 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     e.prepare_blit()?;
     // One CCU, sysmem layout, color cache at 64 KiB, fast clear off.
     e.write_registers(0x8e07, &[0x08000001])?;
-    const SOLID: u32 = (15 << 20) | (0x30 << 8) | (1 << 7);
+    // A6xx XML a6xx_a2d_blt_cntl bit 3. All paths replace all channels,
+    // including the ONE/ZERO blend. Keep GRAS and RB in sync.
+    const OVERWRITE_EN: u32 = 1 << 3;
+    const SOLID: u32 = (15 << 20) | (0x30 << 8) | (1 << 7) | OVERWRITE_EN;
     e.write_registers(0x8c00, &[SOLID, 0])?;
     e.write_registers(0x8400, &[SOLID])?;
     e.write_registers(0xacc0, &[(15 << 12) | (0x30 << 3)])?;
@@ -158,7 +161,7 @@ pub fn expected(i: usize, target: u32) -> u32 {
         384 | 400 if target > PRIME => target,
         // Preserve the first clear snapshot across both later batches.
         416..=421 if target >= CLEAR => [0x30, DST, 0, 1, 0, 0x000f000f][i - 416],
-        422..=427 if target >= CLEAR => [0xf03080, REPLACE, 0x2b, 0x17, 0x29, 0xff][i - 422],
+        422..=427 if target >= CLEAR => [0xf03088, REPLACE, 0x2b, 0x17, 0x29, 0xff][i - 422],
         448..=453 if target >= CLEAR => [
             tile::pixel(0, 0),
             GREEN,
@@ -294,6 +297,7 @@ pub fn draw(
         if target == CLEAR {
             d.report_dest(&page[416..428]);
             d.report_samples(&page[448..454]);
+            log(classify_samples(&page));
             let count = |start: usize, size: usize| {
                 (start..start + size)
                     .filter(|&i| page[i] == expected(i, CLEAR))
@@ -396,4 +400,25 @@ pub fn check_aligned(active: bool, read: impl Fn(usize) -> u32) -> (usize, usize
         }
     }
     (matched, guards, first)
+}
+
+// Compare independent CP and CPU reads. A single correct sample is never
+// sufficient to accept a draw. The full-page checks below still decide.
+pub fn classify_samples(page: &[u32; 1024]) -> &'static str {
+    if [448, 453].iter().any(|&i| page[i] != expected(i, CLEAR)) {
+        return "CP sample controls failed";
+    }
+    if [(450, 768), (451, 832), (452, 512)]
+        .iter()
+        .any(|&(a, b)| page[a] != page[b])
+    {
+        return "CP and CPU first pixels differ";
+    }
+    if page[449..453] == [0, 0, 0, SEED]
+        && page[512..768].iter().all(|&v| v == SEED)
+        && page[768..896].iter().all(|&v| v == 0)
+    {
+        return "CP and CPU see original strips and seed";
+    }
+    "CP and CPU agree on strip and blend samples"
 }

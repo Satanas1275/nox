@@ -6,13 +6,17 @@ Depuis le dossier nox, sans carte SD ni flash, lancer séparément du test Adren
 
 ```bash
 ./tools/build_inventory.sh
-fastboot boot build-output/nox-boot-topaz-inventory-v1.img
+fastboot boot build-output/nox-boot-topaz-inventory-v2.img
 ```
 
-Photographier depuis « Topaz inventory V1 » jusqu’à la dernière ligne visible.
+Photographier depuis « Topaz inventory V2 » jusqu’à la dernière ligne visible.
 La sonde s’arrête volontairement avant les autres pilotes. Un accès matériel
 même en lecture peut bloquer le démarrage. Dans ce cas, relever le dernier
-repère et redémarrer manuellement. Aucun démarrage physique vérifié à ce jour.
+repère et redémarrer manuellement. La v1 a atteint la fin sur Topaz avec des objets GLINK de 32 et 16 384 octets
+pour le modem et l’ADSP, sans FIFO RX détectée. TSENS indiquait NotReady.
+La v2 affiche TRDY à titre indicatif et vérifie le bit VALID de chaque canal
+jusqu’à trois fois par mesure comme dans tsens_read_temp sous Linux.
+Elle exclut les données sans VALID même si le code brut se répète.
 
 La carte mémoire suit le fichier Linux sm6225.dtsi. La sonde lit la table
 SMEM à 0x461ff000, puis les en-têtes des partitions privées APPS associées
