@@ -795,7 +795,20 @@ manuel. Relever les lignes depuis V20, y compris WPTR, FSR, FSYNR et Fault VA.
 - Sans faute classifiable, conserver les registres pour analyse. Aucun
   résultat de cette sonde ne valide le rendu des pixels.
 
-### Topaz v28 — firmware signé A610 et transfert GMEM
+### Topaz v29 — firmware signé A610 et transfert GMEM
+
+La v28 s’est arrêtée à WPTR 323 avec `DTB region=0`, avant PAS. Le DTB
+Android peut nommer le GPU `qcom,kgsl-3d0@5900000`. La v29 accepte ce nom
+en plus de `gpu@5900000` et exige pour KGSL que le phandle de la réservation
+corresponde à `zap-shader/memory-region`. Les cinq DTB avec KGSL extraits
+du vendor_boot local de crDroid Topaz passent ce contrôle sur PC. Le DTB
+sans GPU reste refusé.
+
+La v29 valide le DTB avant les votes RPM. En cas d’échec, les informations
+restent à l’écran. Le champ flags vaut 7 quand les deux nombres de cellules
+valent 2 et que ranges est vide. En cas de succès, la séquence de la v28
+continue après l’affichage du N.
+
 
 Sur le téléphone, la v27 a mesuré 68 écritures GBIF pour le remplissage CP,
 7 pour la référence, 7 pour CLEAR/STORE et 7 pour LOAD/STORE. Les 512 mots
@@ -807,14 +820,14 @@ Depuis le dossier `nox`, sans carte microSD ni SIM :
 ```sh
 ./tools/test_adreno_submit.sh
 ./tools/build_submit.sh zap
-fastboot boot build-output/nox-boot-rpm-adreno-zap-v28.img
+fastboot boot build-output/nox-boot-rpm-adreno-zap-v29.img
 ```
 
 Cette variante expérimentale appelle TrustZone et peut se bloquer. Démarrage
 temporaire uniquement. Redémarrer en fastboot après le test. La v27 reste
 disponible séparément et n’embarque pas ZAP.
 
-Après validation du N à WPTR 323, le DTB doit confirmer une réservation GPU
+Avant toute initialisation GPU, le DTB doit confirmer une réservation GPU
 `no-map` à `0x55b15000` de 8 Kio. Une adresse nulle dans le journal indique
 une réservation absente ou non reconnue. La variante à `0x55615000` est refusée.
 Les appels PAS 13 utilisent SMC64 standard, avec reprise via x6. Après INIT_IMAGE
@@ -824,7 +837,7 @@ Chaque appel exige SCM=0 et PAS=0. Aucun accès direct au registre de confiance.
 
 Le CP doit rester au repos à 323 avant et après PAS. NOX publie ensuite
 CP_SET_SECURE_MODE(0) et WHERE_AM_I jusqu’à 328. Le message
-`V28 ZAP GMEM RESOLVE` confirme la consommation de ces commandes.
+`V29 ZAP GMEM RESOLVE` confirme la consommation de ces commandes.
 Les étapes suivantes finissent à 888, 942, 996, 1050 et 1258. Seule la
 vérification des pixels et des gardes autorise l’affichage de O puis X
 par copie CPU. Aucun shader 3D utilisateur n’est lancé.

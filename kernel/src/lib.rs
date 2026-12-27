@@ -224,7 +224,12 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
         fb_console::set_color(fb_console::WHITE);
 
         #[cfg(feature = "rpm_gpu_zap_probe")]
-        unsafe { arch::aarch64::drivers::adreno_zap::inspect_boot_dtb(dtb_ptr); }
+        if !unsafe { arch::aarch64::drivers::adreno_zap::inspect_boot_dtb(dtb_ptr) } {
+            fb_println!("No RPM, GPU or PAS start. Reboot to fastboot");
+            loop {
+                unsafe { core::arch::asm!("wfi", options(nomem, nostack, preserves_flags)) };
+            }
+        }
 
         #[cfg(feature = "topaz_inventory")]
         if cfg!(feature = "topaz_inventory") {

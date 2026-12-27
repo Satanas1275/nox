@@ -712,7 +712,7 @@ pub fn probe(base: u64) {
                         let ready: Result<(), Error> = Ok(());
                         match ready.and_then(|()| {
                             #[cfg(feature = "rpm_gpu_zap_probe")]
-                            fb_println!("[ .. ] V28 ZAP GMEM RESOLVE");
+                            fb_println!("[ .. ] V29 ZAP GMEM RESOLVE");
                             #[cfg(not(feature = "rpm_gpu_zap_probe"))]
                             fb_println!("[ .. ] V27 GMEM RESOLVE");
                             resolve::draw(

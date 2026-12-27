@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-submit}" in
-    zap) tag=zap-v28 ;;
+    zap) tag=zap-v29 ;;
     resolve) tag=resolve-v27 ;;
     submit) tag=submit-v24 ;;
     write) tag=write-v20 ;;
@@ -27,9 +27,9 @@ assert b"CP cold register test" not in kernel
 assert b"ROQ pair write" in kernel
 assert b"SQE RX L1=" in kernel and b"CPU L3 slot=" in kernel
 assert b"CP tile 256 pixels verified" in kernel
-zap = sys.argv[1] == "zap-v28"
+zap = sys.argv[1] == "zap-v29"
 resolve = zap or sys.argv[1] == "resolve-v27"
-assert (b"V28 ZAP" in kernel) == zap
+assert (b"V29 ZAP" in kernel) == zap
 for ext in ("mdt", "b02"):
     blob = (fw / f"sm6225/XIAOMI/TAPAS/a610_zap.{ext}").read_bytes()
     assert (blob in kernel) == zap

@@ -13,9 +13,25 @@ fn name(b: &[u8], i: usize) -> Option<&[u8]> {
     rest.get(..rest.iter().position(|&x| x == 0)?)
 }
 
+#[derive(Default)]
+struct Inventory {
+    cells: u8,
+    gpu: &'static str,
+    link: Option<usize>,
+    handle: Option<usize>,
+    address: u64,
+    no_map: bool,
+    blocked: bool,
+}
+
+#[cfg(test)]
+pub(super) fn region(blob: &[u8]) -> Option<u64> {
+    parse(blob, &mut Inventory::default())
+}
+
 // Require a direct child of /reserved-memory, 2+2 cells, identity ranges,
 // a single 8 KiB no-map reservation and no overlapping static reservation.
-pub fn region(blob: &[u8]) -> Option<u64> {
+fn parse(blob: &[u8], report: &mut Inventory) -> Option<u64> {
     if word(blob, 0)? != 0xd00dfeed || word(blob, 20)? < 17 {
         return None;
     }
@@ -26,7 +42,7 @@ pub fn region(blob: &[u8]) -> Option<u64> {
     let names = blob.get(strings..strings + word(blob, 32)?)?;
     let (mut i, mut depth) = (0, 0usize);
     let (mut root, mut reserved, mut seen) = (false, false, false);
-    let mut cells = 0u8;
+
     let mut found = None;
     let mut candidate = None;
     let (mut gpu, mut shader) = (None, None);
@@ -54,7 +70,15 @@ pub fn region(blob: &[u8]) -> Option<u64> {
                     seen = true;
                     reserved = true;
                 }
-                if n == b"gpu@5900000" {
+                if matches!(n, b"gpu@5900000" | b"qcom,kgsl-3d0@5900000") {
+                    if !report.gpu.is_empty() {
+                        return None;
+                    }
+                    report.gpu = if n == b"gpu@5900000" {
+                        "Adreno"
+                    } else {
+                        "KGSL"
+                    };
                     gpu = Some(depth);
                 }
                 if gpu == Some(depth - 1) && n == b"zap-shader" {
@@ -80,6 +104,10 @@ pub fn region(blob: &[u8]) -> Option<u64> {
                     && depth == 3
                     && let Some(base) = candidate
                 {
+                    report.address = base;
+                    report.handle = handle;
+                    report.no_map = no_map;
+                    report.blocked = blocked;
                     if blocked || !no_map || found.is_some() {
                         return None;
                     }
@@ -102,14 +130,15 @@ pub fn region(blob: &[u8]) -> Option<u64> {
                         return None;
                     }
                     link = Some(word(val, 0)?);
+                    report.link = link;
                 }
                 if !reserved {
                     continue;
                 }
                 match (depth, key) {
-                    (2, b"#address-cells") if val == 2u32.to_be_bytes() => cells |= 1,
-                    (2, b"#size-cells") if val == 2u32.to_be_bytes() => cells |= 2,
-                    (2, b"ranges") if val.is_empty() => cells |= 4,
+                    (2, b"#address-cells") if val == 2u32.to_be_bytes() => report.cells |= 1,
+                    (2, b"#size-cells") if val == 2u32.to_be_bytes() => report.cells |= 2,
+                    (2, b"ranges") if val.is_empty() => report.cells |= 4,
                     (2, b"status") if val != b"okay\0" && val != b"ok\0" => return None,
                     (3, b"phandle") if len == 4 && handle.is_none() => handle = Some(word(val, 0)?),
                     (3, b"phandle") => return None,
@@ -140,13 +169,13 @@ pub fn region(blob: &[u8]) -> Option<u64> {
                 }
             }
             4 => {}
-            9 if depth == 0 && cells == 7 => {
+            9 if depth == 0 && report.cells == 7 => {
                 let (phandle, named) = owner?;
                 // Mainline links the anonymous reservation via zap-shader.
                 // Downstream trees can explicitly name the GPU PIL reservation.
                 return match link {
                     Some(h) if h != 0 && h != 0xffffffff && Some(h) == phandle => found,
-                    None if named => found,
+                    None if named && report.gpu != "KGSL" => found,
                     _ => None,
                 };
             }
@@ -156,23 +185,44 @@ pub fn region(blob: &[u8]) -> Option<u64> {
 }
 
 #[cfg(not(test))]
-pub unsafe fn inspect_boot_dtb(pa: u64) {
-    crate::fb_println!("[ .. ] V28 ZAP boot DTB={:#x}", pa);
-    // x0 is the bootloader FDT pointer. Early EL1 runs identity mapped.
-    if pa & 7 != 0 || !(0x60000000..0x90000000).contains(&pa) {
-        return;
+/// # Safety
+/// The bootloader must provide a readable FDT at x0 until this returns.
+pub unsafe fn inspect_boot_dtb(pa: u64) -> bool {
+    use crate::fb_println;
+    REGION.store(0, Ordering::Release);
+    fb_println!("[ .. ] V29 ZAP boot DTB={:#x}", pa);
+    if pa & 7 != 0 || !(0x60000000..=0x90000000 - 40).contains(&pa) {
+        fb_println!("[STOP] DTB pointer");
+        return false;
     }
     let ptr = pa as *const u8;
     let header = unsafe { core::slice::from_raw_parts(ptr, 40) };
-    if word(header, 0) != Some(0xd00dfeed) {
-        return;
+    let len = word(header, 4).unwrap_or(0);
+    fb_println!(
+        "DTB magic={:#x} bytes={} v{}",
+        word(header, 0).unwrap_or(0),
+        len,
+        word(header, 20).unwrap_or(0)
+    );
+    if word(header, 0) != Some(0xd00dfeed)
+        || !(40..=2097152).contains(&len)
+        || pa + len as u64 > 0x90000000
+    {
+        fb_println!("[STOP] DTB header");
+        return false;
     }
-    let Some(len @ 40..=2097152) = word(header, 4) else {
-        return;
-    };
     let blob = unsafe { core::slice::from_raw_parts(ptr, len) };
-    crate::fb_println!("DTB bytes={} version={:?}", len, word(blob, 20));
-    REGION.store(region(blob).unwrap_or(0), Ordering::Release);
+    let mut r = Inventory::default();
+    let region = parse(blob, &mut r);
+    fb_println!("Reserved flags={} GPU={} link={:?}", r.cells, r.gpu, r.link);
+    fb_println!("8K base={:#x} handle={:?}", r.address, r.handle);
+    fb_println!("No-map={} blocked={}", r.no_map, r.blocked);
+    if region != Some(ZAP_REGION_BASE) {
+        fb_println!("[STOP] Expected GPU no-map 55B15000 size 2000");
+        return false;
+    }
+    REGION.store(ZAP_REGION_BASE, Ordering::Release);
+    true
 }
 
 fn execute(
@@ -207,7 +257,7 @@ pub(super) fn authenticate(base: u64) -> bool {
     use super::{qcom_scm as scm, qcom_scm_plan::Query};
     use crate::fb_println;
     let region = REGION.load(Ordering::Acquire);
-    fb_println!("[ .. ] V28 ZAP DTB region={:#x}", region);
+    fb_println!("[ .. ] V29 ZAP DTB region={:#x}", region);
     if region != ZAP_REGION_BASE {
         fb_println!("[STOP] Expected no-map 55B15000 size 2000");
         return false;
@@ -301,6 +351,35 @@ mod tests {
         dtb[key] = b'x';
         assert_eq!(region(&dtb), None);
     }
+    #[test]
+    fn kgsl_requires_a_matching_zap_link() {
+        // Replace the mainline node name with the Android vendor DT spelling.
+        let mut dtb =
+            std::fs::read("../tapas-mainline-project/staging/kernel/sm6225-xiaomi-topaz.dtb")
+                .unwrap();
+        let pos = dtb.windows(12).position(|w| w == b"gpu@5900000\0").unwrap();
+        let mut replacement = b"qcom,kgsl-3d0@5900000\0".to_vec();
+        replacement.resize(replacement.len().next_multiple_of(4), 0);
+        let delta = replacement.len() - 12;
+        for offset in [4, 12, 36] {
+            let n = word(&dtb, offset).unwrap() + delta;
+            dtb[offset..offset + 4].copy_from_slice(&(n as u32).to_be_bytes());
+        }
+        dtb.splice(pos..pos + 12, replacement);
+        let mut r = Inventory::default();
+        assert_eq!(parse(&dtb, &mut r), Some(ZAP_REGION_BASE));
+        assert_eq!(r.gpu, "KGSL");
+        assert_eq!(r.link, r.handle);
+        let shader = dtb.windows(11).position(|w| w == b"zap-shader\0").unwrap();
+        let link = (r.link.unwrap() as u32).to_be_bytes();
+        let slot = shader + dtb[shader..].windows(4).position(|w| w == link).unwrap();
+        dtb[slot + 3] ^= 1;
+        assert_eq!(region(&dtb), None);
+        dtb[slot + 3] ^= 1;
+        dtb[pos] = b'x';
+        assert_eq!(region(&dtb), None);
+    }
+
     #[test]
     fn pas_failures_stop_in_order() {
         use std::cell::RefCell;
