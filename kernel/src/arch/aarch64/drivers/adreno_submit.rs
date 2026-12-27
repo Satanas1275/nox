@@ -553,7 +553,7 @@ pub fn probe(base: u64) {
                         );
                         fb_println!("[DONE] A2D verified WPTR={} fence OK", target);
                     };
-                    fb_println!("[ .. ] V15 CCU EIGHTH and CP readback");
+                    fb_println!("[ .. ] V16 FILL aligned COPY strip SCALE solid and blend");
                     if !a2d::setup_counters(&d) {
                         fb_println!("[WARN] RB CCU or UCHE counters unconfirmed");
                     }

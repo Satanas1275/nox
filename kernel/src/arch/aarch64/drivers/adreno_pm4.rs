@@ -120,6 +120,22 @@ impl<'a> Encoder<'a> {
         self.packet7(0x2c, &[3])
     }
 
+    // Linux adreno_pm4.xml CP_BLIT. Unlike SCALE, these carry two
+    // explicit inclusive rectangles. Restrict both to the probe surfaces.
+    pub fn blit_fill_tile(&mut self) -> Result<(), EncodeError> {
+        self.blit_rect(0, 0x000f_000f)
+    }
+
+    pub fn blit_copy_strip(&mut self) -> Result<(), EncodeError> {
+        self.blit_rect(1, 0x0003_000f)
+    }
+
+    fn blit_rect(&mut self, op: u32, br: u32) -> Result<(), EncodeError> {
+        self.reserve(8)?;
+        self.packet7(0x46, &[0x3f])?;
+        self.packet7(0x2c, &[op, 0, br, 0, br])
+    }
+
     pub fn invalidate_color(&mut self) -> Result<(), EncodeError> {
         self.packet7(0x46, &[0x19])
     }
@@ -345,6 +361,15 @@ impl<'a> Ring<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blit_rect_short_buffer_does_not_leave_a_label() {
+        let mut buf = [0; 7];
+        let mut e = Encoder::new(&mut buf);
+        assert_eq!(e.blit_fill_tile(), Err(EncodeError::Full));
+        assert_eq!(e.blit_copy_strip(), Err(EncodeError::Full));
+        assert!(e.is_empty());
+    }
 
     #[test]
     fn parity_and_type7_headers_match_reference_examples() {

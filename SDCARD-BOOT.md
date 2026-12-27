@@ -759,7 +759,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v15.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v16.img
 ```
 
 Sur le téléphone, la v3 a confirmé ME_INIT et WHERE_AM_I au premier
@@ -861,20 +861,27 @@ sur le bus. RAM WR compte les requêtes internes UCHE et ne prouve pas une
 écriture en mémoire système. Ignorer ces compteurs si leur configuration
 affiche WARN. Les relevés TSENS avant et après sont en dixièmes de degré.
 
-| Pointeur attendu | Contrôle de la v15 |
+Sur la v15, 640 pixels traités et 16 requêtes TP sont visibles, mais les
+quatre surfaces conservent leurs données initiales. La v16 compare trois
+opérations CP_BLIT. ALIGNED utilise FILL, COPY utilise COPY et les surfaces
+SOLID et BLEND conservent SCALE. Les deux nouveaux paquets portent chacun
+quatre mots supplémentaires de coordonnées. Une réussite partielle reste
+un arrêt de diagnostic avant O et X.
+
+| Pointeur attendu | Contrôle de la v16 |
 |---|---|
 | 323 | N obtenu par transfert de valeurs explicites |
 | 585 | Surface témoin vérifiée en mémoire |
-| 741 | Quatre opérations 2D et douze registres, premier relevé CPU |
-| 781 | Six lectures CP puis vérification des deux pages |
-| 824 | O carré obtenu par deux rectangles imbriqués |
-| 1010 | X formé de douze blocs de 2 × 2 pixels après effacement |
+| 749 | Quatre opérations 2D et douze registres, premier relevé CPU |
+| 789 | Six lectures CP puis vérification des deux pages |
+| 832 | O carré obtenu par deux rectangles imbriqués |
+| 1018 | X formé de douze blocs de 2 × 2 pixels après effacement |
 
-Photographier depuis « V15 CCU EIGHTH and CP readback » ou depuis « UCHE setup »
+Photographier depuis « V16 FILL aligned » ou depuis « UCHE setup »
 si l’arrêt survient plus tôt. Les lignes CCU indiquent les cycles actifs,
 les blocs couleur, les écritures GMEM et les demandes de lecture et
 d’écriture 2D. Les deux valeurs de FENCES doivent égaler le pointeur
-attendu à chaque étape A2D sauf au relevé intermédiaire à 741, où les deux marqueurs du lot portent déjà la valeur 781. La ligne RB donne les variations
+attendu à chaque étape A2D sauf au relevé intermédiaire à 749, où les deux marqueurs du lot portent déjà la valeur 789. La ligne RB donne les variations
 des compteurs de cycles 2D, pixels valides et transactions en entrée et
 en sortie. Les interpréter avec prudence, surtout en cas de WARN.
 Au premier remplissage, SEED=256 indique que la surface relue conserve
@@ -883,7 +890,7 @@ valeurs ont été remplacées par zéro. En cas d’écart, NONZERO indique comb
 MATCH combien sont exacts et FENCE la valeur du marqueur. La sonde
 effectue au plus 100 relectures par étape sans republier les commandes.
 
-Les lots de dessin à 741, 824 et 1010 utilisent CP_BLIT. Les remplissages utilisent
+Les lots de dessin à 749, 832 et 1018 utilisent CP_BLIT. Les remplissages utilisent
 des coordonnées et une couleur. La copie utilise le N comme texture. La console agrandit
 la surface relue uniquement après vérification de toute la page. Pour le
 diagnostic, le mot 384 reçoit la confirmation de vidage du cache couleur,
@@ -905,19 +912,19 @@ Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
 et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
 d’attribuer la faute avec certitude aux permissions d’exécution.
 
-Conserver le profil strict pour ce test. Si la v15 atteint le vingtième
+Conserver le profil strict pour ce test. Si la v16 atteint le vingtième
 contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v14.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v15.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.
 Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
 paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
-arrêt de la v15, conserver le relevé pour diagnostic.
+arrêt de la v16, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

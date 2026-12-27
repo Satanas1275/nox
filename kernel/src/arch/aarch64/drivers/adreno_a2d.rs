@@ -15,7 +15,7 @@ const SEED: u32 = 0xa55ac33c;
 const PRIME: u32 = FINAL + 259 + 3;
 const UCHE_FENCE: u32 = FENCE + 64;
 const DRAIN: u32 = 7;
-pub const CLEAR: u32 = PRIME + 56 + 7 + 2 + 1 + DRAIN + 16 + 48 + 19 + 3 + 6 * 6 + 1;
+pub const CLEAR: u32 = PRIME + 56 + 7 + 2 + 1 + DRAIN + 16 + 48 + 19 + 3 + 6 * 6 + 1 + 2 * 4;
 const RENDER: u32 = CLEAR - (6 * 6 + 1 + 3);
 pub const OUTLINE: u32 = CLEAR + 36 + DRAIN;
 pub const END: u32 = OUTLINE + 13 * 13 + 10 + DRAIN;
@@ -103,7 +103,10 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     // Independent aligned control. 16 active words, then 48 guard
     // words on every row. Use the same solid state as the small strip.
     e.write_registers(0x8c17, &[0x30, ALIGNED, 0, 4])?;
-    rect(&mut e, 0, 0, 16, GREEN)?;
+    e.write_registers(0x8405, &[0, 0x000f000f])?;
+    e.write_registers(0x8c2c, &GREEN.to_le_bytes().map(u32::from))?;
+    e.wait_for_idle()?;
+    e.blit_fill_tile()?;
     e.wait_for_idle()?;
     // Two disjoint 16x4 controls. Keep the final 512 bytes as guards
     // and marker. All addresses are within the existing result page.
@@ -125,7 +128,7 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     )?;
     e.write_registers(0x8c18, &[DST + 1280, 0])?;
     e.wait_for_idle()?;
-    e.blit_scale()?;
+    e.blit_copy_strip()?;
     e.wait_for_idle()?;
 
     // Pixel operation BLENDING, source ONE and destination ZERO for
