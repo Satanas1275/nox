@@ -166,6 +166,16 @@ impl<'a> Encoder<'a> {
         self.packet7(0x46, &[4, address as u32, (address >> 32) as u32, value])
     }
 
+    // Window through array pitch, followed by the STORE operation.
+    pub fn snapshot_resolve(&mut self, address: u64) -> Result<(), EncodeError> {
+        validate_address(address, 13)?;
+        self.reserve(8)?;
+        for (reg, count, dst) in [(0x88d0, 12, address), (0x88e3, 1, address + 48)] {
+            self.packet7(0x3e, &[reg | (count << 18), dst as u32, (dst >> 32) as u32])?;
+        }
+        Ok(())
+    }
+
     /// CP_REG_TO_MEM, 32-bit words. A2D state plus CCU and SP output settings.
     pub fn snapshot_a2d(&mut self, address: u64) -> Result<(), EncodeError> {
         validate_address(address, 16)?;

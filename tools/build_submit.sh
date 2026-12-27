@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-submit}" in
-    resolve) tag=resolve-v25 ;;
+    resolve) tag=resolve-v26 ;;
     submit) tag=submit-v24 ;;
     write) tag=write-v20 ;;
     roq) tag=roq-v23 ;;
@@ -26,12 +26,13 @@ assert b"CP cold register test" not in kernel
 assert b"ROQ pair write" in kernel
 assert b"SQE RX L1=" in kernel and b"CPU L3 slot=" in kernel
 assert b"CP tile 256 pixels verified" in kernel
-resolve = sys.argv[1] == "resolve-v25"
-assert (b"V25 GMEM RESOLVE" in kernel) == resolve
+resolve = sys.argv[1] == "resolve-v26"
+assert (b"V26 GMEM RESOLVE" in kernel) == resolve
 assert (b"GMEM O X verified" in kernel) == resolve
 assert b"UCHE CLIENT PF read 1 (Topaz)" in kernel and b"TSENS " in kernel
 if resolve:
     assert b"A2D O and X verified" not in kernel
+    assert b"GMEM load and store" in kernel and b"Seed and source sample verified" in kernel
 else:
     assert b"A2D O and X verified" in kernel
     assert b"Destination seed verified" in kernel and b"RB cycles=" in kernel
@@ -44,7 +45,7 @@ else:
     assert b"Render before CP samples" in kernel and b"CP readback only" in kernel
 assert (b"V20 RO write probe" in kernel) == (sys.argv[1] == "write-v20")
 assert (b"V24 SM6225 memory modes" in kernel) == (not resolve and sys.argv[1] != "write-v20")
-assert (b"V25 SM6225 memory modes" in kernel) == resolve
+assert (b"V26 SM6225 memory modes" in kernel) == resolve
 assert (b"WARN ROQ2 zero" in kernel) == (sys.argv[1] == "roq-v23")
 PY
 cp build-output/nox-boot.img build-output/nox-boot-rpm-adreno-$tag.img

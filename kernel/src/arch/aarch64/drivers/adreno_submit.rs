@@ -55,11 +55,16 @@ pub(crate) fn stage_profile(memory: &mut [u64], use_resolve: bool) -> bool {
     if !tile::encode(&mut rows) {
         return false;
     }
-    let mut blits = [0; a2d::WORDS];
+    const CAP: usize = if resolve::WORDS > a2d::WORDS {
+        resolve::WORDS
+    } else {
+        a2d::WORDS
+    };
+    let mut blits = [0; CAP];
     let result = if use_resolve {
         resolve::encode(&mut blits)
     } else {
-        a2d::encode(&mut blits)
+        a2d::encode((&mut blits[..a2d::WORDS]).try_into().unwrap())
     };
     if result.is_err() {
         return false;
@@ -76,6 +81,13 @@ pub(crate) fn stage_profile(memory: &mut [u64], use_resolve: bool) -> bool {
     };
     for (i, v) in stream().enumerate() {
         ring[i / 2] |= u64::from(v) << ((i % 2) * 32);
+    }
+    if use_resolve {
+        let start = resolve::SOURCE_WORD / 2;
+        for (i, pair) in ring[start..start + 256].iter_mut().enumerate() {
+            *pair =
+                u64::from(resolve::pattern(i * 2)) | (u64::from(resolve::pattern(i * 2 + 1)) << 32);
+        }
     }
     stream()
         .enumerate()
@@ -114,6 +126,7 @@ const MEMORY_MODES: [(u32, u32); 5] = [
 ];
 
 pub trait Device {
+    fn report_store(&self, _state: &[u32], _seed: usize, _zero: usize) {}
     fn report_gmem(&self, _delta: [u32; 3]) {}
     fn report_resolve(
         &self,
@@ -311,7 +324,7 @@ pub fn run_profile(
     }
     if !cfg!(feature = "rpm_gpu_write_probe") {
         log(if cfg!(feature = "rpm_gpu_resolve_probe") {
-            "V25 SM6225 memory modes"
+            "V26 SM6225 memory modes"
         } else {
             "V24 SM6225 memory modes"
         });
@@ -481,6 +494,16 @@ pub fn probe(base: u64) {
         unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
     }
     impl Device for Hardware {
+        fn report_store(&self, s: &[u32], seed: usize, zero: usize) {
+            fb_println!(
+                "Store base={:#x} pitch={} op={} seed={} zero={}",
+                s[8],
+                s[10],
+                s[12],
+                seed,
+                zero
+            );
+        }
         fn report_gmem(&self, [busy, reads, writes]: [u32; 3]) {
             fb_println!("CCU cycles={} GMEM reads={} writes={}", busy, reads, writes);
         }
@@ -656,7 +679,7 @@ pub fn probe(base: u64) {
                     fb_println!("[DONE] CP tile 256 pixels verified polls={}", polls);
                     fb_println!("Marker and guards OK. CPU display copy");
                     if cfg!(feature = "rpm_gpu_resolve_probe") {
-                        fb_println!("[ .. ] V25 GMEM RESOLVE");
+                        fb_println!("[ .. ] V26 GMEM RESOLVE");
                         match resolve::draw(
                             &d,
                             base,

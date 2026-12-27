@@ -119,8 +119,10 @@ impl Device for Model {
                 match self.shadow.get() {
                     0 => 12,
                     12 => 323,
-                    323 if v == 399 => 399,
-                    399 => 599,
+                    323 if v == 851 => 851,
+                    851 => 935,
+                    935 => 989,
+                    989 => 1197,
                     323 => 585,
                     585 if cfg!(feature = "rpm_gpu_write_probe") => 658,
                     585 => 662,
@@ -177,6 +179,20 @@ impl Device for Model {
     }
 }
 
+fn stream_end() -> usize {
+    if cfg!(feature = "rpm_gpu_resolve_probe") {
+        1197
+    } else {
+        1078
+    }
+}
+fn data_start() -> usize {
+    if cfg!(feature = "rpm_gpu_resolve_probe") {
+        7168
+    } else {
+        8192
+    }
+}
 #[test]
 fn submit_packet() {
     let mut m = vec![0; adreno_vm::BYTES / 8];
@@ -196,7 +212,7 @@ fn submit_packet() {
     assert_eq!(&words[1..9], &[47, 3, 1 << 29, 0, 0, 0, 0, 0]);
     assert_eq!(&words[10..], &[0x40020000, 0]);
     assert!(
-        m[2048 + (a2d::END as usize).div_ceil(2)..6144]
+        m[2048 + (stream_end()).div_ceil(2)..2048 + data_start() / 2]
             .iter()
             .all(|&v| v == 0)
     );
@@ -388,7 +404,7 @@ fn emulate_tile() -> [u32; 1024] {
     assert_eq!(&words[pos..pos + 3], &[0x70620002, 0x40020000, 0]);
     assert_eq!(pos + 3, 323);
     assert_eq!(FINAL, 323);
-    assert!(words[a2d::END as usize..].iter().all(|&v| v == 0));
+    assert!(words[stream_end()..data_start()].iter().all(|&v| v == 0));
     assert_eq!(page[1023], 0x4e4f5802);
     page[0] = FINAL;
     page
@@ -1216,7 +1232,7 @@ fn unreadable_uche_mode_stops_before_write() {
 
 // Decode the actual PM4, keeping GMEM separate until the store event.
 #[cfg(not(feature = "rpm_gpu_write_probe"))]
-fn resolve_pages() -> [[u32; 1024]; 2] {
+fn resolve_pages() -> [[u32; 1024]; 4] {
     let mut m = vec![0; adreno_vm::BYTES / 8];
     adreno_vm::prepare(BASE, &mut m).unwrap();
     assert!(stage_profile(&mut m, true));
@@ -1230,7 +1246,7 @@ fn resolve_pages() -> [[u32; 1024]; 2] {
     let mut i = 323;
     let mut marker = 0;
     let mut stores = 0;
-    let pages = [399, 599].map(|end| {
+    let pages = [851, 935, 989, 1197].map(|end| {
         let mut clears = 0;
         while i < end {
             let h = words[i];
@@ -1246,7 +1262,7 @@ fn resolve_pages() -> [[u32; 1024]; 2] {
                 0x26 | 0x13 => assert_eq!(n, 0),
                 0x65 => marker = p[0],
                 0x8601 | 0x8e05 | 0xae01 | 0xb601 | 0xbe05 | 0x80a1 | 0x8800 | 0x8e07 | 0x88d0
-                | 0x88d1 | 0x88df | 0x88e3 => {
+                | 0x88d1 | 0x88d8 | 0x88df | 0x88e3 => {
                     for (j, &v) in p.iter().enumerate() {
                         regs.insert(op + j as u32, v);
                     }
@@ -1259,6 +1275,15 @@ fn resolve_pages() -> [[u32; 1024]; 2] {
                     assert_eq!(regs[&0x88d7], 0x1800);
                     let (lo, hi) = (regs[&0x88d1], regs[&0x88d2]);
                     match regs[&0x88e3] {
+                        3 => {
+                            assert_eq!(end, 989);
+                            assert_eq!(marker, 4);
+                            assert_eq!(
+                                (regs[&0x88d8], regs[&0x88d9], regs[&0x88da], regs[&0x88db]),
+                                (0x40017000, 0, 2, 32)
+                            );
+                            gmem.copy_from_slice(&words[7168..7680]);
+                        }
                         0xf2 => {
                             assert_eq!(marker, 4);
                             clears += 1;
@@ -1291,6 +1316,27 @@ fn resolve_pages() -> [[u32; 1024]; 2] {
                     assert_eq!(p, [p[0], 0x40020000 + slot * 4, 0, end as u32]);
                     page[slot as usize] = p[3];
                 }
+                0x3d => {
+                    assert_eq!(end, 851);
+                    assert_eq!(p.len(), 258);
+                    assert_eq!(p[1], 0);
+                    assert!(matches!(p[0], 0x40020700 | 0x40020b00));
+                    let start = ((p[0] - 0x40020000) / 4) as usize;
+                    page[start..start + 256].copy_from_slice(&p[2..]);
+                }
+                0x3e => {
+                    assert_eq!(p[2], 0);
+                    let dst = ((p[1] - 0x40020000) / 4) as usize;
+                    let count = (p[0] >> 18) as usize;
+                    assert!(matches!((dst, count), (320, 12) | (332, 1)));
+                    for j in 0..count {
+                        page[dst + j] = regs[&((p[0] & 0x3ffff) + j as u32)];
+                    }
+                }
+                0x73 if end == 851 => {
+                    assert_eq!(p, [0, 0x400206c0, 0, 0x40017108, 0]);
+                    page[432] = words[7168 + 66];
+                }
                 0x73 => {
                     assert_eq!(p, [0, 0x40020680, 0, 0x40020808, 0]);
                     page[416] = page[514];
@@ -1303,13 +1349,23 @@ fn resolve_pages() -> [[u32; 1024]; 2] {
                 _ => panic!("unexpected packet {op:x}"),
             }
         }
-        assert_eq!(clears, if end == 399 { 1 } else { 15 });
+        assert_eq!(
+            clears,
+            match end {
+                935 => 1,
+                1197 => 15,
+                _ => 0,
+            }
+        );
         assert_eq!(i, end);
         resolve::check(&page, end as u32).unwrap();
         page
     });
-    assert_eq!(stores, 2);
-    assert!(words[i..].iter().all(|&v| v == 0));
+    assert_eq!(stores, 3);
+    assert!(words[i..7168].iter().chain(&words[7680..]).all(|&v| v == 0));
+    for (j, &word) in words[7168..7680].iter().enumerate() {
+        assert_eq!(word, 0xff40005a | ((j as u32) << 8));
+    }
     pages
 }
 
@@ -1324,7 +1380,16 @@ fn gmem_resolve_all_words_and_publications() {
             assert!(resolve::check(&bad, p[0]).is_err());
         }
     }
-    for corrupt in [None, Some(0), Some(1)] {
+    for (corrupt, untouched) in [
+        (None, false),
+        (Some(0), false),
+        (Some(1), false),
+        (Some(2), false),
+        (Some(3), false),
+        (None, true),
+        (Some(1), true),
+        (Some(2), true),
+    ] {
         let d = Model::new(0);
         d.run().unwrap();
         transfer(
@@ -1345,8 +1410,12 @@ fn gmem_resolve_all_words_and_publications() {
             &d,
             BASE,
             |p| {
-                let index = usize::from(d.shadow.get() == 599);
+                let index = pages.iter().position(|p| p[0] == d.shadow.get()).unwrap();
                 *p = pages[index];
+                if untouched && index == 1 {
+                    p[416] = 0xa55ac33c;
+                    p[448..960].fill(0xa55ac33c);
+                }
                 if corrupt == Some(index) {
                     p[959] ^= 1;
                 }
@@ -1355,7 +1424,7 @@ fn gmem_resolve_all_words_and_publications() {
             |_| {},
         );
         assert_eq!(r.is_ok(), corrupt.is_none());
-        assert_eq!(d.shadow.get(), if corrupt == Some(0) { 399 } else { 599 });
+        assert_eq!(d.shadow.get(), pages[corrupt.unwrap_or(3)][0]);
         if corrupt.is_some() {
             assert!(shown.is_empty());
         } else {

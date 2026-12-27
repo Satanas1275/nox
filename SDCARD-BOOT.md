@@ -795,26 +795,42 @@ manuel. Relever les lignes depuis V20, y compris WPTR, FSR, FSYNR et Fault VA.
 - Sans faute classifiable, conserver les registres pour analyse. Aucun
   résultat de cette sonde ne valide le rendu des pixels.
 
-### Topaz v25 — rendu dans la mémoire interne du GPU
+### Topaz v26 — comparaison du remplissage et de la copie via GMEM
 
 La v24 atteint 849 avec les marqueurs attendus et des écritures couleur
 comptées. La page conserve les valeurs initiales côté CP et CPU. La v25
-essaie le chemin CCU_RESOLVE sans CP_BLIT. L'image SCALE reste disponible.
+atteint 399 avec les deux marqueurs à 399, 64 lectures et 64 écritures
+GMEM comptées, mais zéro pixel conforme sur 512. La destination initiale
+était nulle. Ce résultat ne distingue pas une écriture de zéros d’une
+absence d’écriture.
+
+Depuis le dossier `nox`, compiler puis démarrer sans flash.
 
 ```bash
 ./tools/build_submit.sh resolve
-fastboot boot build-output/nox-boot-rpm-adreno-resolve-v25.img
+fastboot boot build-output/nox-boot-rpm-adreno-resolve-v26.img
 ```
 
-Le N reste le témoin CP à 323. Le GPU doit ensuite remplir une tuile
-GMEM de 32 × 16 et la transférer vers 0x40020700 (pas de 128 octets).
-Au pointeur 399, vérifier les deux marqueurs à 399, MATCH=512/512 et
-CP=CPU=0xff182034. La seconde passe dessine O et X par rectangles.
-À 599 les deux marqueurs doivent valoir 599, avec MATCH=512/512 et
-CP=CPU=0xff62d6ff. Les compteurs GMEM sont diagnostiques. Seule la
-validation des deux pages autorise la copie CPU à l’écran. Aucun accès
-microSD, aucun ZAP, aucune commande 3D. Photographier depuis V25 GMEM
-RESOLVE ou la dernière étape visible en cas d’arrêt anticipé.
+Le N reste le témoin CP à 323. La v26 réutilise la zone de 32 × 16 pixels
+à 0x40020700 (pas de 128 octets). La source à 0x40017000 occupe 2 Kio
+de la dernière page du ring en lecture seule, au-delà de tout WPTR publié.
+Chaque pixel source contient son index.
+
+| WPTR | Contrôle | Échantillon attendu |
+|---|---|---|
+| 851 | Le CP initialise 512 témoins et lit le pixel source 66 | 0xff40425a en source, 0xa55ac33c en destination |
+| 935 | CLEAR puis STORE du fond uni | 0xff182034 |
+| 989 | LOAD du motif puis STORE vers la même destination | 0xff40425a |
+| 1197 | Rectangles O et X puis STORE | 0xff62d6ff |
+
+Après chaque STORE, relever les lignes STORE BASE, RESOLVE WPTR et CP.
+Les deux marqueurs doivent égaler WPTR. SEED et ZERO comptent les témoins
+restants et les mots nuls. MATCH compare les 512 pixels. Seul un fond
+entièrement correct ou un témoin intégralement intact, y compris côté CP,
+permet le test LOAD. Le second cas reste un échec du remplissage.
+La copie doit réussir pour lancer O et X. Les contrôles incluent les
+registres de transfert, le N et les gardes des deux pages. Seul un rendu
+final vérifié est copié à l’écran par le CPU. Aucune microSD requise.
 
 ### Premier envoi de commandes Adreno
 
