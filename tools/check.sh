@@ -129,6 +129,8 @@ rustc --edition=2024 --test tools/adreno_preflight_tests.rs -o build-output/nox-
 build-output/nox-preflight-tests --skip real_topaz_firmware_and_pm4_walk --skip adreno_
 rustc --edition=2024 --test tools/adreno_submit_tests.rs -o build-output/nox-submit-tests
 build-output/nox-submit-tests submit_
+rustc --edition=2024 --cfg 'feature="rpm_gpu_write_probe"' --test tools/adreno_submit_tests.rs -o build-output/nox-write-tests
+build-output/nox-write-tests write_probe submit_only_sqe_executable
 if [[ -f ../tapas-mainline-project/staging/firmware/usr/lib/firmware/qcom/a630_sqe.fw ]]; then
     build-output/nox-preflight-tests --exact real_topaz_firmware_and_pm4_walk
 fi

@@ -49,10 +49,13 @@ impl Model {
 }
 impl Device for Model {
     fn aligned_stats(&self, active: bool) -> (usize, usize, u32) {
-        a2d::check_aligned(
-            active,
-            |i| if active && i % 64 < 16 { 0xff40e0b0 } else { 0 },
-        )
+        a2d::check_aligned(active, |i| {
+            if active && !cfg!(feature = "rpm_gpu_write_probe") && i % 64 < 16 {
+                0xff40e0b0
+            } else {
+                0
+            }
+        })
     }
     fn gpu(&self, r: u32) -> u32 {
         if r == 0xe19
@@ -111,6 +114,7 @@ impl Device for Model {
                     12 => 323,
                     323 => 585,
                     585 => 658,
+                    658 if cfg!(feature = "rpm_gpu_write_probe") => 665,
                     658 => 693,
                     693 => 733,
                     733 => 797,
@@ -128,6 +132,12 @@ impl Device for Model {
                 self.shadow.set(v);
             }
             match self.mode {
+                20 if v == 658 => {
+                    self.sm.borrow_mut().insert(0x8058, 0x408);
+                }
+                21 if v == 665 => {
+                    self.sm.borrow_mut().insert(0x8058, 0x408);
+                }
                 3 => {
                     g.insert(0x201, 1 << 23);
                 }
@@ -327,7 +337,13 @@ fn submit_only_sqe_executable() {
         assert_eq!(bad, before);
     }
     let mut expected = m.clone();
-    expected[1088] = (base + 0xc000) | (3 << 53) | 0xf43;
+    expected[1088] = (base + 0xc000)
+        | (3 << 53)
+        | if cfg!(feature = "rpm_gpu_write_probe") {
+            0xfc3
+        } else {
+            0xf43
+        };
     for i in 0..8 {
         expected[1072 + i] = 0x700d9fc3 + 4096 * i as u64;
     }
@@ -637,6 +653,7 @@ fn blit_pages() -> [[u32; 1024]; 3] {
 }
 
 #[test]
+#[cfg(not(feature = "rpm_gpu_write_probe"))]
 fn submit_a2d_validates_every_batch() {
     let pages = blit_pages();
     for bad in [
@@ -729,6 +746,7 @@ fn submit_a2d_validates_every_batch() {
 }
 
 #[test]
+#[cfg(not(feature = "rpm_gpu_write_probe"))]
 fn submit_a2d_fence_before_pixels() {
     let pages = blit_pages();
     for late in [false, true] {
@@ -842,6 +860,7 @@ fn submit_rb_counters() {
 }
 
 #[test]
+#[cfg(not(feature = "rpm_gpu_write_probe"))]
 fn submit_a2d_seed_distinguishes_untouched_surface() {
     for prime_fails in [false, true] {
         let d = Model::new(0);
@@ -965,6 +984,7 @@ fn submit_aligned_guard_and_last_pixel() {
 }
 
 #[test]
+#[cfg(not(feature = "rpm_gpu_write_probe"))]
 fn submit_stops_before_readback_on_corrupt_guard() {
     let d = Model::new(0);
     d.run().unwrap();
@@ -1002,6 +1022,7 @@ fn submit_stops_before_readback_on_corrupt_guard() {
 }
 
 #[test]
+#[cfg(not(feature = "rpm_gpu_write_probe"))]
 fn v13_unchanged_pixels_and_control_failures() {
     let mut p = prime_page();
     p[448..454].copy_from_slice(&[0xffffffff, 0, 0, 0, 0xa55ac33c, 0x4e4f5802]);
@@ -1014,6 +1035,7 @@ fn v13_unchanged_pixels_and_control_failures() {
 }
 
 #[test]
+#[cfg(not(feature = "rpm_gpu_write_probe"))]
 fn isolated_blits_stop_on_wrong_fence_or_premature_write() {
     for (target, slot) in [
         (658, 768),
@@ -1053,5 +1075,72 @@ fn isolated_blits_stop_on_wrong_fence_or_premature_write() {
         );
         assert!(matches!(r,Err(Error::ResultWord(i,_)) if i==slot));
         assert_eq!(d.gpu(CP_RB_WPTR), target);
+    }
+}
+
+#[test]
+fn write_probe_fault_discrimination() {
+    use Evidence::*;
+    for (fsr, syn, va, ptr, want) in [
+        (0x408, 0x13, 0x40040000, 658, AlignedStore),
+        (0x408, 0x13, 0x40040f3c, 665, AlignedStore),
+        (0x408, 0x13, 0x40040fc0, 665, ControlStore),
+        (0x408, 0x13, 0x40040fc0, 658, Inconclusive),
+        (0x408, 0x13, 0x40040040, 658, Inconclusive),
+        (0x408, 0x13, 0x40020000, 658, Inconclusive),
+        (0x408, 3, 0x40040000, 658, Inconclusive),
+        (0x408, 0x413, 0x40040000, 658, Inconclusive),
+        (0x400, 0x13, 0x40040000, 658, Inconclusive),
+        (0x40a, 0x13, 0x40040000, 658, Inconclusive),
+    ] {
+        assert_eq!(write_evidence(fsr, syn, va, ptr), want);
+    }
+}
+
+#[cfg(feature = "rpm_gpu_write_probe")]
+#[test]
+fn write_probe_bounded_control() {
+    let mut m = vec![0; adreno_vm::BYTES / 8];
+    adreno_vm::prepare(BASE, &mut m).unwrap();
+    assert!(stage(&mut m));
+    let words: Vec<_> = m[2048..6144]
+        .iter()
+        .flat_map(|&v| [v as u32, (v >> 32) as u32])
+        .collect();
+    assert_eq!(
+        &words[658..665],
+        &[
+            0x703d8003, 0x40040fc0, 0, 0x4e4f5803, 0x70620002, 0x40020000, 0
+        ]
+    );
+    assert!(words[665..].iter().all(|&v| v == 0));
+    for mode in [20, 21, 0] {
+        let d = Model::new(mode);
+        d.run().unwrap();
+        transfer(
+            &d,
+            BASE,
+            |p| {
+                if d.shadow.get() == 12 {
+                    p[0] = 12
+                } else {
+                    *p = emulate_tile()
+                }
+            },
+            &mut [0; 256],
+        )
+        .unwrap();
+        let r = a2d::draw(
+            &d,
+            BASE,
+            |p| {
+                *p = prime_page();
+                checkpoint(p, d.shadow.get());
+            },
+            |_, _| panic!(),
+            |_| {},
+        );
+        assert!(r.is_err());
+        assert_eq!(d.gpu(CP_RB_WPTR), if mode == 20 { 658 } else { 665 });
     }
 }

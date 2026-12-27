@@ -61,7 +61,15 @@ fn verify_layout(base: u64, memory: &[u64], sqe: bool, fetch: bool) -> bool {
             1072..=1079 if sqe => {
                 (base + 0x10000 + (index - 1072) as u64 * PAGE) | 0xfc3 | if fetch { 0 } else { XN }
             }
-            1088 if fetch => (base + 0xc000) | XN | 0xf43,
+            1088 if fetch => {
+                (base + 0xc000)
+                    | XN
+                    | if cfg!(feature = "rpm_gpu_write_probe") {
+                        0xfc3
+                    } else {
+                        0xf43
+                    }
+            }
             1056 => (base + 0x3000) | XN | 0xf43,
             _ => 0,
         };
@@ -113,7 +121,14 @@ pub fn enable_fetch(base: u64, tables: &mut [u64]) -> bool {
     if tables[6144..6656].iter().any(|&v| v != 0) {
         return false;
     }
-    tables[1088] = (base + 0xc000) | LEAF;
+    // Only the isolated write probe denies stores to the scratch page.
+    tables[1088] = (base + 0xc000)
+        | LEAF
+        | if cfg!(feature = "rpm_gpu_write_probe") {
+            RO
+        } else {
+            0
+        };
     for entry in &mut tables[1072..1080] {
         *entry &= !XN;
     }

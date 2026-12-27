@@ -769,6 +769,32 @@ le contrôle de la route active et le retrait du SMR. La destination S2CR
 n’a pas retrouvé sa valeur initiale. La sonde suivante conserve donc le
 routage tant que le GPU peut encore lire ses pages.
 
+### Diagnostic des écritures Adreno v20
+
+La photo v19 suggère CCU XOR nul et des pixels inchangés. Pour distinguer
+une écriture parvenue au SMMU d’un compteur de travail interne, utiliser
+le profil distinct suivant depuis le dossier nox.
+
+```bash
+./tools/build_submit.sh write
+fastboot boot build-output/nox-boot-rpm-adreno-write-v20.img
+```
+
+La page de test dédiée à 0x40040000 est en lecture seule et non exécutable
+pour le GPU. Ce démarrage cherche volontairement une faute de permission.
+Le résultat et les marqueurs restent sur une autre page. La première faute
+arrête la soumission sans reprise. Un blocage peut nécessiter un redémarrage
+manuel. Relever les lignes depuis V20, y compris WPTR, FSR, FSYNR et Fault VA.
+
+- ALIGNEDSTORE indique une faute d’écriture dans les 64 premiers octets
+  d’une ligne de 256 octets. La requête a atteint la traduction mémoire.
+- Après retraite du lot à 658, si les gardes restent intactes et qu’aucune
+  faute ne remonte, le CP tente une écriture dans le remplissage à +0xfc0.
+  CONTROLSTORE à 665 confirme que cette écriture témoin a été bloquée.
+  Cela ne prouve pas que le moteur couleur utilise le même chemin.
+- Sans faute classifiable, conserver les registres pour analyse. Aucun
+  résultat de cette sonde ne valide le rendu des pixels.
+
 ### Premier envoi de commandes Adreno
 
 Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis

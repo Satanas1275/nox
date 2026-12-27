@@ -4,8 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-submit}" in
     submit) tag=submit-v19 ;;
+    write) tag=write-v20 ;;
     roq) tag=roq-v18 ;;
-    *) echo "Usage: $0 [submit|roq]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [submit|write|roq]" >&2; exit 2 ;;
 esac
 NOX_GPU_PATH="${1:-submit}" ./build.sh sm6225 release
 python3 -I - "$tag" <<'PY'
@@ -30,7 +31,8 @@ assert b"CCU 2D reads=" in kernel and b"Fences color=" in kernel
 assert b"UCHE CLIENT PF read 1 (Topaz)" in kernel
 assert b"A2D info=" in kernel and b"A610 UCHE ranges" in kernel
 assert b"Solid first=" in kernel and b"Clear RGBA=" in kernel
-assert b"CP controls=" in kernel and b"V19 direct SCALE" in kernel
+assert b"CP controls=" in kernel
+assert (b"V20 RO write probe" in kernel) == (sys.argv[1] == "write-v20")
 assert b"CCU ctrl=" in kernel and b"SP output=" in kernel
 assert b"UCHE TP req=" in kernel and b"TSENS " in kernel
 assert b"Render before CP samples" in kernel and b"CP readback only" in kernel

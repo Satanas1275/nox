@@ -18,6 +18,7 @@ const DRAIN: u32 = 7;
 // Each isolated draw retires through two timestamp writes and WHERE_AM_I.
 const RETIRE: u32 = 10 + DRAIN;
 const FILL: u32 = PRIME + 56 + RETIRE;
+const CONTROL: u32 = FILL + 7;
 const STRIP: u32 = FILL + 18 + RETIRE;
 const COPY_DONE: u32 = STRIP + 23 + RETIRE;
 pub const CLEAR: u32 = COPY_DONE + 23 + RETIRE + 24 + 3 + 6 * 6 + 1;
@@ -112,6 +113,20 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     // The five-word FILL on Topaz v17 timed out without producing pixels.
     rect(&mut e, 0, 0, 16, GREEN)?;
     finish(&mut e, FILL)?;
+    if cfg!(feature = "rpm_gpu_write_probe") {
+        // Row 15 ends at +0xf3f. The control writes a separate cache
+        // line in its padding, distinguishable from any active pixel.
+        if e.len() != (FILL - FINAL) as usize {
+            return Err(EncodeError::Full);
+        }
+        e.memory_write(ALIGNED as u64 + 0xfc0, &[0x4e4f5803])?;
+        e.where_am_i(vm::RESULT)?;
+        return if e.len() == (CONTROL - FINAL) as usize {
+            Ok(())
+        } else {
+            Err(EncodeError::Full)
+        };
+    }
     // Two disjoint 16x4 controls. Keep the final 512 bytes as guards
     // and marker. All addresses are within the existing result page.
     e.write_registers(0x8c17, &[0x30, DST + 1024, 0, 1])?;
@@ -271,6 +286,32 @@ pub fn draw(
                 d.report_strip(matched, page[start]);
             }
             log("Checkpoint guards and fences OK");
+            if cfg!(feature = "rpm_gpu_write_probe") && target == FILL {
+                if aligned.0 != 0 || aligned.2 != 0 {
+                    return Err(Error::Context);
+                }
+                // Allow delayed fault reporting before the positive control.
+                for _ in 0..100 {
+                    d.delay();
+                    live(d, base)?;
+                }
+                if d.shadow() != FILL
+                    || d.gpu(CP_RB_RPTR) != FILL
+                    || d.gpu(CP_RB_WPTR) != FILL
+                    || d.gpu(STATUS) & !1 != 0
+                    || d.gpu(CP_SQE_CNTL) != 1
+                {
+                    return Err(Error::Context);
+                }
+                log("No A2D fault yet. CP control +FC0");
+                publish(d, base, CONTROL)?;
+                for _ in 0..100 {
+                    d.delay();
+                    live(d, base)?;
+                }
+                log("No control fault. Inconclusive");
+                return Err(Error::Context);
+            }
             continue;
         }
         if target == CLEAR {

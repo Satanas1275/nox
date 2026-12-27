@@ -453,7 +453,11 @@ pub fn probe(base: u64) {
             fb_println!("Solid first={:#x} copy first={:#x}", a, b);
         }
         fn report_dest(&self, r: &[u32]) {
-            fb_println!("CCU xor={:#010x} fast clear disable={}", r[12]^a2d::CCU_CTRL, r[12]&1);
+            fb_println!(
+                "CCU xor={:#010x} fast clear disable={}",
+                r[12] ^ a2d::CCU_CTRL,
+                r[12] & 1
+            );
             fb_println!("CCU ctrl={:#x} SP output={:#x}", r[12], r[13]);
             fb_println!("BLT={:#x} pixel={:#x}", r[6], r[7]);
             fb_println!("Clear RGBA={:x} {:x} {:x} {:x}", r[8], r[9], r[10], r[11]);
@@ -559,7 +563,12 @@ pub fn probe(base: u64) {
                         );
                         fb_println!("[DONE] A2D verified WPTR={} fence OK", target);
                     };
-                    fb_println!("[ .. ] V19 direct SCALE");
+                    if cfg!(feature = "rpm_gpu_write_probe") {
+                        fb_println!("[ .. ] V20 RO write probe page 0x40040000");
+                        fb_println!("Expected SMMU stop. No retry");
+                    } else {
+                        fb_println!("[ .. ] V19 direct SCALE");
+                    }
                     if !a2d::setup_counters(&d) {
                         fb_println!("[WARN] RB CCU or UCHE counters unconfirmed");
                     }
@@ -608,6 +617,12 @@ pub fn probe(base: u64) {
         );
         let va = (d.smmu(0x8064) << 32) | d.smmu(0x8060);
         let (access, level, walk, tf, aff, pf) = syndrome(fsr, syn);
+        if cfg!(feature = "rpm_gpu_write_probe") {
+            fb_println!(
+                "RO probe {:?}",
+                write_evidence(fsr, syn, va, d.gpu(CP_RB_WPTR))
+            );
+        }
         fb_println!("Fault VA={:#x} {} L{} PTW={}", va, access, level, walk);
         fb_println!("TF={} AFF={} PF={}", tf, aff, pf);
         if va >> 21 == u64::from(SQE) >> 21 {
@@ -619,4 +634,22 @@ pub fn probe(base: u64) {
     }
     super::topaz::thermal_summary("after");
     fb_println!("No ZAP or 3D draw");
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Evidence {
+    AlignedStore,
+    ControlStore,
+    Inconclusive,
+}
+pub fn write_evidence(fsr: u64, syn: u64, va: u64, wptr: u32) -> Evidence {
+    let (access, level, walk, _, _, pf) = syndrome(fsr, syn);
+    if !pf || fsr & !0x600 != 8 || access != "WRITE" || walk || level != 3 {
+        return Evidence::Inconclusive;
+    }
+    match (va.checked_sub(0x40040000), wptr) {
+        (Some(off @ 0..=4095), 658 | 665) if off % 256 < 64 => Evidence::AlignedStore,
+        (Some(0xfc0), 665) => Evidence::ControlStore,
+        _ => Evidence::Inconclusive,
+    }
 }
