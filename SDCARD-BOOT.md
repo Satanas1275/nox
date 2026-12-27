@@ -795,6 +795,38 @@ manuel. Relever les lignes depuis V20, y compris WPTR, FSR, FSYNR et Fault VA.
 - Sans faute classifiable, conserver les registres pour analyse. Aucun
   résultat de cette sonde ne valide le rendu des pixels.
 
+### Topaz v31 — logo A2D directement dans le framebuffer
+
+La v30 a atteint WPTR 1422 sur le Topaz avec les trois contrôles de 512
+pixels réussis. Son affichage passait encore par une copie CPU. Le profil
+`present` conserve ces contrôles hors écran et désactive la copie des trois
+lettres. Le CPU continue de tracer le fond et le journal.
+
+Depuis `nox`, démarrage temporaire sans flash :
+
+```sh
+./tools/test_adreno_submit.sh
+./tools/build_submit.sh present
+fastboot boot build-output/nox-boot-rpm-adreno-present-v31.img
+```
+
+Le GPU voit uniquement les pages 177 à 278 du framebuffer à partir de
+l’IOVA 0x40100000, en lecture/écriture et non exécutables. Les pages
+adjacentes restent invalides. Ces 102 pages contiennent aussi des pixels
+voisins. Le test vise le rectangle de 320 × 96 pixels en (704,168) et
+contrôle une bordure de quatre pixels par lecture CPU.
+
+Le pas physique de 4320 octets ne se représente pas en unités de 64.
+Deux passes A2D de 23 rectangles utilisent chacune un pas de 8640 octets.
+Après WPTR 1743, seules les lignes paires doivent avoir changé. Après
+2064, les deux parités doivent former NOX, sans cadre blanc autour du N.
+Chaque passe vérifie les deux horodatages et la page de résultat précédente.
+Le message attendu est `[DONE] V31 GPU scanout 30720 pixels verified`.
+En cas de `Screen(x,y,attendu,lu)`, les quatre valeurs sont hexadécimales.
+
+Le DPU conserve la configuration du chargeur. Aucune synchronisation
+verticale ni permutation de tampons. Redémarrer en fastboot après le test.
+
 ### Topaz v30 — rendu A2D en mémoire principale après ZAP et GMEM
 
 Résultat physique v29 sur Topaz : PAS 13 a réussi les trois appels.

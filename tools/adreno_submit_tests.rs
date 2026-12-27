@@ -132,6 +132,8 @@ impl Device for Model {
                     1258 => 1322,
                     1322 => 1368,
                     1368 => 1422,
+                    1422 => 1743,
+                    1743 => 2064,
                     323 => 585,
                     585 if cfg!(feature = "rpm_gpu_write_probe") => 658,
                     585 => 662,
@@ -190,7 +192,13 @@ impl Device for Model {
 
 fn stream_end() -> usize {
     if cfg!(feature = "rpm_gpu_resolve_probe") {
-        if SHIFT != 0 { 1422 } else { 1253 }
+        if cfg!(feature = "rpm_gpu_present_probe") {
+            2064
+        } else if SHIFT != 0 {
+            1422
+        } else {
+            1253
+        }
     } else {
         1078
     }
@@ -375,6 +383,10 @@ fn submit_only_sqe_executable() {
         assert_eq!(bad, before);
     }
     let mut expected = m.clone();
+    #[cfg(feature = "rpm_gpu_present_probe")]
+    for j in 0..102 {
+        expected[1280 + j] = (0x5c0b1000 + j as u64 * 4096) | (3 << 53) | 0xf43;
+    }
     expected[1088] = (base + 0xc000)
         | (3 << 53)
         | if cfg!(feature = "rpm_gpu_write_probe") {
@@ -1473,6 +1485,11 @@ fn resolve_pages() -> Vec<[u32; 1024]> {
         assert_eq!(draws, 4);
     }
 
+    #[cfg(feature = "rpm_gpu_present_probe")]
+    {
+        assert_eq!(i, 1422);
+        i = 2064;
+    }
     assert!(words[i..7168].iter().chain(&words[7680..]).all(|&v| v == 0));
     for (j, &word) in words[7168..7680].iter().enumerate() {
         assert_eq!(word, 0xff40005a | ((j as u32) << 8));
@@ -1651,5 +1668,109 @@ fn no_mode_publish_after_rejection_or_changed_context() {
             })
         );
         assert_eq!(d.gpu(CP_RB_WPTR), 323);
+    }
+}
+
+#[cfg(feature = "rpm_gpu_present_probe")]
+#[test]
+fn scanout_from_staged_commands() {
+    let mut m = vec![0; adreno_vm::BYTES / 8];
+    adreno_vm::prepare(BASE, &mut m).unwrap();
+    assert!(stage(&mut m));
+    let words: Vec<_> = m[2048..6144]
+        .iter()
+        .flat_map(|&v| [v as u32, (v >> 32) as u32])
+        .collect();
+    let mut frame = vec![0xff131c29; 1080 * 268];
+    let mut fields = vec![frame.clone()];
+    let mut i = 1422;
+    for (field, end) in [(0, 1743), (1, 2064)] {
+        let mut addr = 0;
+        let mut color = 0;
+        let mut rect = [0, 0];
+        let mut count = 0;
+        let mut fences = vec![];
+        while i < end {
+            let h = words[i];
+            i += 1;
+            let (op, n) = match h >> 28 {
+                4 => ((h >> 8) & 0x3ffff, (h & 127) as usize),
+                7 => ((h >> 16) & 127, (h & 32767) as usize),
+                _ => panic!(),
+            };
+            let p = &words[i..i + n];
+            i += n;
+            match op {
+                0x8c17 => {
+                    assert_eq!(p, [0x30, p[1], 0, 135]);
+                    assert_eq!(p[1] & 255, 0);
+                    addr = 177 * 4096 + (p[1] - 0x40100000) as usize;
+                }
+                0x8405 => rect = p.try_into().unwrap(),
+                0x8c2c => {
+                    color = u32::from_le_bytes(core::array::from_fn(|j| p[j].try_into().unwrap()))
+                }
+                0x2c => {
+                    assert_eq!(p, [3]);
+                    for y in rect[0] >> 16..=rect[1] >> 16 {
+                        for x in rect[0] & 65535..=rect[1] & 65535 {
+                            let j = addr / 4 + y as usize * 2160 + x as usize;
+                            assert!((704..1024).contains(&(j % 1080)));
+                            assert!((168..264).contains(&(j / 1080)));
+                            assert_eq!((j / 1080) % 2, field);
+                            frame[j] = color;
+                        }
+                    }
+                    count += 1;
+                }
+                0x46 if n == 1 => assert_eq!(p, [0x3f]),
+                0x46 => {
+                    assert_eq!(p[2..], [0, end as u32]);
+                    fences.push((p[0], p[1]));
+                }
+                0x26 | 0x13 => assert_eq!(n, 0),
+                0x62 => {
+                    assert_eq!(i, end);
+                    assert_eq!(p, [0x40020000, 0]);
+                }
+                _ => panic!("op {op:x}"),
+            }
+        }
+        assert_eq!(count, 23);
+        assert_eq!(fences, [(0x1d, 0x40020600), (4, 0x40020640)]);
+        fields.push(frame.clone());
+    }
+    let page = *resolve_pages().last().unwrap();
+    for bad in [None, Some(0), Some(1), Some(2)] {
+        let d = Model::new(0);
+        d.run().unwrap();
+        d.shadow.set(1422);
+        d.gpu
+            .borrow_mut()
+            .extend([(CP_RB_WPTR, 1422), (CP_RB_RPTR, 1422)]);
+        let r = present::draw(
+            &d,
+            BASE,
+            |out| {
+                *out = page;
+                for k in [0, 384, 400] {
+                    out[k] = d.shadow.get();
+                }
+            },
+            |pa| {
+                let k = match d.shadow.get() {
+                    1422 => 0,
+                    1743 => 1,
+                    2064 => 2,
+                    _ => panic!(),
+                };
+                let j = ((pa - 0x5c000000) / 4) as usize;
+                fields[k][j]
+                    ^ u32::from(bad == Some(k) && j == 170 * 1080 + if k == 1 { 702 } else { 720 })
+            },
+            |_| {},
+        );
+        assert_eq!(r.is_ok(), bad.is_none(), "{r:?}");
+        assert_eq!(d.shadow.get(), [1422, 1743, 2064][bad.unwrap_or(2)]);
     }
 }

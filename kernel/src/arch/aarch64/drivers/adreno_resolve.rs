@@ -332,7 +332,7 @@ pub fn excess([seed, reference, clear, load]: [[i64; 2]; 4]) -> Option<[i64; 5]>
     ])
 }
 
-fn idle(d: &impl Device, base: u64, prev: u32) -> Result<(), Error> {
+pub(super) fn idle(d: &impl Device, base: u64, prev: u32) -> Result<(), Error> {
     live(d, base)?;
     if d.shadow() != prev
         || d.gpu(CP_RB_RPTR) != prev

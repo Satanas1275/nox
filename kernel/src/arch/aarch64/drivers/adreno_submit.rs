@@ -18,6 +18,9 @@ pub const LEN: u32 = 12;
 
 #[path = "adreno_a2d.rs"]
 pub mod a2d;
+#[cfg(feature = "rpm_gpu_present_probe")]
+#[path = "adreno_present.rs"]
+pub mod present;
 #[path = "adreno_resolve.rs"]
 pub mod resolve;
 #[cfg(all(feature = "rpm_gpu_resolve_probe", feature = "rpm_gpu_write_probe"))]
@@ -69,6 +72,14 @@ pub(crate) fn stage_profile(memory: &mut [u64], use_resolve: bool) -> bool {
     if result.is_err() {
         return false;
     }
+    #[cfg(feature = "rpm_gpu_present_probe")]
+    let mut screen = [0; present::WORDS];
+    #[cfg(feature = "rpm_gpu_present_probe")]
+    if use_resolve && present::encode(&mut screen).is_err() {
+        return false;
+    }
+    #[cfg(not(feature = "rpm_gpu_present_probe"))]
+    let screen: [u32; 0] = [];
     let ring = &mut memory[2048..6144];
     ring.fill(0);
     let stream = || {
@@ -77,6 +88,7 @@ pub(crate) fn stage_profile(memory: &mut [u64], use_resolve: bool) -> bool {
             .chain(rows.iter())
             .chain(PACKET[9..].iter())
             .chain(blits.iter())
+            .chain(screen.iter())
             .copied()
     };
     for (i, v) in stream().enumerate() {
@@ -98,6 +110,8 @@ pub(crate) fn stage_profile(memory: &mut [u64], use_resolve: bool) -> bool {
 pub enum Error {
     #[cfg(feature = "rpm_gpu_zap_probe")]
     ZapRejected,
+    #[cfg(feature = "rpm_gpu_present_probe")]
+    Screen(u32, u32, u32, u32),
     Context,
     Busy(u32, u32),
     Register(u32, u32),
@@ -700,9 +714,13 @@ pub fn probe(base: u64) {
                     if let Some(b) = &bus {
                         let _ = b.report(&d, FINAL, before);
                     }
+                    #[cfg(not(feature = "rpm_gpu_present_probe"))]
                     super::fb_console::show_cp_tile(&pixels, 680);
                     fb_println!("[DONE] CP tile 256 pixels verified polls={}", polls);
+                    #[cfg(not(feature = "rpm_gpu_present_probe"))]
                     fb_println!("Marker and guards OK. CPU display copy");
+                    #[cfg(feature = "rpm_gpu_present_probe")]
+                    fb_println!("V31 GPU scanout. CPU logo copy off");
                     if let Some(bus) = &bus {
                         #[cfg(feature = "rpm_gpu_zap_probe")]
                         let ready = resolve::enter_normal(&d, base, || {
@@ -720,11 +738,29 @@ pub fn probe(base: u64) {
                                 base,
                                 bus,
                                 snapshot,
+                                #[cfg(not(feature = "rpm_gpu_present_probe"))]
                                 |x, p| super::fb_console::show_cp_tile(p, x as usize),
+                                #[cfg(feature = "rpm_gpu_present_probe")]
+                                |_, _| {},
                                 |s| fb_println!("[ .. ] {}", s),
                             )
                         }) {
-                            #[cfg(feature = "rpm_gpu_zap_probe")]
+                            #[cfg(feature = "rpm_gpu_present_probe")]
+                            Ok(()) => {
+                                fb_println!("[DONE] GMEM and A2D verified");
+                                match present::draw(&d, base, snapshot, read32, |s| {
+                                    fb_println!("[ .. ] {}", s)
+                                }) {
+                                    Ok(()) => {
+                                        fb_println!("[DONE] V31 GPU scanout 30720 pixels verified")
+                                    }
+                                    Err(e) => fb_println!("[STOP] Scanout {:x?}", e),
+                                }
+                            }
+                            #[cfg(all(
+                                feature = "rpm_gpu_zap_probe",
+                                not(feature = "rpm_gpu_present_probe")
+                            ))]
                             Ok(()) => fb_println!("[DONE] GMEM and A2D verified. CPU display copy"),
                             #[cfg(not(feature = "rpm_gpu_zap_probe"))]
                             Ok(()) => fb_println!("[DONE] GMEM O X verified. CPU display copy"),

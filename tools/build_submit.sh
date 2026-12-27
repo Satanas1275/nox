@@ -3,12 +3,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-submit}" in
+    present) tag=present-v31 ;;
     zap) tag=zap-v30 ;;
     resolve) tag=resolve-v27 ;;
     submit) tag=submit-v24 ;;
     write) tag=write-v20 ;;
     roq) tag=roq-v23 ;;
-    *) echo "Usage: $0 [submit|resolve|zap|write|roq]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [submit|resolve|present|zap|write|roq]" >&2; exit 2 ;;
 esac
 NOX_GPU_PATH="${1:-submit}" ./build.sh sm6225 release
 python3 -I - "$tag" <<'PY'
@@ -27,7 +28,9 @@ assert b"CP cold register test" not in kernel
 assert b"ROQ pair write" in kernel
 assert b"SQE RX L1=" in kernel and b"CPU L3 slot=" in kernel
 assert b"CP tile 256 pixels verified" in kernel
-zap = sys.argv[1] == "zap-v30"
+present = sys.argv[1] == "present-v31"
+assert (b"V31 GPU scanout" in kernel) == present
+zap = present or sys.argv[1] == "zap-v30"
 resolve = zap or sys.argv[1] == "resolve-v27"
 assert (b"V30 ZAP" in kernel) == zap
 for ext in ("mdt", "b02"):

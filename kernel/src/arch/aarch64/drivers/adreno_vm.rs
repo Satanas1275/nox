@@ -6,6 +6,13 @@ use super::{adreno_hw_plan as hw, adreno_pm4 as pm4};
 pub const BYTES: usize = 65536;
 pub const RING: u64 = 0x4001_0000;
 pub const RESULT: u64 = 0x4002_0000;
+// Only the present probe maps scanout pages, with invalid slots on both sides.
+pub const FB_FIRST: u32 = 177;
+pub const FB_LAST: u32 = 278;
+pub const FB_IOVA: u32 = 0x40100000;
+const FB_SLOT: usize = 1024 + ((FB_IOVA as usize >> 12) & 511);
+const FB_END: usize = FB_SLOT + (FB_LAST - FB_FIRST) as usize;
+const _: () = assert!(FB_SLOT > 1089 && FB_END < 1535);
 const PAGE: u64 = 4096;
 const WORDS: usize = 512;
 const XN: u64 = 3 << 53;
@@ -70,6 +77,9 @@ fn verify_layout(base: u64, memory: &[u64], sqe: bool, fetch: bool) -> bool {
                         0xf43
                     }
             }
+            FB_SLOT..=FB_END if fetch && cfg!(feature = "rpm_gpu_present_probe") => {
+                (0x5c000000 + (FB_FIRST as u64 + (index - FB_SLOT) as u64) * PAGE) | LEAF
+            }
             1056 => (base + 0x3000) | XN | 0xf43,
             _ => 0,
         };
@@ -120,6 +130,10 @@ pub fn enable_fetch(base: u64, tables: &mut [u64]) -> bool {
     // adjacent slots stay invalid and the page cannot execute.
     if tables[6144..6656].iter().any(|&v| v != 0) {
         return false;
+    }
+    #[cfg(feature = "rpm_gpu_present_probe")]
+    for (entry, number) in tables[FB_SLOT..=FB_END].iter_mut().zip(FB_FIRST..=FB_LAST) {
+        *entry = (0x5c000000 + u64::from(number) * PAGE) | LEAF;
     }
     // Only the isolated write probe denies stores to the scratch page.
     tables[1088] = (base + 0xc000)

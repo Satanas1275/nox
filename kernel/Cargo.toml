@@ -82,6 +82,7 @@ rpm_gpu_sqe_probe = ["rpm_gpu_route_probe"]
 rpm_gpu_preflight_probe = ["rpm_gpu_sqe_probe"]
 rpm_gpu_submit_probe = ["rpm_gpu_sqe_probe"]
 rpm_gpu_resolve_probe = ["rpm_gpu_submit_probe"]
+rpm_gpu_present_probe = ["rpm_gpu_zap_probe"]
 rpm_gpu_zap_probe = ["rpm_gpu_resolve_probe"]
 rpm_gpu_write_probe = ["rpm_gpu_submit_probe"]
 # Explicit experimental fallback for stable ROQ2=0 with exact ROQ1.
