@@ -112,7 +112,9 @@ impl<'a> Encoder<'a> {
         self.packet7(0x46, &[0x18])?; // PC_CCU_INVALIDATE_DEPTH
         self.invalidate_color()?;
         self.wait_for_idle()?;
-        self.packet7(0x65, &[12]) // RM6_BLIT2DSCALE
+        // adreno_pm4.xml describes RM6_BLIT2DSCALE as a possible SQE no-op.
+        // Set the direct render marker explicitly before programming CCU.
+        self.packet7(0x65, &[1]) // RM6_DIRECT_RENDER
     }
 
     pub fn blit_scale(&mut self) -> Result<(), EncodeError> {

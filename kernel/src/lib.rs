@@ -1336,6 +1336,25 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
         }
         fb_console::set_color(fb_console::WHITE);
 
+        // Physical Topaz with real touch and DMA0. Skip the entire SD path,
+        // including host setup, even when the embedded image is invalid.
+        #[cfg(feature = "ram_shell")]
+        {
+            const INIT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nox-init.elf"));
+            const _: () = assert!(!INIT.is_empty());
+            fb_println!("[LOAD] RAM shell V1 embedded init {} bytes", INIT.len());
+            match elf::load_bytes(INIT) {
+                Ok(loaded) => {
+                    fb_println!("[ .. ] RAM shell entering EL0 at {:#x}", loaded.entry_point);
+                    if let Err(error) = process::start(&loaded) {
+                        fb_println!("[FAIL] RAM shell EL0 {:?}", error);
+                    }
+                }
+                Err(error) => fb_println!("[FAIL] RAM shell ELF {:?}", error),
+            }
+        }
+        #[cfg(not(feature = "ram_shell"))]
+        {
         // Initialize SDHCI driver
         fb_println!("[ .. ] Probing microSD host at 0x04784000");
         match arch::aarch64::drivers::sdhci::init() {
@@ -1402,6 +1421,7 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
         }
         }
 
+        }
         fb_println!("[ .. ] Kernel idle; waiting for interrupts");
     }
 

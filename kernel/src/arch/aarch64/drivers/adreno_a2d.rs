@@ -25,6 +25,7 @@ const RENDER: u32 = CLEAR - (6 * 6 + 1 + 3);
 pub const OUTLINE: u32 = CLEAR + 36 + DRAIN;
 pub const END: u32 = OUTLINE + 13 * 13 + 10 + DRAIN;
 const REPLACE: u32 = 1 | (1 << 6) | (1 << 19);
+pub const CCU_CTRL: u32 = 0x08000000 | (3 << 21);
 const GREEN: u32 = 0xff40e0b0;
 pub const WORDS: usize = (END - FINAL) as usize;
 
@@ -94,10 +95,10 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     e.write_registers(0x8e01, &[1])?;
     e.write_registers(0x8e04, &[0x04100000])?;
     e.prepare_blit()?;
-    // One CCU, sysmem layout, color cache at 64 KiB, fast clear off.
+    // Keep the 64 KiB offset. Topaz v18 appeared to read bit 0 as zero.
     // A610 has 128+4 KiB GMEM. Test the smallest color allocation
     // (A6xx COLOR_CACHE_SIZE=EIGHTH), retaining the same offset.
-    e.write_registers(0x8e07, &[0x08000001 | (3 << 21)])?;
+    e.write_registers(0x8e07, &[CCU_CTRL])?;
     // A6xx XML a6xx_a2d_blt_cntl bit 3. All paths replace all channels,
     // including the ONE/ZERO blend. Keep GRAS and RB in sync.
     const OVERWRITE_EN: u32 = 1 << 3;
@@ -170,8 +171,8 @@ pub fn expected(i: usize, target: u32) -> u32 {
         // Preserve the first clear snapshot across both later batches.
         416..=421 if target >= CLEAR => [0x30, DST, 0, 1, 0, 0x000f000f][i - 416],
         422..=427 if target >= CLEAR => [0xf03088, REPLACE, 0x2b, 0x17, 0x29, 0xff][i - 422],
-        428 if target >= CLEAR => 0x08600001, // RB_CCU_CNTL
-        429 if target >= CLEAR => 0xf180,     // SP_A2D_OUTPUT_INFO
+        428 if target >= CLEAR => CCU_CTRL, // RB_CCU_CNTL
+        429 if target >= CLEAR => 0xf180,   // SP_A2D_OUTPUT_INFO
         448..=453 if target >= CLEAR => [
             tile::pixel(0, 0),
             GREEN,

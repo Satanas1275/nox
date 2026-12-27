@@ -487,7 +487,7 @@ fn blit_pages() -> [[u32; 1024]; 3] {
             };
             match op {
                 0x26 | 0x13 => assert_eq!(n, 0),
-                0x65 => assert_eq!(p, [12]),
+                0x65 => assert_eq!(p, [1]),
                 0x46 if n == 1 => assert!(matches!(p[0], 0x18 | 0x19 | 0x31 | 0x3f)),
                 0x46 if p[0] == 4 => {
                     assert_eq!(page[384], stamp);
@@ -550,7 +550,7 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                     page[0] = i as u32;
                 }
                 0x2c => {
-                    assert_eq!(regs[&0x8e07], 0x08600001);
+                    assert_eq!(regs[&0x8e07], 0x08600000);
                     if regs[&0x8c18] == 0x40040000 {
                         assert_eq!((batch, draws), (0, 0));
                         assert_eq!(regs[&0x8400], 0xf03088);
@@ -879,7 +879,7 @@ fn submit_a2d_seed_distinguishes_untouched_surface() {
                     p[448..454].copy_from_slice(&[
                         0xffffffff, 0xff40e0b0, 0xff62d6ff, 0xffffffff, 0xff29172b, 0x4e4f5802,
                     ]);
-                    p[428..430].copy_from_slice(&[0x08600001, 0xf180]);
+                    p[428..430].copy_from_slice(&[0x08600000, 0xf180]);
                     p[416..428].copy_from_slice(&[
                         0x30, 0x40020800, 0, 1, 0, 0xf000f, 0xf03088, 0x80041, 0x2b, 0x17, 0x29,
                         0xff,

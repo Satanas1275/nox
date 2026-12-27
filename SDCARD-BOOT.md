@@ -4,6 +4,22 @@ L'objectif est de garder un petit kernel dans `boot.img` et de placer le
 userspace sur une microSD. Cela évite de flasher le téléphone et de reconstruire
 une image de démarrage pour chaque changement de programme.
 
+## Interface sans microSD sur Topaz
+
+Depuis le dossier nox, le profil RAM autonome embarque le programme init
+et conserve le tactile physique et le compositeur DPU à deux couches.
+
+```bash
+./tools/build_ram_shell.sh
+fastboot boot build-output/nox-boot-ram-shell-v1.img
+```
+
+Le noyau charge directement le fichier ELF inclus dans l’image. Il saute
+l’initialisation SDHCI et le montage ext4, y compris si le lancement échoue.
+Le shell ne dispose donc pas du stockage persistant de la microSD.
+Reconstruire l’image après chaque changement de l’interface. Le diagnostic
+Adreno se lance séparément et s’arrête avant le tactile.
+
 ## État actuel
 
 - Le kernel sait détecter la première partition MBR de type Linux (`0x83`).
@@ -759,7 +775,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v18.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v19.img
 ```
 
 Sur le téléphone, la v3 a confirmé ME_INIT et WHERE_AM_I au premier
@@ -881,7 +897,14 @@ utilise SCALE pour les quatre opérations. Après le mélange, vérifier les
 registres CCU CTRL (0x08600001) et SP OUTPUT (0xf180) aux mots 428 et 429.
 Un écart de relecture bloque les lots suivants.
 
-| Pointeur attendu | Contrôle de la v18 |
+Sur la v18, les quatre opérations terminent sans modification des pixels.
+La photo suggère une relecture CCU de 0x08600000 et SP de 0xf180.
+La v19 demande 0x08600000, garde la comparaison stricte du mot entier
+et affiche CCU XOR pour distinguer les bits divergents. Elle teste aussi
+le marqueur RM6_DIRECT_RENDER à la place de RM6_BLIT2DSCALE. Si les pixels
+changent, il faudra distinguer les effets des deux changements.
+
+| Pointeur attendu | Contrôle de la v19 |
 |---|---|
 | 323 | N obtenu par transfert de valeurs explicites |
 | 585 | Surface témoin vérifiée en mémoire |
@@ -893,7 +916,7 @@ Un écart de relecture bloque les lots suivants.
 | 880 | O carré obtenu par deux rectangles imbriqués |
 | 1066 | X formé de douze blocs de 2 × 2 pixels après effacement |
 
-Photographier depuis « V18 isolated SCALE » ou depuis « UCHE setup »
+Photographier depuis « V19 direct SCALE » ou depuis « UCHE setup »
 si l’arrêt survient plus tôt. Les lignes CCU indiquent les cycles actifs,
 les blocs couleur, les écritures GMEM et les demandes de lecture et
 d’écriture 2D. Les deux valeurs de FENCES doivent égaler le pointeur
@@ -928,19 +951,19 @@ Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
 et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
 d’attribuer la faute avec certitude aux permissions d’exécution.
 
-Conserver le profil strict pour ce test. Si la v18 atteint le vingtième
+Conserver le profil strict pour ce test. Si la v19 atteint le vingtième
 contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v17.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v18.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.
 Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
 paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
-arrêt de la v18, conserver le relevé pour diagnostic.
+arrêt de la v19, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

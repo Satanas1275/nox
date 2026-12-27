@@ -216,6 +216,14 @@ if [[ "${NOX_DPU_OVERLAY:-0}" == "1" ]]; then
     CARGO_ARGS+=(--features dpu_overlay)
 fi
 
+if [[ "${NOX_RAM_SHELL:-0}" == 1 ]]; then
+    if [[ "$TARGET" != sm6225 || "${#CARGO_ARGS[@]}" != "$BASE_ARG_COUNT" ]]; then
+        echo "RAM shell needs standalone sm6225" >&2
+        exit 2
+    fi
+    CARGO_ARGS+=(--features ram_shell)
+fi
+
 if [[ "${NOX_TOPAZ_INVENTORY:-0}" == 1 ]]; then
     if [[ "$TARGET" != sm6225 || "${#CARGO_ARGS[@]}" != "$BASE_ARG_COUNT" ]]; then
         echo "Inventory needs standalone sm6225" >&2
