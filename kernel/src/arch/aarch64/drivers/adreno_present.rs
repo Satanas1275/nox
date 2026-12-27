@@ -24,6 +24,14 @@ const _: () = assert!(
 );
 
 pub fn encode(buf: &mut [u32]) -> Result<(), EncodeError> {
+    encode_pose(buf, [0; 3], None)
+}
+
+fn encode_pose(
+    buf: &mut [u32],
+    offsets: [i32; 3],
+    sequence: Option<u32>,
+) -> Result<(), EncodeError> {
     // Inherit RGBA8 SOLID with ONE/ZERO from the verified direct O.
     let mut e = Encoder::new(buf);
     for (field, target) in [(0, EVEN), (1, END)] {
@@ -31,6 +39,12 @@ pub fn encode(buf: &mut [u32]) -> Result<(), EncodeError> {
         let offset = (addr & 255) / 4;
         e.write_registers(0x8c17, &[0x30, addr & !255, 0, 135])?;
         let mut rect = |x: u32, y: u32, w: u32, h: u32, color: u32| -> Result<(), EncodeError> {
+            let y = if w == WIDTH {
+                y
+            } else {
+                y.checked_add_signed(offsets[(x / 112) as usize])
+                    .ok_or(EncodeError::InvalidSize2d)?
+            };
             if w == 0
                 || h == 0
                 || w > WIDTH
@@ -59,13 +73,20 @@ pub fn encode(buf: &mut [u32]) -> Result<(), EncodeError> {
             rect(224 + j, j, 12, 12, MINT)?;
             rect(308 - j, j, 12, 12, MINT)?;
         }
+        let stamp = sequence.map_or(target, |s| s * 2 + field);
         e.wait_for_idle()?;
-        e.flush_color(vm::RESULT + 384 * 4, target)?;
+        e.flush_color(vm::RESULT + 384 * 4, stamp)?;
         e.wait_for_idle()?;
-        e.flush_uche(vm::RESULT + 400 * 4, target)?;
+        e.flush_uche(vm::RESULT + 400 * 4, stamp)?;
         e.wait_for_idle()?;
         e.wait_for_me()?;
-        e.where_am_i(vm::RESULT)?;
+        if sequence.is_some() && field == 0 {
+            for _ in 0..3 {
+                e.nop()?;
+            }
+        } else {
+            e.where_am_i(vm::RESULT)?;
+        }
         if e.len() != (target - resolve::DIRECT_END) as usize {
             return Err(EncodeError::Full);
         }
@@ -95,13 +116,23 @@ fn pixel(x: u32, y: u32) -> u32 {
 
 // Verify a four-pixel border too. This part of the header is never scrolled.
 pub fn verify(fields: u32, read: &impl Fn(u64) -> u32) -> Result<(), Error> {
+    verify_pose(fields, [0; 3], read)
+}
+
+fn verify_pose(fields: u32, offsets: [i32; 3], read: &impl Fn(u64) -> u32) -> Result<(), Error> {
     for y in TOP - 4..TOP + HEIGHT + 4 {
         for x in LEFT - 4..LEFT + WIDTH + 4 {
             let expected = if (LEFT..LEFT + WIDTH).contains(&x)
                 && (TOP..TOP + HEIGHT).contains(&y)
                 && y % 2 < fields
             {
-                pixel(x - LEFT, y - TOP)
+                let local = x - LEFT;
+                let row = (y - TOP) as i32 - offsets[(local / 112) as usize];
+                if (0..HEIGHT as i32).contains(&row) {
+                    pixel(local, row as u32)
+                } else {
+                    BG
+                }
             } else {
                 PANEL
             };
@@ -144,4 +175,143 @@ pub fn draw(
         log("Field and border verified");
     }
     Ok(())
+}
+
+#[cfg(feature = "rpm_gpu_motion_probe")]
+pub mod motion {
+    use super::super::{
+        CP_RB_BASE, CP_RB_BASE_HI, CP_RB_CNTL, RING_BYTES, publish_from, ring_control,
+    };
+    use super::*;
+    const CAP: u32 = RING_BYTES as u32 / 4;
+    pub const FRAMES: u32 = 192;
+
+    pub fn pose(frame: u32) -> [i32; 3] {
+        // Stagger the strokes by a quarter cycle. Keep both row parities aligned.
+        const WAVE: [i32; 32] = [
+            0, 2, 4, 6, 8, 8, 10, 10, 10, 10, 10, 8, 8, 6, 4, 2, 0, -2, -4, -6, -8, -8, -10, -10,
+            -10, -10, -10, -8, -8, -6, -4, -2,
+        ];
+        core::array::from_fn(|letter| {
+            let t = frame.saturating_sub(8 * letter as u32);
+            if t >= 160 { 0 } else { WAVE[t as usize % 32] }
+        })
+    }
+
+    // Only one batch outstanding. Never split a packet at the physical end.
+    // The static LOAD source in the ring has retired before motion starts.
+    pub fn batch(prev: u32, frame: u32, out: &mut [u32; WORDS * 2]) -> Result<(u32, usize), Error> {
+        if prev >= CAP || !(1..=FRAMES).contains(&frame) {
+            return Err(Error::Context);
+        }
+        let tail = CAP - prev;
+        let pad = if tail <= WORDS as u32 {
+            tail as usize
+        } else {
+            0
+        };
+        let mut e = Encoder::new(&mut out[..pad]);
+        for _ in 0..pad {
+            e.nop().map_err(|_| Error::Context)?;
+        }
+        encode_pose(&mut out[pad..pad + WORDS], pose(frame), Some(frame))
+            .map_err(|_| Error::Context)?;
+        let len = pad + WORDS;
+        Ok(((prev + len as u32) % CAP, len))
+    }
+
+    pub fn step(
+        d: &impl Device,
+        base: u64,
+        prev: u32,
+        frame: u32,
+        upload: impl FnOnce(u32, &[u32]) -> bool,
+        mut snapshot: impl FnMut(&mut [u32; 1024]),
+        read: &impl Fn(u64) -> u32,
+    ) -> Result<u32, Error> {
+        resolve::idle(d, base, prev)?;
+        if d.gpu(CP_RB_CNTL) != ring_control(false)
+            || d.gpu(CP_RB_BASE) != vm::RING as u32
+            || d.gpu(CP_RB_BASE_HI) != 0
+        {
+            return Err(Error::Context);
+        }
+        let mut words = [0; WORDS * 2];
+        let (target, len) = batch(prev, frame, &mut words)?;
+        if !upload(prev, &words[..len]) {
+            return Err(Error::Context);
+        }
+        resolve::idle(d, base, prev)?;
+        publish_from(d, base, target, Some(prev))?;
+        let mut page = [0; 1024];
+        snapshot(&mut page);
+        resolve::idle(d, base, target)?;
+        for (i, want) in [(0, target), (384, frame * 2 + 1), (400, frame * 2 + 1)] {
+            if page[i] != want {
+                return Err(Error::ResultWord(i, page[i]));
+            }
+            page[i] = resolve::DIRECT_END;
+        }
+        resolve::check(&page, resolve::DIRECT_END)?;
+        verify_pose(2, pose(frame), read)?;
+        resolve::idle(d, base, target)?;
+        Ok(target)
+    }
+
+    #[cfg(not(test))]
+    pub fn run(
+        d: &impl Device,
+        base: u64,
+        snapshot: impl Fn(&mut [u32; 1024]),
+        read: impl Fn(u64) -> u32,
+    ) {
+        use crate::{arch::aarch64::timer, fb_println};
+        fb_println!("[ .. ] V32 motion 192 frames");
+        let ring = (base + 0x4000) as *mut u32;
+        // CPU owns the pinned 32 KiB ring while the CP is idle. Caches
+        // were checked off at ZAP authentication. Publish after DSB only.
+        let upload = |prev: u32, words: &[u32]| {
+            let at = |i: usize| ring.wrapping_add((prev as usize + i) % CAP as usize);
+            for (i, &word) in words.iter().enumerate() {
+                unsafe {
+                    core::ptr::write_volatile(at(i), word);
+                }
+            }
+            unsafe {
+                core::arch::asm!("dsb sy");
+            }
+            words
+                .iter()
+                .enumerate()
+                .all(|(i, &word)| unsafe { core::ptr::read_volatile(at(i)) } == word)
+        };
+        let mut prev = END;
+        let mut wraps = 0;
+        let freq = timer::ticks_per_sec();
+        let start = timer::current_ticks();
+        for frame in 1..=FRAMES {
+            let tick = timer::current_ticks();
+            match step(d, base, prev, frame, upload, &snapshot, &read) {
+                Ok(target) => {
+                    if target < prev {
+                        wraps += 1;
+                    }
+                    prev = target;
+                }
+                Err(e) => {
+                    fb_println!("[STOP] Frame {} prev={} {:x?}", frame, prev, e);
+                    return;
+                }
+            }
+            while timer::current_ticks().wrapping_sub(tick) < freq / 30 {
+                core::hint::spin_loop();
+            }
+        }
+        let elapsed = timer::current_ticks()
+            .wrapping_sub(start)
+            .saturating_mul(1000)
+            / freq.max(1);
+        fb_println!("[DONE] V32 motion 192 verified wraps={}", wraps);
+        fb_println!("Elapsed {} ms inc checks. WPTR={}", elapsed, prev);
+    }
 }

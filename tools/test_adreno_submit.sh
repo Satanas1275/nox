@@ -5,15 +5,18 @@ cd "$(dirname "$0")/.."
 mkdir -p build-output
 rustc --edition=2024 --test tools/adreno_preflight_tests.rs -o build-output/preflight-tests
 build-output/preflight-tests --quiet
-for profile in present zap resolve submit write; do
+for profile in motion present zap resolve submit write; do
     args=()
     if [[ $profile != submit ]]; then
         args=(--cfg "feature=\"rpm_gpu_${profile}_probe\"")
     fi
-    if [[ $profile == present ]]; then
+    if [[ $profile == motion ]]; then
+        args+=(--cfg 'feature="rpm_gpu_present_probe"')
+    fi
+    if [[ $profile == present || $profile == motion ]]; then
         args+=(--cfg 'feature="rpm_gpu_zap_probe"')
     fi
-    if [[ $profile == zap || $profile == present ]]; then
+    if [[ $profile == zap || $profile == present || $profile == motion ]]; then
         args+=(--cfg 'feature="rpm_gpu_resolve_probe"')
     fi
     echo "Testing $profile"

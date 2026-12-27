@@ -411,11 +411,20 @@ pub fn run_profile(
 }
 
 fn publish(d: &impl Device, base: u64, target: u32) -> Result<u32, Error> {
+    publish_from(d, base, target, None)
+}
+
+fn publish_from(
+    d: &impl Device,
+    base: u64,
+    target: u32,
+    previous: Option<u32>,
+) -> Result<u32, Error> {
     d.set_gpu(CP_RB_WPTR, target);
     for n in 1..=LIMIT {
         live(d, base)?;
         let shadow = d.shadow();
-        if shadow > target {
+        if shadow > target && previous != Some(shadow) {
             return Err(Error::UnexpectedShadow(shadow));
         }
         if shadow == target
@@ -646,7 +655,9 @@ pub fn probe(base: u64) {
             read32(0x05900000 + u64::from(mmio_offset(word).unwrap()))
         }
         fn set_gpu(&self, word: u32, value: u32) {
-            if !matches!(word, ROQ1 | ROQ2) {
+            if !matches!(word, ROQ1 | ROQ2)
+                && !(cfg!(feature = "rpm_gpu_motion_probe") && word == CP_RB_WPTR)
+            {
                 fb_println!("GPU {:#x} = {:#x}", word, value);
             }
             barrier();
@@ -752,7 +763,9 @@ pub fn probe(base: u64) {
                                     fb_println!("[ .. ] {}", s)
                                 }) {
                                     Ok(()) => {
-                                        fb_println!("[DONE] V31 GPU scanout 30720 pixels verified")
+                                        fb_println!("[DONE] V31 GPU scanout 30720 pixels verified");
+                                        #[cfg(feature = "rpm_gpu_motion_probe")]
+                                        present::motion::run(&d, base, snapshot, read32);
                                     }
                                     Err(e) => fb_println!("[STOP] Scanout {:x?}", e),
                                 }

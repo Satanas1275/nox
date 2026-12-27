@@ -795,6 +795,34 @@ manuel. Relever les lignes depuis V20, y compris WPTR, FSR, FSYNR et Fault VA.
 - Sans faute classifiable, conserver les registres pour analyse. Aucun
   résultat de cette sonde ne valide le rendu des pixels.
 
+### Topaz v32 — animation A2D et réutilisation de la file
+
+La v31 a affiché le logo directement sur le Topaz, avec les deux parités
+vérifiées et RPTR, WPTR et shadow à 2064. La v32 reprend ce test puis
+anime les trois lettres par décalage vertical pendant 192 images, retour
+au repos inclus. Le CPU prépare les rectangles et lit les pixels. L’Adreno
+écrit directement dans le framebuffer, sans extension des mappings v31.
+
+Depuis `nox`, démarrage temporaire sans flash :
+
+```sh
+./tools/test_adreno_submit.sh
+./tools/build_submit.sh motion
+fastboot boot build-output/nox-boot-rpm-adreno-motion-v32.img
+```
+
+Chaque image occupe 642 mots, sans paquet coupé à la fin de la file de
+8192 mots. Le CPU ne réutilise la zone source GMEM qu’après la fin du
+test fixe. Une seule image est en vol. Le pointeur final et les deux
+horodatages de la seconde passe sont contrôlés, puis les 30 720 pixels
+et la bordure. Le test s’arrête à la première anomalie.
+
+Attendu : `[DONE] V32 motion 192 verified wraps=16`, puis WPTR 1926.
+La cadence est plafonnée à 30 images/s, soit au moins 6,4 secondes.
+La durée inclut la vérification CPU et l’attente. Le test ne mesure pas
+le débit maximal du GPU. Pas de synchronisation verticale ni de double
+tampon. Redémarrer en fastboot après le test.
+
 ### Topaz v31 — logo A2D directement dans le framebuffer
 
 La v30 a atteint WPTR 1422 sur le Topaz avec les trois contrôles de 512
