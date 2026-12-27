@@ -29,7 +29,16 @@ const RENDER: u32 = CLEAR - (6 * 6 + 1 + 3);
 pub const OUTLINE: u32 = CLEAR + 36 + DRAIN;
 pub const END: u32 = OUTLINE + 13 * 13 + 10 + DRAIN;
 const REPLACE: u32 = 1 | (1 << 6) | (1 << 19);
-pub const CCU_CTRL: u32 = 0x08000000 | (3 << 21);
+// Mesa a6xx_gen1_low uses 8 KiB for depth per CCU. Test color
+// immediately after depth on the single-CCU A610, both at FULL.
+const PROBE: bool = cfg!(feature = "rpm_gpu_write_probe");
+pub const CCU_CTRL: u32 = if PROBE {
+    0x08600000
+} else {
+    (8192 >> 12) << 23
+};
+// Turnip r2d_setup_common leaves OVERWRITEEN clear.
+const SOLID: u32 = (15 << 20) | (0x30 << 8) | (1 << 7) | ((PROBE as u32) << 3);
 const GREEN: u32 = 0xff40e0b0;
 pub const WORDS: usize = (END - FINAL) as usize;
 
@@ -105,14 +114,7 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
         e.write_registers(0x80a1, &[SYSMEM])?; // GRAS_SC_BIN_CNTL
         e.write_registers(0x8800, &[SYSMEM])?; // RB_CNTL
     }
-    // Keep the 64 KiB offset. Topaz v18 appeared to read bit 0 as zero.
-    // A610 has 128+4 KiB GMEM. Test the smallest color allocation
-    // (A6xx COLOR_CACHE_SIZE=EIGHTH), retaining the same offset.
     e.write_registers(0x8e07, &[CCU_CTRL])?;
-    // A6xx XML a6xx_a2d_blt_cntl bit 3. All paths replace all channels,
-    // including the ONE/ZERO blend. Keep GRAS and RB in sync.
-    const OVERWRITE_EN: u32 = 1 << 3;
-    const SOLID: u32 = (15 << 20) | (0x30 << 8) | (1 << 7) | OVERWRITE_EN;
     e.write_registers(0x8c00, &[SOLID, 0])?;
     e.write_registers(0x8400, &[SOLID])?;
     e.write_registers(0xacc0, &[(15 << 12) | (0x30 << 3)])?;
@@ -194,7 +196,7 @@ pub fn expected(i: usize, target: u32) -> u32 {
         384 | 400 if target > PRIME => target,
         // Preserve the first clear snapshot across both later batches.
         416..=421 if target >= CLEAR => [0x30, DST, 0, 1, 0, 0x000f000f][i - 416],
-        422..=427 if target >= CLEAR => [0xf03088, REPLACE, 0x2b, 0x17, 0x29, 0xff][i - 422],
+        422..=427 if target >= CLEAR => [SOLID, REPLACE, 0x2b, 0x17, 0x29, 0xff][i - 422],
         428 if target >= CLEAR => CCU_CTRL, // RB_CCU_CNTL
         429 if target >= CLEAR => 0xf180,   // SP_A2D_OUTPUT_INFO
         430..=431 if target >= CLEAR => SYSMEM,
@@ -473,7 +475,9 @@ pub fn setup_counters(d: &impl Device) -> bool {
     if d.gpu(0x500) & 1 == 0 {
         return false;
     }
-    for (i, event) in [23, 28, 39, 40].into_iter().enumerate() {
+    // Also count 2D source output, color writes, CCU color write stalls
+    // and A2D stalls (Linux a6xx PERF_RB events 41, 15, 35, 24).
+    for (i, event) in [23, 28, 39, 40, 41, 15, 35, 24].into_iter().enumerate() {
         let reg = 0x8e10 + i as u32;
         d.set_gpu(reg, event);
         if d.gpu(reg) != event {
@@ -499,9 +503,10 @@ pub fn setup_counters(d: &impl Device) -> bool {
     true
 }
 
-fn counters(d: &impl Device) -> [u32; 12] {
+fn counters(d: &impl Device) -> [u32; 16] {
     [
-        0x4d6, 0x4d8, 0x4da, 0x4dc, 0x45c, 0x45e, 0x460, 0x462, 0x464, 0x476, 0x478, 0x47a,
+        0x4d6, 0x4d8, 0x4da, 0x4dc, 0x45c, 0x45e, 0x460, 0x462, 0x464, 0x476, 0x478, 0x47a, 0x4de,
+        0x4e0, 0x4e2, 0x4e4,
     ]
     .map(|reg| d.gpu(reg))
 }

@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 const EXTRA_MODES: usize = if cfg!(feature = "rpm_gpu_write_probe") {
     0
 } else {
-    4
+    5
 };
 const BASE: u64 = 0x700cc000;
 
@@ -579,14 +579,14 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                     page[0] = i as u32;
                 }
                 0x2c => {
-                    assert_eq!(regs[&0x8e07], 0x08600000);
+                    assert_eq!(regs[&0x8e07], 0x01000000);
                     for reg in [0x80a1, 0x8800] {
                         assert_eq!(regs[&reg], 0xc00000);
                     }
                     if regs[&0x8c18] == 0x40040000 {
                         assert_eq!((batch, draws), (0, 0));
-                        assert_eq!(regs[&0x8400], 0xf03088);
-                        assert_eq!(regs[&0x8c00], 0xf03088);
+                        assert_eq!(regs[&0x8400], 0xf03080);
+                        assert_eq!(regs[&0x8c00], 0xf03080);
                         assert_eq!(p, [3]);
                         assert_eq!(regs[&0x8c19], 0);
                         assert_eq!(regs[&0x8c1a], 4);
@@ -614,7 +614,7 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                         _ => 512,
                     };
                     assert_eq!(regs[&0x8c18], 0x40020000 + offset as u32 * 4);
-                    let ctl = if draws == 2 { 0xf03008 } else { 0xf03088 };
+                    let ctl = if draws == 2 { 0xf03000 } else { 0xf03080 };
                     assert_eq!(regs[&0x8c01], if draws <= 2 { 0 } else { 0x80041 });
                     if draws == 2 {
                         for (j, v) in [0x500030, 0x20010, 0x40020100, 0, 512]
@@ -864,6 +864,10 @@ fn submit_rb_counters() {
             (0x8e11, 28),
             (0x8e12, 39),
             (0x8e13, 40),
+            (0x8e14, 41),
+            (0x8e15, 15),
+            (0x8e16, 35),
+            (0x8e17, 24),
             (0x8e18, 0),
             (0x8e19, 5),
             (0x8e1a, 10),
@@ -918,9 +922,9 @@ fn submit_a2d_seed_distinguishes_untouched_surface() {
                     p[448..454].copy_from_slice(&[
                         0xffffffff, 0xff40e0b0, 0xff62d6ff, 0xffffffff, 0xff29172b, 0x4e4f5802,
                     ]);
-                    p[428..432].copy_from_slice(&[0x08600000, 0xf180, 0xc00000, 0xc00000]);
+                    p[428..432].copy_from_slice(&[0x01000000, 0xf180, 0xc00000, 0xc00000]);
                     p[416..428].copy_from_slice(&[
-                        0x30, 0x40020800, 0, 1, 0, 0xf000f, 0xf03088, 0x80041, 0x2b, 0x17, 0x29,
+                        0x30, 0x40020800, 0, 1, 0, 0xf000f, 0xf03080, 0x80041, 0x2b, 0x17, 0x29,
                         0xff,
                     ]);
                 }
@@ -1179,7 +1183,13 @@ fn submit_memory_mode_order() {
     } else {
         assert_eq!(
             &writes[at..at + EXTRA_MODES],
-            &[(0x8e08, 11), (0xb604, 11), (0xae02, 11), (0xe01, 0xa00000),]
+            &[
+                (0x8e08, 11),
+                (0xb604, 11),
+                (0xae02, 11),
+                (0xe01, 0xa00000),
+                (0xe12, 0x10000000)
+            ]
         );
         for step in at + 1..=at + EXTRA_MODES {
             let broken = Model::new(0);
@@ -1189,4 +1199,15 @@ fn submit_memory_mode_order() {
             assert_eq!(broken.gpu(CP_SQE_CNTL), 0);
         }
     }
+}
+
+#[cfg(not(feature = "rpm_gpu_write_probe"))]
+#[test]
+fn unreadable_uche_mode_stops_before_write() {
+    let d = Model::new(0);
+    d.gpu.borrow_mut().insert(0xe12, 0xdeafbead);
+    assert_eq!(d.run(), Err(Error::Register(0xe12, 0xdeafbead)));
+    assert!(!d.writes.borrow().iter().any(|&(reg, _)| reg == 0xe12));
+    assert_eq!(d.smmu(0x800), 0);
+    assert_eq!(d.gpu(CP_SQE_CNTL), 0);
 }
