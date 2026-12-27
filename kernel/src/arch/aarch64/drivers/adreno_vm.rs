@@ -71,6 +71,12 @@ fn verify_layout(base: u64, memory: &[u64], sqe: bool, fetch: bool) -> bool {
         let expected = match index {
             1 => base + 0x1003,
             512 => base + 0x2003,
+            // Desktop-only scanout at 0x40400000. Four aligned L2 blocks
+            // and one L3 for the tail, without extending to a fifth block.
+            514..=517 if fetch && cfg!(feature = "rpm_gpu_desktop_probe") => {
+                (0x5c000000 + (index - 514) as u64 * 0x200000) | XN | 0xf41
+            }
+            518 if fetch && cfg!(feature = "rpm_gpu_desktop_probe") => (base + 0xd000) | 3,
             1040..=1047 => (base + 0x4000 + (index - 1040) as u64 * PAGE) | XN | 0xfc3,
             1072..=1079 if sqe => {
                 (base + 0x10000 + (index - 1072) as u64 * PAGE) | 0xfc3 | if fetch { 0 } else { XN }
@@ -94,6 +100,17 @@ fn verify_layout(base: u64, memory: &[u64], sqe: bool, fetch: bool) -> bool {
             _ => 0,
         };
         if entry != expected {
+            return false;
+        }
+    }
+    #[cfg(feature = "rpm_gpu_desktop_probe")]
+    for (i, &leaf) in memory[13 * WORDS..14 * WORDS].iter().enumerate() {
+        let expected = if fetch && i < 484 {
+            (0x5c800000 + i as u64 * PAGE) | LEAF
+        } else {
+            0
+        };
+        if leaf != expected {
             return false;
         }
     }
@@ -151,6 +168,17 @@ pub fn enable_fetch(base: u64, tables: &mut [u64]) -> bool {
         .zip(MIX_FIRST..=MIX_LAST)
     {
         *entry = (0x5c000000 + u64::from(number) * PAGE) | LEAF;
+    }
+    #[cfg(feature = "rpm_gpu_desktop_probe")]
+    {
+        const _: () = assert!((1080 * 2400 * 4usize).div_ceil(4096) == 4 * 512 + 484);
+        for i in 0..4 {
+            tables[514 + i] = (0x5c000000 + i as u64 * 0x200000) | (LEAF & !2);
+        }
+        tables[518] = (base + 13 * PAGE) | 3;
+        for i in 0..484 {
+            tables[13 * WORDS + i] = (0x5c800000 + i as u64 * PAGE) | LEAF;
+        }
     }
     // Only the isolated write probe denies stores to the scratch page.
     tables[1088] = (base + 0xc000)

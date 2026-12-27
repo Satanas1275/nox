@@ -136,34 +136,14 @@ impl Frame for Mixer {
 pub struct Panel(pub(super) [Rect; 23], pub(super) bool);
 impl Frame for Panel {
     fn encode(self, buf: &mut [u32], sequence: u32) -> Result<(), EncodeError> {
-        let mut e = Encoder::new(buf);
-        let rects = self.0;
-        for field in 0..2 {
-            let addr = vm::MIX_IOVA + ((Y + field) * STRIDE + X) * 4 - vm::MIX_FIRST * 4096;
-            let offset = (addr & 255) / 4;
-            e.write_registers(0x8c17, &[0x30, addr & !255, 0, 135])?;
-            for Rect(x, y, w, h, color) in rects {
-                if w == 0 || h == 0 || w > W || h > H || x > W - w || y > H - h || (y | h) & 1 != 0
-                {
-                    return Err(EncodeError::InvalidSize2d);
-                }
-                e.write_registers(
-                    0x8405,
-                    &[
-                        (offset + x) | ((y / 2) << 16),
-                        (offset + x + w - 1) | (((y + h) / 2 - 1) << 16),
-                    ],
-                )?;
-                e.write_registers(0x8c2c, &color.to_le_bytes().map(u32::from))?;
-                e.wait_for_idle()?;
-                e.blit_scale()?;
-            }
-            finish_field(&mut e, Some(sequence), field, 0)?;
-        }
-        if e.len() != WORDS {
-            return Err(EncodeError::Full);
-        }
-        Ok(())
+        encode_rects(
+            buf,
+            sequence,
+            self.0,
+            vm::MIX_IOVA + (Y * STRIDE + X) * 4 - vm::MIX_FIRST * 4096,
+            W,
+            H,
+        )
     }
     fn verify(self, read: &impl Fn(u64) -> u32) -> Result<(), Error> {
         let rects = self.0;
@@ -249,4 +229,86 @@ pub fn run(mut render: impl FnMut(u32, Mixer) -> Result<(), Error>) {
         frames,
         pad.state.color() & 0xffffff
     );
+}
+
+fn encode_rects(
+    buf: &mut [u32],
+    sequence: u32,
+    rects: [Rect; 23],
+    base: u32,
+    width: u32,
+    height: u32,
+) -> Result<(), EncodeError> {
+    let mut e = Encoder::new(buf);
+
+    for field in 0..2 {
+        let addr = base + field * STRIDE * 4;
+        let offset = (addr & 255) / 4;
+        e.write_registers(0x8c17, &[0x30, addr & !255, 0, 135])?;
+        for Rect(x, y, w, h, color) in rects {
+            if w == 0
+                || h == 0
+                || w > width
+                || h > height
+                || x > width - w
+                || y > height - h
+                || (y | h) & 1 != 0
+            {
+                return Err(EncodeError::InvalidSize2d);
+            }
+            e.write_registers(
+                0x8405,
+                &[
+                    (offset + x) | ((y / 2) << 16),
+                    (offset + x + w - 1) | (((y + h) / 2 - 1) << 16),
+                ],
+            )?;
+            e.write_registers(0x8c2c, &color.to_le_bytes().map(u32::from))?;
+            e.wait_for_idle()?;
+            e.blit_scale()?;
+        }
+        finish_field(&mut e, Some(sequence), field, 0)?;
+    }
+    if e.len() != WORDS {
+        return Err(EncodeError::Full);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "rpm_gpu_desktop_probe")]
+#[derive(Clone, Copy)]
+pub enum DesktopFrame {
+    Clear,
+    Controls(Panel),
+}
+
+#[cfg(feature = "rpm_gpu_desktop_probe")]
+impl Frame for DesktopFrame {
+    fn encode(self, buf: &mut [u32], sequence: u32) -> Result<(), EncodeError> {
+        match self {
+            Self::Controls(p) => p.encode(buf, sequence),
+            Self::Clear => {
+                // Keep the established ring packet size, splitting on even rows.
+                let bands = core::array::from_fn(|i| {
+                    let y = i as u32 * 104;
+                    Rect(0, y, 1080, if i == 22 { 2400 - y } else { 104 }, SURROUND)
+                });
+                encode_rects(buf, sequence, bands, 0x40400000, 1080, 2400)
+            }
+        }
+    }
+    fn verify(self, read: &impl Fn(u64) -> u32) -> Result<(), Error> {
+        if let Self::Controls(p) = self {
+            return p.verify(read);
+        }
+        for y in 0..2400 {
+            for x in [0, 1079] {
+                let got = read(0x5c000000 + u64::from(y * 1080u32 + x) * 4);
+                if got != SURROUND {
+                    return Err(Error::Screen(x, y, SURROUND, got));
+                }
+            }
+        }
+        Ok(())
+    }
 }

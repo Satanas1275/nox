@@ -401,6 +401,16 @@ fn submit_only_sqe_executable() {
     for j in 0..169 {
         expected[1104 + j] = (0x5c000000 + (1181 + j as u64) * 4096) | (3 << 53) | 0xf43;
     }
+    #[cfg(feature="rpm_gpu_desktop_probe")]
+    {
+        for j in 0..4 {
+            expected[514+j] = (0x5c000000 + ((j as u64)<<21)) | (3<<53) | 0xf41;
+        }
+        expected[518]=base+0xd003;
+        for j in 0..484{
+            expected[6656+j]=(0x5c800000+j as u64*4096)|(3<<53)|0xf43;
+        }
+    }
     expected[1088] = (base + 0xc000)
         | (3 << 53)
         | if cfg!(feature = "rpm_gpu_write_probe") {
@@ -1765,7 +1775,7 @@ fn decode_at(words: &[u32], field: usize, stamp: u32, frame: &mut [u32], left: u
             0x8c17 => {
                 assert_eq!(p, [0x30, p[1], 0, 135]);
                 assert_eq!(p[1] & 255, 0);
-                addr = if left == 60 {
+                addr = if left==0 {(p[1]-0x40400000) as usize} else if left == 60 {
                     1181 * 4096 + (p[1] - 0x40050000) as usize
                 } else {
                     177 * 4096 + (p[1] - 0x40100000) as usize
@@ -1780,7 +1790,7 @@ fn decode_at(words: &[u32], field: usize, stamp: u32, frame: &mut [u32], left: u
                 for y in rect[0] >> 16..=rect[1] >> 16 {
                     for x in rect[0] & 65535..=rect[1] & 65535 {
                         let j = addr / 4 + y as usize * 2160 + x as usize;
-                        if left == 60 {
+                        if left == 0 {assert!(j<1080*2400);} else if left == 60 {
                             assert!((60..1020).contains(&(j % 1080)));
                             assert!((1120..1280).contains(&(j / 1080)));
                         } else {
@@ -2090,3 +2100,17 @@ fn system_brightness_and_power_match_scanout() {
 #[cfg(feature = "rpm_gpu_system_probe")]
 #[path = "../kernel/src/arch/aarch64/drivers/system_text.rs"]
 mod system_text;
+
+#[cfg(feature="rpm_gpu_desktop_probe")]
+#[test]
+fn desktop_clear_covers_exact_scanout(){
+    use present::{Frame,mixer::DesktopFrame};
+    let mut screen=vec![0;1080*2400];
+    let mut words=[0;642];
+    DesktopFrame::Clear.encode(&mut words,193).unwrap();
+    for field in 0..2{
+        decode_at(&words[field*321..field*321+321],field,386+field as u32,&mut screen,0);
+    }
+    assert!(screen.iter().all(|v|*v==0xff0b1018));
+    DesktopFrame::Clear.verify(&|pa|screen[((pa-0x5c000000)/4)as usize]).unwrap();
+}

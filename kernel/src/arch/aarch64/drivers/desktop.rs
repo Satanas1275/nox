@@ -14,9 +14,50 @@ enum Page {
     Recent,
     Alerts,
     Quick,
+    Library,
+    Search,
+    Focus,
+    Radio,
+    About,
+    Countdown,
 }
 use Page::*;
-const APPS: [Page; 4] = [Calc, Notes, Watch, Power];
+const APPS: [Page; 8] = [Calc, Notes, Watch, Power, Focus, Countdown, Radio, About];
+const DOCK: [Page; 4] = [Notes, Calc, Watch, Quick];
+const GROUPS: [[Page; 2]; 6] = [
+    [Watch, Notes],
+    [Countdown, About],
+    [Calc, Power],
+    [Radio, About],
+    [Notes, Focus],
+    [Watch, Countdown],
+];
+const MODES: [&str; 4] = ["Normal", "Travail", "Repos", "Ne pas deranger"];
+impl Page {
+    fn name(self) -> &'static str {
+        match self {
+            Home => "Accueil",
+            Calc => "Calcul",
+            Notes => "Notes",
+            Watch => "Chrono",
+            Power => "Energie",
+            Recent => "Recents",
+            Alerts => "Notifications",
+            Quick => "Commandes",
+            Library => "Bibliotheque",
+            Search => "Recherche",
+            Focus => "Concentration",
+            Radio => "Reseaux",
+            About => "A propos",
+            Countdown => "Minuteur",
+        }
+    }
+}
+fn section(name: &str) -> u8 {
+    let c = name.bytes().next().unwrap_or(0).to_ascii_uppercase();
+    if c.is_ascii_uppercase() { c - b'A' } else { 26 }
+}
+
 const KEYS: &[u8] = b"789/456*123-C0=+";
 const LETTERS: &[u8] = b"AZERTYUIOPQSDFGHJKLMWXCVBN.,?!";
 
@@ -89,7 +130,18 @@ impl WatchState {
 struct Desk {
     page: Page,
     under: Page,
-    recent: [Option<Page>; 4],
+    under_origin: Page,
+    recent: [Option<Page>; 8],
+    origin: Page,
+    entered: u64,
+    query: [u8; 20],
+    qlen: usize,
+    scroll: usize,
+    focus: usize,
+    deadline: Option<u64>,
+    minutes: u8,
+    last_draw_ms: u64,
+    last_poll_ms: u64,
     calc: Calculator,
     note: [[u8; 24]; 6],
     len: usize,
@@ -107,6 +159,7 @@ impl Desk {
     fn new() -> Self {
         Self {
             step: 3,
+            minutes: 5,
             alerts: 1,
             ..Self::default()
         }
@@ -114,22 +167,92 @@ impl Desk {
     fn open(&mut self, p: Page) {
         if matches!(p, Quick | Alerts) && !matches!(self.page, Quick | Alerts) {
             self.under = self.page;
+            self.under_origin = self.origin;
+            // Do not build cycles by reopening controls from a detail card.
+            if self.origin == Quick && APPS.contains(&self.page) {
+                self.under_origin = Home;
+            }
+        }
+        if p == Search {
+            self.qlen = 0;
+            self.scroll = 0;
         }
         if APPS.contains(&p) {
-            let index = self.recent.iter().position(|v| *v == Some(p)).unwrap_or(3);
+            self.origin = match self.page {
+                Quick | Search | Library | Recent => self.page,
+                _ => Home,
+            };
+            let index = self
+                .recent
+                .iter()
+                .position(|v| *v == Some(p))
+                .unwrap_or(self.recent.len() - 1);
             self.recent[..=index].rotate_right(1);
             self.recent[0] = Some(p);
         }
+        self.entered = self.ms;
         self.page = p;
     }
     fn back(&mut self) {
-        self.page = if matches!(self.page, Quick | Alerts) {
-            self.under
-        } else {
-            Home
+        let target = match self.page {
+            Quick | Alerts => {
+                self.origin = self.under_origin;
+                self.under
+            }
+            Search => Library,
+            p if APPS.contains(&p) => self.origin,
+            _ => Home,
         };
+        self.page = target;
+        self.entered = self.ms;
+    }
+    fn results(&self) -> ([Page; 8], usize) {
+        let mut list = APPS;
+        list.sort_unstable_by_key(|p| (section(p.name()), p.name()));
+        let mut count = 0;
+        for app in list {
+            if self.qlen == 0
+                || app
+                    .name()
+                    .as_bytes()
+                    .windows(self.qlen)
+                    .any(|s| s.eq_ignore_ascii_case(&self.query[..self.qlen]))
+            {
+                list[count] = app;
+                count += 1;
+            }
+        }
+        (list, count)
+    }
+    fn jump(&mut self, y: usize) {
+        let (list, n) = self.results();
+        let k = ((y.saturating_sub(330) / 36).min(26)) as u8;
+        self.scroll = list[..n]
+            .iter()
+            .position(|p| section(p.name()) >= k)
+            .unwrap_or(n.saturating_sub(1));
+    }
+    fn tick(&mut self, ms: u64) {
+        self.ms = ms;
+        if self.deadline.is_some_and(|end| ms >= end) {
+            self.deadline = None;
+            self.alerts |= 8;
+        }
+    }
+    fn group(&self, i: usize) -> [Page; 2] {
+        if i != 0 {
+            return GROUPS[i];
+        }
+        let first = self.recent[0].unwrap_or(Watch);
+        [
+            first,
+            self.recent[1].unwrap_or(if first == Notes { Watch } else { Notes }),
+        ]
     }
     fn readings(&mut self, g: Option<Gauge>, c: Option<Charge>) {
+        if self.charge.is_none() && c.is_some_and(|s| s.online) {
+            self.alerts |= 2;
+        }
         if let (Some(a), Some(b)) = (self.charge, c) {
             if a.online != b.online {
                 self.alerts |= 2;
@@ -146,23 +269,84 @@ impl Desk {
             self.open(if x < 540 { Alerts } else { Quick });
             return;
         }
-        if y >= 2160 {
-            match x {
-                0..360 => self.back(),
-                360..720 => self.open(Home),
-                _ => self.open(Recent),
+        if y >= 2190 {
+            return;
+        }
+        if matches!(self.page, Home | Library) && y >= 1930 {
+            if let Some(i) = grid(x, y, 60, 1930, 240, 260, 4, 1) {
+                self.open(DOCK[i]);
             }
             return;
         }
         match self.page {
             Home => {
-                if let Some(i) = grid(x, y, 60, 1440, 480, 300, 2, 2) {
-                    self.open(APPS[i]);
+                if let Some(p) = grid(x, y, 40, 208, 250, 264, 4, 6).and_then(|i| APPS.get(i)) {
+                    self.open(*p)
+                } else if y >= 1770 {
+                    self.open(Library)
+                }
+            }
+            Library => {
+                if y < 420 {
+                    self.open(Search)
+                } else if let Some(i) = grid(x, y, 60, 430, 490, 456, 2, 3) {
+                    self.open(self.group(i)[usize::from((x - 60) % 490 >= 235)]);
+                }
+            }
+            Search => {
+                if y < 325 && x >= 825 {
+                    self.open(Library)
+                } else if y < 1302 && x >= 963 {
+                    self.jump(y)
+                } else if let Some(i) = grid(x, y, 60, 350, 860, 152, 1, 6) {
+                    let (list, n) = self.results();
+                    if self.scroll + i < n {
+                        self.open(list[self.scroll + i])
+                    }
+                } else if let Some(i) = grid(x, y, 40, 1370, 100, 168, 10, 3) {
+                    if self.qlen < self.query.len() {
+                        self.query[self.qlen] = LETTERS[i];
+                        self.qlen += 1;
+                        self.scroll = 0;
+                    }
+                } else if (1880..2080).contains(&y) {
+                    if x >= 700 {
+                        self.qlen = self.qlen.saturating_sub(1);
+                    } else if self.qlen < 20 {
+                        self.query[self.qlen] = b' ';
+                        self.qlen += 1;
+                    }
+                    self.scroll = 0;
                 }
             }
             Recent => {
-                if let Some(p) = grid(x, y, 60, 480, 960, 300, 1, 4).and_then(|i| self.recent[i]) {
-                    self.open(p)
+                if let Some(i) = grid(x, y, 60, 440, 488, 398, 2, 4) {
+                    if let Some(p) = self.recent[i] {
+                        self.open(p)
+                    }
+                }
+            }
+            Focus => {
+                if let Some(i) = grid(x, y, 60, 480, 960, 270, 1, 4) {
+                    self.focus = i;
+                }
+            }
+            Radio | About => {}
+            Countdown => {
+                if (1040..1270).contains(&y) && self.deadline.is_none() {
+                    if x < 540 {
+                        self.minutes = self.minutes.saturating_sub(1).max(1)
+                    } else {
+                        self.minutes = (self.minutes + 1).min(99)
+                    }
+                }
+                if (1390..1630).contains(&y) {
+                    self.deadline = if self.deadline.is_some() {
+                        None
+                    } else {
+                        self.alerts &= !8;
+                        Some(self.ms + 60000 * self.minutes as u64)
+                    };
                 }
             }
             Calc => {
@@ -191,15 +375,19 @@ impl Desk {
                 }
             }
             Alerts => {
-                if (1280..1500).contains(&y) {
+                if (322..485).contains(&y) && x > 735 {
                     self.alerts = 0;
-                } else if y >= 1500 {
-                    self.back()
+                } else if let Some(i) = grid(x, y, 60, 510, 960, 278, 1, 4) {
+                    if let Some(bit) = (0..4).rev().filter(|b| self.alerts & (1 << b) != 0).nth(i) {
+                        self.alerts &= !(1 << bit);
+                    }
                 }
             }
             Quick => {
-                if y >= 1500 {
-                    self.back()
+                if let Some(i) = grid(x, y, 60, 420, 490, 460, 2, 1) {
+                    self.open([Radio, Power][i]);
+                } else if let Some(i) = grid(x, y, 60, 1480, 490, 374, 2, 1) {
+                    self.open([Focus, Countdown][i]);
                 }
             }
             Power => {}
@@ -212,7 +400,7 @@ impl Desk {
         }
     }
     fn slider(&self) -> bool {
-        matches!(self.page, Home | Quick | Power)
+        matches!(self.page, Quick | Power)
     }
 }
 
@@ -239,6 +427,9 @@ struct Input {
     track: Option<(Contact, Contact)>,
     blocked: bool,
     slider: Gesture,
+    down: u64,
+    moved: u64,
+    anchor: u16,
 }
 impl Input {
     fn update(&mut self, d: &mut Desk, points: &[Contact]) -> Option<u8> {
@@ -248,11 +439,34 @@ impl Input {
             let (a, b) = self.track.take()?;
             let dx = i32::from(b.x) - i32::from(a.x);
             let dy = i32::from(b.y) - i32::from(a.y);
-            if a.y >= 2240 && dy < -160 && dx.abs() < 240 {
-                d.open(Home);
+            let middle = (160..2190).contains(&a.y);
+            if a.y >= 2190 && dy < -150 && dx.abs() < 250 {
+                let duration = d.ms.saturating_sub(self.down);
+                let paused = d.ms.saturating_sub(self.moved) >= 110;
+                let slow = duration >= 380 && (-dy as u64) * 1000 < duration * 1300;
+                d.open(if paused || slow { Recent } else { Home });
             } else if a.y < 160 && dy > 160 {
                 d.open(if a.x < 540 { Alerts } else { Quick });
-            } else if ((a.x < 66 && dx > 160) || (a.x > 1014 && dx < -160)) && dy.abs() < 260 {
+            } else if middle
+                && ((a.x < 66 && dx > 160) || (a.x > 1014 && dx < -160))
+                && dx.abs() > dy.abs() * 2
+            {
+                d.back();
+            } else if middle && d.page == Home && dx < -175 && dx.abs() > dy.abs() {
+                d.open(Library);
+            } else if middle && d.page == Library && dx > 175 && dx.abs() > dy.abs() {
+                d.open(Home);
+            } else if middle && d.page == Library && dy > 150 && dy > dx.abs() {
+                d.open(Search);
+            } else if d.page == Search && a.y < 1300 && a.x < 963 && dy.abs() > 70 {
+                let max = d.results().1.saturating_sub(1);
+                let lines = (dy.unsigned_abs() as usize / 152).max(1);
+                d.scroll = if dy < 0 {
+                    (d.scroll + lines).min(max)
+                } else {
+                    d.scroll.saturating_sub(lines)
+                };
+            } else if matches!(d.page, Quick | Alerts) && dy < -170 && -dy > dx.abs() {
                 d.back();
             } else if dx.abs() < 44 && dy.abs() < 44 {
                 d.tap(a.x as usize, a.y as usize);
@@ -264,8 +478,20 @@ impl Input {
         }
         match points {
             [p] if self.track.is_none_or(|(a, _)| a.id == p.id) => {
+                if self.track.is_none() {
+                    self.down = d.ms;
+                    self.moved = d.ms;
+                    self.anchor = p.y;
+                }
+                if self.anchor.abs_diff(p.y) > 14 {
+                    self.anchor = p.y;
+                    self.moved = d.ms;
+                }
                 let (a, last) = self.track.get_or_insert((*p, *p));
                 *last = *p;
+                if d.page == Search && (330..1302).contains(&a.y) && a.x >= 963 {
+                    d.jump(p.y as usize);
+                }
                 if d.slider() && a.x >= 66 && a.x < 828 && (1120..1280).contains(&a.y) && !d.fault {
                     return self
                         .slider
@@ -283,7 +509,9 @@ impl Input {
 }
 
 #[cfg(not(test))]
-pub fn run(mut render: impl FnMut(u32, super::Panel) -> Result<(), super::super::Error>) {
+use super::super::mixer::DesktopFrame;
+#[cfg(not(test))]
+pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super::Error>) {
     use crate::{
         arch::aarch64::{
             drivers::touch::{self, power_bus},
@@ -292,7 +520,7 @@ pub fn run(mut render: impl FnMut(u32, super::Panel) -> Result<(), super::super:
         fb_println,
         input::focaltech::MAX_CONTACTS,
     };
-    fb_println!("[ .. ] V37 desktop");
+    fb_println!("[ .. ] V38 desktop");
     if let Err(e) = touch::initialize() {
         fb_println!("[STOP] FT {:?}", e);
         return;
@@ -310,7 +538,9 @@ pub fn run(mut render: impl FnMut(u32, super::Panel) -> Result<(), super::super:
     let mut failures = 0;
     loop {
         let tick = timer::current_ticks();
-        desk.ms = tick.wrapping_sub(start).saturating_mul(1000) / freq;
+        let ms = tick.wrapping_sub(start).saturating_mul(1000) / freq;
+        desk.last_poll_ms = ms - desk.ms;
+        desk.tick(ms);
         let n = match touch::poll(&mut contacts) {
             Ok(n) => {
                 failures = 0;
@@ -345,6 +575,22 @@ pub fn run(mut render: impl FnMut(u32, super::Panel) -> Result<(), super::super:
         if let Some(v) = request {
             desk.step = v;
         }
+        let changed = display.changed(&desk);
+        let begin = timer::current_ticks();
+        if changed {
+            unsafe {
+                core::arch::asm!("dsb sy");
+            }
+            if let Err(e) = render(
+                super::super::motion::FRAMES + 1 + frames,
+                DesktopFrame::Clear,
+            ) {
+                fb_println!("[STOP] Desktop clear {:x?}", e);
+                return;
+            }
+            frames += 1;
+            last = None;
+        }
         let mut surface = view::Surface;
         display.draw(&desk, &mut surface);
         if desk.slider() {
@@ -360,7 +606,10 @@ pub fn run(mut render: impl FnMut(u32, super::Panel) -> Result<(), super::super:
                 }
                 let mut scene = super::panel(state.1, state.2, state.3);
                 scene.1 = frames % 60 == 0;
-                if let Err(e) = render(super::super::motion::FRAMES + 1 + frames, scene) {
+                if let Err(e) = render(
+                    super::super::motion::FRAMES + 1 + frames,
+                    DesktopFrame::Controls(scene),
+                ) {
                     fb_println!("[STOP] Desktop GPU {:x?}", e);
                     return;
                 }
@@ -369,6 +618,9 @@ pub fn run(mut render: impl FnMut(u32, super::Panel) -> Result<(), super::super:
             }
         } else {
             last = None;
+        }
+        if changed {
+            desk.last_draw_ms = timer::current_ticks().wrapping_sub(begin) * 1000 / freq;
         }
         if let Some(v) = request {
             if super::backlight::set(v).is_ok() {
@@ -395,9 +647,77 @@ mod tests {
         input.update(d, &[]);
     }
     #[test]
+    fn velocity_and_pause() {
+        for (duration, hold, expect) in [(165, 16, Home), (180, 140, Recent), (560, 18, Recent)] {
+            let mut d = Desk::new();
+            d.open(Notes);
+            let mut i = Input::default();
+            let p = |y| Contact { id: 0, x: 540, y };
+            i.update(&mut d, &[p(2330)]);
+            d.tick(duration);
+            i.update(&mut d, &[p(1870)]);
+            d.tick(duration + hold);
+            i.update(&mut d, &[p(1865)]);
+            i.update(&mut d, &[]);
+            assert_eq!(d.page, expect);
+        }
+    }
+    #[test]
+    fn library_filter_jump_and_back() {
+        let mut d = Desk::new();
+        swipe(&mut d, (860, 1100), (300, 1120));
+        assert_eq!(d.page, Library);
+        swipe(&mut d, (540, 450), (532, 720));
+        assert_eq!(d.page, Search);
+        let (results, n) = d.results();
+        assert_eq!(n, 8);
+        assert_eq!(results[0], About);
+        d.jump(330 + 36 * 13);
+        assert_eq!(results[d.scroll], Notes);
+        assert_eq!(section("#test"), 26);
+        d.tap(589, 1750); // N
+        d.tap(855, 1410); // O
+        let (results, n) = d.results();
+        assert_eq!(&results[..n], &[Watch, Notes]);
+        d.tap(300, 520);
+        assert_eq!(d.page, Notes);
+        d.open(Quick);
+        d.open(Power);
+        d.back();
+        assert_eq!(d.page, Quick);
+        d.back();
+        assert_eq!(d.page, Notes);
+        d.back();
+        assert_eq!(d.page, Search);
+        d.tap(957, 250);
+        assert_eq!(d.page, Library);
+        swipe(&mut d, (150, 900), (600, 900));
+        assert_eq!(d.page, Home);
+        for p in APPS {
+            assert!((0..6).any(|i| d.group(i).contains(&p)));
+        }
+    }
+    #[test]
+    fn edge_exclusions_and_background_timer() {
+        let mut d = Desk::new();
+        d.open(Countdown);
+        swipe(&mut d, (15, 70), (430, 78));
+        swipe(&mut d, (1070, 2300), (345, 2300));
+        assert_eq!(d.page, Countdown);
+        d.tap(400, 1500);
+        d.open(Home);
+        d.tick(299999);
+        assert_eq!(d.alerts, 1);
+        d.tick(300000);
+        assert_eq!(d.alerts, 9);
+        d.open(Alerts);
+        d.tap(320, 610);
+        assert_eq!(d.alerts, 1);
+    }
+    #[test]
     fn navigation() {
         let mut d = Desk::new();
-        swipe(&mut d, (640, 1520), (640, 1520));
+        swipe(&mut d, (401, 275), (401, 275));
         assert_eq!(d.page, Notes);
         swipe(&mut d, (150, 42), (160, 500));
         assert_eq!(d.page, Alerts);
@@ -412,12 +732,15 @@ mod tests {
         d.open(Calc);
         d.open(Notes);
         d.open(Recent);
-        assert_eq!(d.recent, [Some(Notes), Some(Calc), None, None]);
+        assert_eq!(
+            d.recent,
+            [Some(Notes), Some(Calc), None, None, None, None, None, None]
+        );
         d.tap(342, 540);
         assert_eq!(d.page, Notes);
         assert_eq!(d.note[0][0], b'A');
         swipe(&mut d, (30, 750), (410, 730));
-        assert_eq!(d.page, Home);
+        assert_eq!(d.page, Recent);
     }
     #[test]
     fn apps_and_events() {
@@ -459,7 +782,7 @@ mod tests {
         );
         assert_eq!(d.alerts, 3);
         d.open(Alerts);
-        d.tap(410, 1390);
+        d.tap(820, 390);
         assert_eq!(d.alerts, 0);
     }
     #[test]
@@ -501,8 +824,12 @@ mod tests {
         );
         let mut s = Screen(vec![0; 1080 * 2400]);
         let mut v = view::Display::default();
-        for page in [Home, Notes, Calc, Watch, Power, Quick, Alerts, Recent] {
+        for page in [
+            Home, Notes, Calc, Watch, Power, Quick, Alerts, Recent, Library, Search, Countdown,
+            About, Radio, Focus,
+        ] {
             d.open(page);
+            d.ms += 600;
             v.draw(&d, &mut s);
             if d.slider() {
                 for row in 1116..1284 {

@@ -1144,7 +1144,7 @@ The default build creates a Topaz Android v4 header directly. Its only
 payload is the compressed NOX ARM64 kernel. Neither the build nor the
 temporary boot requires U-Boot. The installed boot chain stays intact.
 
-#### V37 desktop
+#### V38 desktop
 
 Build from this directory. The desktop and its host tests use Python Pillow
 and Inter SemiBold (Debian packages python3-pil and fonts-inter). Override
@@ -1153,19 +1153,26 @@ ASCII glyphs into an atlas. No font files are loaded from the phone.
 
 ```bash
 ./tools/build_submit.sh desktop
-fastboot boot build-output/nox-boot-rpm-adreno-desktop-v37.img
+fastboot boot build-output/nox-boot-rpm-adreno-desktop-v38.img
 ```
 
-The V37 profile continues from the verified V31 scanout into a single
-bare-metal session. The diagnostic motion loop and 90-second limit are
-skipped. Adreno draws the brightness controls and battery indicator on
-Home, Power and Quick Settings. Text and the rest of the interface use
-the CPU. The main timer is elapsed session time, not wall time.
+The desktop continues from the verified V31 scanout. Adreno clears the
+1080 × 2400 display in two fields and draws the instrument bars. The
+desktop profile maps the active framebuffer rounded up to 4 KiB pages.
+Text and decorations still use CPU stores. About reports page render time
+and loop interval in milliseconds. There is no synchronized page flip.
+The clock shows elapsed session time.
 
-- Swipe down from the top left for notifications or top right for quick
-  settings. Tapping the corresponding half of the status bar also works.
-- Swipe inward from either edge for Back, up from the bottom for Home,
-  or tap the bottom controls to navigate and reopen recent apps.
+- Swipe down from top left for notifications or top right for controls.
+  Tap a card for details or swipe up to dismiss the panel.
+- Swipe up quickly from the bottom for Home. Pause for 110 ms before
+  releasing or swipe slowly over at least 380 ms for recent views.
+  Swipe inward horizontally from either side for Back, away from the
+  top and bottom gesture zones.
+- Swipe left across Home for the grouped library. Both pages share four
+  dock shortcuts. Tap search or pull down inside the library for the
+  AZERTY keyboard, alphabet index and filtered list. Cancel returns to
+  the library. Network entries report unavailable drivers.
 - Integer calculator operations execute left to right. The stopwatch
   continues across page changes. Notes hold 144 characters in RAM.
 - The power page shows gauge, charger and GPU temperature samples when
