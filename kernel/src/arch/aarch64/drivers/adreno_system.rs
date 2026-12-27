@@ -92,37 +92,40 @@ pub fn panel(step: u8, percent: Option<u8>, charging: bool) -> Panel {
         _ => 0xff40e0b0,
     };
     let x = 160 + (u32::from(step.clamp(1, 16)) - 1) * 448 / 15;
-    Panel([
-        Rect(0, 0, 960, 160, BASE),
-        Rect(12, 24, 104, 112, DARK),
-        Rect(38, 74, 52, 12, WHITE),
-        Rect(652, 24, 104, 112, DARK),
-        Rect(678, 74, 52, 12, WHITE),
-        Rect(698, 54, 12, 52, WHITE),
-        Rect(152, 72, 464, 16, RAIL),
-        Rect(152, 72, x - 152, 16, SUN),
-        Rect(266, 66, 4, 28, BASE),
-        Rect(382, 66, 4, 28, BASE),
-        Rect(498, 66, 4, 28, BASE),
-        Rect(x - 18, 40, 36, 80, WHITE),
-        Rect(x - 12, 46, 24, 68, SUN),
-        Rect(x - 2, 66, 4, 28, DARK),
-        Rect(776, 20, 2, 120, RAIL),
-        Rect(806, 46, 120, 68, WHITE),
-        Rect(812, 52, 108, 56, DARK),
-        Rect(926, 68, 8, 24, WHITE),
-        Rect(
-            816,
-            56,
-            level.max(1),
-            48,
-            if level == 0 { DARK } else { tint },
-        ),
-        Rect(840, 56, 2, 48, DARK),
-        Rect(866, 56, 2, 48, DARK),
-        Rect(890, 56, 2, 48, DARK),
-        Rect(838, 128, 56, 6, if charging { SUN } else { RAIL }),
-    ])
+    Panel(
+        [
+            Rect(0, 0, 960, 160, BASE),
+            Rect(12, 24, 104, 112, DARK),
+            Rect(38, 74, 52, 12, WHITE),
+            Rect(652, 24, 104, 112, DARK),
+            Rect(678, 74, 52, 12, WHITE),
+            Rect(698, 54, 12, 52, WHITE),
+            Rect(152, 72, 464, 16, RAIL),
+            Rect(152, 72, x - 152, 16, SUN),
+            Rect(266, 66, 4, 28, BASE),
+            Rect(382, 66, 4, 28, BASE),
+            Rect(498, 66, 4, 28, BASE),
+            Rect(x - 18, 40, 36, 80, WHITE),
+            Rect(x - 12, 46, 24, 68, SUN),
+            Rect(x - 2, 66, 4, 28, DARK),
+            Rect(776, 20, 2, 120, RAIL),
+            Rect(806, 46, 120, 68, WHITE),
+            Rect(812, 52, 108, 56, DARK),
+            Rect(926, 68, 8, 24, WHITE),
+            Rect(
+                816,
+                56,
+                level.max(1),
+                48,
+                if level == 0 { DARK } else { tint },
+            ),
+            Rect(840, 56, 2, 48, DARK),
+            Rect(866, 56, 2, 48, DARK),
+            Rect(890, 56, 2, 48, DARK),
+            Rect(838, 128, 56, 6, if charging { SUN } else { RAIL }),
+        ],
+        true,
+    )
 }
 
 #[cfg(not(test))]
@@ -138,15 +141,16 @@ pub fn run(mut render: impl FnMut(u32, Panel) -> Result<(), super::Error>) {
         fb_println,
         input::focaltech::MAX_CONTACTS,
     };
-    fb_println!("[ .. ] V35 system");
+    fb_println!("[ .. ] V36 system");
     if let Err(e) = touch::initialize() {
         fb_println!("[STOP] FT {:?}", e);
         return;
     }
     ui::system_screen();
+    let mut rows = ui::Rows::new();
     let bus = power_bus::initialize();
     if let Err(e) = bus {
-        ui::system_line(1640, 3, ui::RED, format_args!("SE1 {:?}", e));
+        ui::system_line(&mut rows, 1640, 3, ui::RED, format_args!("SE1 {:?}", e));
     }
     let mut contacts = [Contact { id: 0, x: 0, y: 0 }; MAX_CONTACTS];
     let mut gesture = Gesture::default();
@@ -160,37 +164,64 @@ pub fn run(mut render: impl FnMut(u32, Panel) -> Result<(), super::Error>) {
     let freq = timer::ticks_per_sec();
     let start = timer::current_ticks();
     let mut next = 0;
-    for _ in 0..2700 {
+    for _ in 0..5400 {
         let tick = timer::current_ticks();
         let elapsed = tick.wrapping_sub(start);
         if elapsed >= freq * 90 {
             break;
         }
-        if elapsed >= next {
+        let count = match touch::poll(&mut contacts) {
+            Ok(n) => n,
+            Err(e) => {
+                fb_println!("[STOP] Touch {:?}", e);
+                return;
+            }
+        };
+        if elapsed >= next && (next == 0 || count == 0) {
             next = elapsed + freq;
             if bus.is_ok() {
                 let fg = power_bus::gauge();
                 let bq = power_bus::charger();
                 gauge_value = fg.ok().and_then(gauge);
                 charge = bq.ok().and_then(charger);
-                ui::system_line(1640, 2, ui::MUTED, format_args!("SM5602 {:x?}", fg));
-                ui::system_line(1680, 2, ui::MUTED, format_args!("BQ25890 {:x?}", bq));
+                ui::system_line(
+                    &mut rows,
+                    1640,
+                    2,
+                    ui::MUTED,
+                    format_args!("SM5602 {:x?}", fg),
+                );
+                ui::system_line(
+                    &mut rows,
+                    1680,
+                    2,
+                    ui::MUTED,
+                    format_args!("BQ25890 {:x?}", bq),
+                );
             }
             if let Some(g) = gauge_value {
-                ui::system_line(664, 7, ui::WHITE, format_args!("{}%", g.percent));
+                ui::system_line(&mut rows, 664, 7, ui::WHITE, format_args!("{}%", g.percent));
                 ui::system_line(
+                    &mut rows,
                     780,
                     4,
                     ui::CYAN,
                     format_args!("{} MV   {:+} MA", g.mv, g.ma),
                 );
             } else {
-                ui::system_line(664, 7, ui::MUTED, format_args!("--%"));
-                ui::system_line(780, 4, ui::MUTED, format_args!("GAUGE UNAVAILABLE"));
+                ui::system_line(&mut rows, 664, 7, ui::MUTED, format_args!("--%"));
+                ui::system_line(
+                    &mut rows,
+                    780,
+                    4,
+                    ui::MUTED,
+                    format_args!("GAUGE UNAVAILABLE"),
+                );
             }
             if let Some(c) = charge {
                 let phase = ["IDLE", "PRECHARGE", "CHARGING", "COMPLETE"][c.phase as usize];
                 ui::system_line(
+                    &mut rows,
                     874,
                     3,
                     ui::WHITE,
@@ -201,54 +232,64 @@ pub fn run(mut render: impl FnMut(u32, Panel) -> Result<(), super::Error>) {
                     ),
                 );
             } else {
-                ui::system_line(874, 3, ui::MUTED, format_args!("CHARGER UNAVAILABLE"));
+                ui::system_line(
+                    &mut rows,
+                    874,
+                    3,
+                    ui::MUTED,
+                    format_args!("CHARGER UNAVAILABLE"),
+                );
             }
             ui::system_line(
+                &mut rows,
                 1790,
                 2,
                 ui::CYAN,
                 format_args!("{} S LEFT   /   {} GPU FRAMES", 90 - elapsed / freq, frames),
             );
         }
-        let count = match touch::poll(&mut contacts) {
-            Ok(n) => n,
-            Err(e) => {
-                fb_println!("[STOP] Touch {:?}", e);
-                return;
-            }
-        };
-        if let Some(request) = gesture.update(&contacts[..count], step) {
-            if fault.is_none() && (!sent || request != step) {
-                match backlight::set(request) {
-                    Ok(()) => {
-                        sent = true;
-                        step = request;
-                    }
-                    Err(e) => {
-                        fault = Some(e);
-                        ui::system_line(1330, 3, ui::RED, format_args!("DSI {:?} / LOCKED", e));
-                    }
-                }
-            }
-        }
+        let request = gesture
+            .update(&contacts[..count], step)
+            .filter(|&v| fault.is_none() && (!sent || v != step));
+        let target = request.unwrap_or(step);
         let view = (
-            step,
+            target,
             gauge_value.map(|g| g.percent),
             charge.is_some_and(|c| matches!(c.phase, 1 | 2)),
-            sent,
+            sent || request.is_some(),
         );
         if previous != Some(view) {
-            if let Err(e) = render(
-                super::motion::FRAMES + frames + 1,
-                panel(step, view.1, view.2),
-            ) {
+            let mut scene = panel(target, view.1, view.2);
+            scene.1 = frames % 60 == 0;
+            if let Err(e) = render(super::motion::FRAMES + frames + 1, scene) {
                 fb_println!("[STOP] System GPU {:x?}", e);
                 return;
             }
             frames += 1;
             previous = Some(view);
+            // Submit visual feedback before waiting for DSI command completion.
+            if let Some(level) = request {
+                match backlight::set(level) {
+                    Ok(()) => {
+                        sent = true;
+                        step = level;
+                    }
+                    Err(e) => {
+                        fault = Some(e);
+                        previous = None;
+                        ui::system_line(
+                            &mut rows,
+                            1330,
+                            3,
+                            ui::RED,
+                            format_args!("DSI {:?} / LOCKED", e),
+                        );
+                    }
+                }
+            }
             if fault.is_none() {
                 ui::system_line(
+                    &mut rows,
                     1330,
                     3,
                     ui::WHITE,
@@ -260,17 +301,18 @@ pub fn run(mut render: impl FnMut(u32, Panel) -> Result<(), super::Error>) {
                 );
             }
         }
-        while timer::current_ticks().wrapping_sub(tick) < freq / 30 {
+        while timer::current_ticks().wrapping_sub(tick) < freq / 60 {
             core::hint::spin_loop();
         }
     }
     ui::system_line(
+        &mut rows,
         1790,
         2,
         ui::CYAN,
         format_args!("TEST COMPLETE   /   {} GPU FRAMES", frames),
     );
-    fb_println!("[DONE] V35 system, reboot to fastboot");
+    fb_println!("[DONE] V36 system, reboot to fastboot");
 }
 
 #[cfg(test)]
@@ -332,4 +374,31 @@ mod tests {
         assert_eq!(g.update(&[p(22)], 16), None);
         assert_eq!(g.update(&[p(330)], 16), None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn interactive_checks_cover_both_fields_and_full_border() {
+    use super::Frame;
+    use core::cell::Cell;
+    let mut scene = panel(3, Some(40), false);
+    scene.1 = false;
+    let count = Cell::new(0);
+    scene
+        .verify(&|pa| {
+            count.set(count.get() + 1);
+            let pixel = (pa - 0x5c000000) / 4;
+            let x = (pixel % 1080) as u32;
+            let y = (pixel / 1080) as u32;
+            let mut result = 0xff0b1018;
+            for Rect(left, top, w, h, color) in scene.0 {
+                if x.wrapping_sub(60 + left) < w && y.wrapping_sub(1120 + top) < h {
+                    assert!(matches!(y, 1200 | 1201));
+                    result = color;
+                }
+            }
+            result
+        })
+        .unwrap();
+    assert_eq!(count.get(), 968 * 10 + 158 * 8);
 }

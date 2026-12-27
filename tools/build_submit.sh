@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-submit}" in
-    system) tag=system-v35 ;;
+    system) tag=system-v36 ;;
     mixer) tag=mixer-v34 ;;
     pad) tag=pad-v33 ;;
     motion) tag=motion-v32 ;;
@@ -36,8 +36,8 @@ mixer = sys.argv[1] == "mixer-v34"
 assert (b"V34 mixer" in kernel) == mixer
 pad = sys.argv[1] == "pad-v33"
 assert (b"V33 touch" in kernel) == pad
-system = sys.argv[1] == "system-v35"
-assert (b"V35 system" in kernel) == system
+system = sys.argv[1] == "system-v36"
+assert (b"V36 system" in kernel) == system
 assert kernel == Path("build-output/kernel-with-header.bin").read_bytes()
 assert raw[12:16] == bytes(4) and not any(raw[4096+size:])
 motion = system or mixer or pad or sys.argv[1] == "motion-v32"

@@ -125,15 +125,15 @@ impl Mixer {
 
 impl Frame for Mixer {
     fn encode(self, buf: &mut [u32], sequence: u32) -> Result<(), EncodeError> {
-        Panel(self.layout()).encode(buf, sequence)
+        Panel(self.layout(), true).encode(buf, sequence)
     }
     fn verify(self, read: &impl Fn(u64) -> u32) -> Result<(), Error> {
-        Panel(self.layout()).verify(read)
+        Panel(self.layout(), true).verify(read)
     }
 }
 
 #[derive(Clone, Copy)]
-pub struct Panel(pub(super) [Rect; 23]);
+pub struct Panel(pub(super) [Rect; 23], pub(super) bool);
 impl Frame for Panel {
     fn encode(self, buf: &mut [u32], sequence: u32) -> Result<(), EncodeError> {
         let mut e = Encoder::new(buf);
@@ -169,6 +169,18 @@ impl Frame for Panel {
         let rects = self.0;
         let mut row = [SURROUND; W as usize + 8];
         for y in Y - 4..Y + H + 4 {
+            // Interactive updates retain the whole border and two central
+            // scan lines (one per field), with full checks on periodic frames.
+            let sampled = !self.1 && (Y..Y + H).contains(&y) && ![Y + 80, Y + 81].contains(&y);
+            if sampled {
+                for x in (X - 4..X).chain(X + W..X + W + 4) {
+                    let got = read(0x5c000000 + u64::from((y * STRIDE + x) * 4));
+                    if got != SURROUND {
+                        return Err(Error::Screen(x, y, SURROUND, got));
+                    }
+                }
+                continue;
+            }
             row.fill(SURROUND);
             for Rect(x, top, w, h, color) in rects {
                 if (Y + top..Y + top + h).contains(&y) {

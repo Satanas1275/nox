@@ -1144,16 +1144,19 @@ The default build creates a Topaz Android v4 header directly. Its only
 payload is the compressed NOX ARM64 kernel. Neither the build nor the
 temporary boot requires U-Boot. The installed boot chain stays intact.
 
-For the V35 quick settings test, run from the NOX directory
+For the V36 quick settings test, run from the NOX directory
 
 ```bash
 ./tools/build_submit.sh system
-fastboot boot build-output/nox-boot-rpm-adreno-system-v35.img
+fastboot boot build-output/nox-boot-rpm-adreno-system-v36.img
 ```
 
 After the motion test the touchscreen is active for 90 seconds. Adreno
 draws the buttons, slider and battery icon into scanout, with pixel
-verification. The CPU draws the labels and telemetry. A tap on minus or
+verification on the first frame and every 60 updates. Other frames check
+the border, two center rows and both GPU fences. The CPU only redraws
+changed text cells. Touch polling targets 60 Hz. Power sampling pauses
+during a gesture. A tap on minus or
 plus changes the requested panel level by five percentage points. Drag
 the slider for 5–80%. The 15% preset is unmeasured. DSI SENT means DSI0
 completed a high-speed DCS 0x51 transfer. Verify visually on Topaz.

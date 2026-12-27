@@ -275,7 +275,12 @@ pub mod motion {
         state: impl Frame,
         out: &mut [u32; WORDS * 2],
     ) -> Result<(u32, usize), Error> {
-        if prev >= CAP || !(1..=FRAMES + 2700).contains(&frame) {
+        let extra = if cfg!(feature = "rpm_gpu_system_probe") {
+            5400
+        } else {
+            2700
+        };
+        if prev >= CAP || !(1..=FRAMES + extra).contains(&frame) {
             return Err(Error::Context);
         }
         let tail = CAP - prev;

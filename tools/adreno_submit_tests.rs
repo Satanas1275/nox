@@ -2086,3 +2086,7 @@ fn system_brightness_and_power_match_scanout() {
         prev = target;
     }
 }
+
+#[cfg(feature = "rpm_gpu_system_probe")]
+#[path = "../kernel/src/arch/aarch64/drivers/system_text.rs"]
+mod system_text;

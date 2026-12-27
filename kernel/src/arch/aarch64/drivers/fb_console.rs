@@ -366,20 +366,24 @@ pub fn system_screen() {
 }
 
 #[cfg(feature="rpm_gpu_system_probe")]
-pub fn system_line(y:usize,scale:usize,color:u32,args:fmt::Arguments<'_>) {
-    struct Line<'a>(&'a mut Console,usize,usize,usize,u32);
-    impl Write for Line<'_> {
-        fn write_str(&mut self,text:&str)->fmt::Result {
-            for b in text.bytes(){
-                if self.1+8*self.3>1020 {break}
-                self.0.glyph(b,self.1,self.2,self.3,self.4);
-                self.1+=8*self.3;
+#[path = "system_text.rs"]
+mod system_text;
+#[cfg(feature="rpm_gpu_system_probe")]
+pub use system_text::Rows;
+
+#[cfg(feature="rpm_gpu_system_probe")]
+pub fn system_line(rows:&mut Rows,y:usize,scale:usize,color:u32,args:fmt::Arguments<'_>) {
+    let mut c = CONSOLE.lock();
+    rows.update(y,color,args,|i,byte| {
+        let x=60+i*8*scale;
+        if x+8*scale>1020 {return;}
+        // Write the final bitmap directly. Never show a blank line between values.
+        for (dy,bits) in glyph(byte).into_iter().enumerate() {
+            for dx in 0..8 {
+                let pixel=if bits&(0x80>>dx)!=0 {color} else {BACKGROUND};
+                c.fill_rect(x+dx*scale,y+dy*scale,scale,scale,pixel);
             }
-            Ok(())
         }
-    }
-    let mut c=CONSOLE.lock();
-    c.fill_rect(60,y,960,scale*8,BACKGROUND);
-    let _=Line(&mut c,60,y,scale,color).write_fmt(args);
+    });
     unsafe { core::arch::asm!("dsb sy"); }
 }
