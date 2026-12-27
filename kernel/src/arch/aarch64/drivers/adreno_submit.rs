@@ -712,7 +712,7 @@ pub fn probe(base: u64) {
                         let ready: Result<(), Error> = Ok(());
                         match ready.and_then(|()| {
                             #[cfg(feature = "rpm_gpu_zap_probe")]
-                            fb_println!("[ .. ] V29 ZAP GMEM RESOLVE");
+                            fb_println!("[ .. ] V30 ZAP GMEM RESOLVE");
                             #[cfg(not(feature = "rpm_gpu_zap_probe"))]
                             fb_println!("[ .. ] V27 GMEM RESOLVE");
                             resolve::draw(
@@ -724,9 +724,12 @@ pub fn probe(base: u64) {
                                 |s| fb_println!("[ .. ] {}", s),
                             )
                         }) {
+                            #[cfg(feature = "rpm_gpu_zap_probe")]
+                            Ok(()) => fb_println!("[DONE] GMEM and A2D verified. CPU display copy"),
+                            #[cfg(not(feature = "rpm_gpu_zap_probe"))]
                             Ok(()) => fb_println!("[DONE] GMEM O X verified. CPU display copy"),
                             Err(Error::Resolve(i, w, v)) => {
-                                fb_println!("[STOP] GMEM word {} want {:#x} got {:#x}", i, w, v)
+                                fb_println!("[STOP] Resolve word {} want {:#x} got {:#x}", i, w, v)
                             }
                             Err(e) => fb_println!("[STOP] GMEM {:?}", e),
                         }

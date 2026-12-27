@@ -21,7 +21,12 @@ pub const CONTROL: u32 = PRIME + 2 + RECT + STORE;
 pub const FIRST: u32 = CONTROL + 2 + RECT + STORE;
 pub const COPY: u32 = FIRST + 13 + STORE;
 pub const END: u32 = COPY + 2 + 15 * RECT + STORE;
-pub const WORDS: usize = (END - FINAL) as usize;
+pub const LAST: u32 = if cfg!(feature = "rpm_gpu_zap_probe") {
+    DIRECT_END
+} else {
+    END
+};
+pub const WORDS: usize = (LAST - FINAL) as usize;
 const SEED: u32 = 0xa55ac33c;
 // Last read-only ring page, outside every published command range.
 pub const SOURCE_WORD: usize = 7 * 1024;
@@ -124,7 +129,78 @@ pub fn encode(buf: &mut [u32]) -> Result<(), EncodeError> {
         clear(&mut e, 16 + y, y, 2, 2, MINT)?;
         clear(&mut e, 30 - y, y, 2, 2, MINT)?;
     }
-    store(&mut e, END)
+    store(&mut e, END)?;
+    #[cfg(feature = "rpm_gpu_zap_probe")]
+    direct(&mut e)?;
+    Ok(())
+}
+
+// After GMEM, reuse its verified 32x16 linear destination in system memory.
+// Each pass modifies just one half. Preserve the opposite half and all guards.
+const DRAIN: u32 = 23;
+pub const SOLID_END: u32 = END + 28 + 13 + DRAIN;
+pub const TEXTURE_END: u32 = SOLID_END + 23 + DRAIN;
+pub const DIRECT_END: u32 = TEXTURE_END + 5 + 26 + DRAIN;
+const _: () = assert!((DIRECT_END as usize) < SOURCE_WORD);
+
+#[cfg(feature = "rpm_gpu_zap_probe")]
+fn direct(e: &mut Encoder) -> Result<(), EncodeError> {
+    use super::a2d::{CCU_CTRL, REPLACE, SOLID, SYSMEM};
+    fn right(e: &mut Encoder, inset: u32, color: u32) -> Result<(), EncodeError> {
+        if inset >= 8 {
+            return Err(EncodeError::InvalidSize2d);
+        }
+        e.write_registers(0x8405, &[16 + inset * 0x10001, BR - inset * 0x10001])?;
+        e.write_registers(0x8c2c, &color.to_le_bytes().map(u32::from))?;
+        e.wait_for_idle()?;
+        e.blit_scale()
+    }
+    fn retire(e: &mut Encoder, target: u32, index: u64) -> Result<(), EncodeError> {
+        e.wait_for_idle()?;
+        e.flush_color(vm::RESULT + 384 * 4, target)?;
+        e.wait_for_idle()?;
+        e.flush_uche(vm::RESULT + 400 * 4, target)?;
+        e.wait_for_idle()?;
+        e.copy_word(DST + index * 4, vm::RESULT + 416 * 4)?;
+        e.wait_for_me()?;
+        e.where_am_i(vm::RESULT)?;
+        if e.len() != (target - FINAL) as usize {
+            return Err(EncodeError::Full);
+        }
+        Ok(())
+    }
+    e.wait_for_idle()?;
+    e.prepare_blit()?;
+    for reg in [0x80a1, 0x8800] {
+        e.write_registers(reg, &[SYSMEM])?;
+    }
+    e.write_registers(0x8e07, &[CCU_CTRL])?;
+    e.write_registers(0x8c00, &[SOLID, 0])?;
+    e.write_registers(0x8400, &[SOLID])?;
+    e.write_registers(0xacc0, &[0xf180])?;
+    e.write_registers(0x8c17, &[0x30, DST as u32, 0, 2])?;
+    right(e, 0, BG)?;
+    retire(e, SOLID_END, 82)?;
+
+    // Nearest 1:1, 16x16 RGBA8. Source pitch 64, destination pitch 128.
+    let texture = SOLID & !(1 << 7);
+    e.write_registers(0x8c00, &[texture, 0])?;
+    e.write_registers(0x8400, &[texture, 0, 15 << 8, 0, 15 << 8])?;
+    e.write_registers(
+        0xb4c0,
+        &[0x500030, 16 | (16 << 15), tile::PIXELS as u32, 0, 1 << 9],
+    )?;
+    e.write_registers(0x8405, &[0, 0xf000f])?;
+    e.wait_for_idle()?;
+    e.blit_scale()?;
+    retire(e, TEXTURE_END, 66)?;
+
+    // Blend factors ONE, ZERO. Verify both the stroke and its cutout.
+    e.write_registers(0x8c00, &[SOLID, REPLACE])?;
+    e.write_registers(0x8400, &[SOLID])?;
+    right(e, 2, GOLD)?;
+    right(e, 5, BG)?;
+    retire(e, DIRECT_END, 82)
 }
 
 fn pixel(i: usize, target: u32) -> u32 {
@@ -137,6 +213,20 @@ fn pixel(i: usize, target: u32) -> u32 {
     }
     if target == FIRST {
         return BG;
+    }
+    if target >= SOLID_END {
+        if x < 16 && target >= TEXTURE_END {
+            return tile::pixel(x, y);
+        }
+        if x >= 16 {
+            return if target == DIRECT_END
+                && (2..5).contains(&(x - 16).min(31 - x).min(y).min(15 - y))
+            {
+                GOLD
+            } else {
+                BG
+            };
+        }
     }
     if x < 16 {
         if (2..5).contains(&x.min(15 - x).min(y).min(15 - y)) {
@@ -155,7 +245,10 @@ pub fn check(page: &[u32; 1024], target: u32) -> Result<(), Error> {
 // Only the exact untouched v26 outcome may proceed to the independent
 // LOAD control. It never counts as a successful clear.
 fn check_pixels(page: &[u32; 1024], target: u32, untouched: bool) -> Result<(), Error> {
-    if !matches!(target, PRIME | CONTROL | FIRST | COPY | END) || (untouched && target != FIRST) {
+    let gmem = matches!(target, PRIME | CONTROL | FIRST | COPY | END);
+    let direct = cfg!(feature = "rpm_gpu_zap_probe")
+        && matches!(target, SOLID_END | TEXTURE_END | DIRECT_END);
+    if !(gmem || direct) || (untouched && target != FIRST) {
         return Err(Error::Context);
     }
     for (i, &word) in page.iter().enumerate() {
@@ -166,6 +259,7 @@ fn check_pixels(page: &[u32; 1024], target: u32, untouched: bool) -> Result<(), 
             432 => pattern(66),
             64..=319 => tile::pixel((i - 64) % 16, (i - 64) / 16),
             416 | 448..=959 if untouched => SEED,
+            416 if matches!(target, SOLID_END | DIRECT_END) => pixel(82, target),
             416 if target != PRIME => pixel(66, target),
             448..=959 => pixel(i - 448, target),
             1023 => tile::END_VALUE,
@@ -364,6 +458,38 @@ pub fn draw(
             pixels[y * 16..y * 16 + 16].copy_from_slice(&page[start..start + 16]);
         }
         show(if x == 0 { 800 } else { 920 }, &pixels);
+    }
+    #[cfg(feature = "rpm_gpu_zap_probe")]
+    {
+        log("V30 GMEM verified. Direct A2D");
+        for (prev, target, label) in [
+            (END, SOLID_END, "A2D right solid"),
+            (SOLID_END, TEXTURE_END, "A2D texture N"),
+            (TEXTURE_END, DIRECT_END, "A2D replace O"),
+        ] {
+            idle(d, base, prev)?;
+            log(label);
+            let before = bus.sample(d);
+            publish(d, base, target)?;
+            let _ = bus.report(d, target, before);
+            snapshot(&mut page);
+            idle(d, base, target)?;
+            d.report_fences(page[384], page[400]);
+            check(&page, target)?;
+            let (zeros, guards, _) = d.aligned_stats(false);
+            if zeros != 256 || guards != 0 {
+                return Err(Error::Aligned(zeros, guards));
+            }
+            log("A2D 512 pixels and guards OK");
+        }
+        // Keep the verified GMEM X. Replace N and O from the direct surface.
+        for x in [0, 16] {
+            for y in 0..16 {
+                let start = 448 + x + y * 32;
+                pixels[y * 16..y * 16 + 16].copy_from_slice(&page[start..start + 16]);
+            }
+            show(if x == 0 { 680 } else { 800 }, &pixels);
+        }
     }
     Ok(())
 }

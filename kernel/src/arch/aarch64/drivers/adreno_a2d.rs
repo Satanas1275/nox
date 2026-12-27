@@ -19,7 +19,7 @@ const DRAIN: u32 = 7;
 const RETIRE: u32 = 10 + DRAIN;
 // Preserve the v20 read-only control stream exactly.
 const SET_LOCATION: bool = !cfg!(feature = "rpm_gpu_write_probe");
-const SYSMEM: u32 = 3 << 22;
+pub(super) const SYSMEM: u32 = 3 << 22;
 const FILL: u32 = PRIME + 56 + RETIRE + 4 * (SET_LOCATION as u32);
 const CONTROL: u32 = FILL + 7;
 const STRIP: u32 = FILL + 18 + RETIRE;
@@ -28,7 +28,7 @@ pub const CLEAR: u32 = COPY_DONE + 23 + RETIRE + 32 + 3 + 6 * 6 + 1;
 const RENDER: u32 = CLEAR - (6 * 6 + 1 + 3);
 pub const OUTLINE: u32 = CLEAR + 36 + DRAIN;
 pub const END: u32 = OUTLINE + 13 * 13 + 10 + DRAIN;
-const REPLACE: u32 = 1 | (1 << 6) | (1 << 19);
+pub(super) const REPLACE: u32 = 1 | (1 << 6) | (1 << 19);
 // Mesa a6xx_gen1_low uses 8 KiB for depth per CCU. Test color
 // immediately after depth on the single-CCU A610, both at FULL.
 const PROBE: bool = cfg!(feature = "rpm_gpu_write_probe");
@@ -38,7 +38,7 @@ pub const CCU_CTRL: u32 = if PROBE {
     (8192 >> 12) << 23
 };
 // Turnip r2d_setup_common leaves OVERWRITEEN clear.
-const SOLID: u32 = (15 << 20) | (0x30 << 8) | (1 << 7) | ((PROBE as u32) << 3);
+pub(super) const SOLID: u32 = (15 << 20) | (0x30 << 8) | (1 << 7) | ((PROBE as u32) << 3);
 const GREEN: u32 = 0xff40e0b0;
 pub const WORDS: usize = (END - FINAL) as usize;
 

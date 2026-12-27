@@ -190,7 +190,7 @@ fn parse(blob: &[u8], report: &mut Inventory) -> Option<u64> {
 pub unsafe fn inspect_boot_dtb(pa: u64) -> bool {
     use crate::fb_println;
     REGION.store(0, Ordering::Release);
-    fb_println!("[ .. ] V29 ZAP boot DTB={:#x}", pa);
+    fb_println!("[ .. ] V30 ZAP boot DTB={:#x}", pa);
     if pa & 7 != 0 || !(0x60000000..=0x90000000 - 40).contains(&pa) {
         fb_println!("[STOP] DTB pointer");
         return false;
@@ -257,7 +257,7 @@ pub(super) fn authenticate(base: u64) -> bool {
     use super::{qcom_scm as scm, qcom_scm_plan::Query};
     use crate::fb_println;
     let region = REGION.load(Ordering::Acquire);
-    fb_println!("[ .. ] V29 ZAP DTB region={:#x}", region);
+    fb_println!("[ .. ] V30 ZAP DTB region={:#x}", region);
     if region != ZAP_REGION_BASE {
         fb_println!("[STOP] Expected no-map 55B15000 size 2000");
         return false;

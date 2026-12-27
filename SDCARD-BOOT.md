@@ -795,6 +795,37 @@ manuel. Relever les lignes depuis V20, y compris WPTR, FSR, FSYNR et Fault VA.
 - Sans faute classifiable, conserver les registres pour analyse. Aucun
   résultat de cette sonde ne valide le rendu des pixels.
 
+### Topaz v30 — rendu A2D en mémoire principale après ZAP et GMEM
+
+Résultat physique v29 sur Topaz : PAS 13 a réussi les trois appels.
+Le CP a atteint 1258 et les transferts GMEM ont passé les contrôles de
+512 pixels. Le N provient du CP, le O et le X de GMEM. Le CPU agrandit
+et copie les tuiles dans le framebuffer du chargeur.
+
+La v30 reprend ces étapes, puis réutilise la même surface de 32 × 16 pixels
+avec un pas de 128 octets. Aucun nouveau mapping GPU. Chaque soumission
+attend les deux horodatages et vérifie le pointeur, les 512 pixels,
+un échantillon CP, les gardes et la source. Les trois cibles sont :
+
+- 1322 — remplissage uni de la moitié droite, O de gauche intact
+- 1368 — copie texturée du N de 16 × 16 à gauche
+- 1422 — deux rectangles à droite en mode de remplacement ONE/ZERO
+
+En cas de succès, `[DONE] GMEM and A2D verified` apparaît. Le CPU recopie
+N et O après vérification des trois étapes. Le logo reste donc visuellement
+identique et le journal permet de distinguer le succès A2D du seul succès
+GMEM. Pas de rendu 3D ni de présentation directe par le GPU.
+
+Depuis le dossier `nox` :
+
+```sh
+./tools/test_adreno_submit.sh
+./tools/build_submit.sh zap
+fastboot boot build-output/nox-boot-rpm-adreno-zap-v30.img
+```
+
+Démarrage temporaire expérimental. Redémarrer en fastboot après le test.
+
 ### Topaz v29 — firmware signé A610 et transfert GMEM
 
 La v28 s’est arrêtée à WPTR 323 avec `DTB region=0`, avant PAS. Le DTB
@@ -815,11 +846,9 @@ Sur le téléphone, la v27 a mesuré 68 écritures GBIF pour le remplissage CP,
 restent à `0xa55ac33c` malgré les compteurs CCU et les barrières terminées.
 La v28 teste si la transition vers le mode normal change ce résultat.
 
-Depuis le dossier `nox`, sans carte microSD ni SIM :
+Pour relancer l’image v29 archivée depuis `nox`, sans carte microSD ni SIM :
 
 ```sh
-./tools/test_adreno_submit.sh
-./tools/build_submit.sh zap
 fastboot boot build-output/nox-boot-rpm-adreno-zap-v29.img
 ```
 

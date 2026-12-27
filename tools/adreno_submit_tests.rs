@@ -129,6 +129,9 @@ impl Device for Model {
                     resolve::CONTROL => resolve::FIRST,
                     resolve::FIRST => resolve::COPY,
                     resolve::COPY => resolve::END,
+                    1258 => 1322,
+                    1322 => 1368,
+                    1368 => 1422,
                     323 => 585,
                     585 if cfg!(feature = "rpm_gpu_write_probe") => 658,
                     585 => 662,
@@ -187,7 +190,7 @@ impl Device for Model {
 
 fn stream_end() -> usize {
     if cfg!(feature = "rpm_gpu_resolve_probe") {
-        1253 + SHIFT
+        if SHIFT != 0 { 1422 } else { 1253 }
     } else {
         1078
     }
@@ -1238,7 +1241,7 @@ fn unreadable_uche_mode_stops_before_write() {
 
 // Decode the actual PM4, keeping GMEM separate until the store event.
 #[cfg(not(feature = "rpm_gpu_write_probe"))]
-fn resolve_pages() -> [[u32; 1024]; 5] {
+fn resolve_pages() -> Vec<[u32; 1024]> {
     let mut m = vec![0; adreno_vm::BYTES / 8];
     adreno_vm::prepare(BASE, &mut m).unwrap();
     assert!(stage_profile(&mut m, true));
@@ -1381,6 +1384,95 @@ fn resolve_pages() -> [[u32; 1024]; 5] {
         page
     });
     assert_eq!(stores, 3);
+    let mut pages = pages.to_vec();
+    if SHIFT != 0 {
+        // Decode the direct stream independently, including destination pitch,
+        // source footprint, pixel operation, timestamps and CP samples.
+        let mut draws = 0;
+        for end in [1322, 1368, 1422] {
+            while i < end {
+                let h = words[i];
+                i += 1;
+                let (op, n) = match h >> 28 {
+                    4 => ((h >> 8) & 0x3ffff, (h & 127) as usize),
+                    7 => ((h >> 16) & 127, (h & 32767) as usize),
+                    _ => panic!(),
+                };
+                let p = &words[i..i + n];
+                i += n;
+                match op {
+                    0x13 | 0x26 => assert_eq!(n, 0),
+                    0x65 => assert_eq!(p, [1]),
+                    0x46 if n == 1 => assert!(matches!(p[0], 0x31 | 0x18 | 0x19 | 0x3f)),
+                    0x46 => {
+                        let slot = match p[0] {
+                            0x1d => 384,
+                            4 => 400,
+                            _ => panic!(),
+                        };
+                        assert_eq!(p, [p[0], 0x40020000 + slot * 4, 0, end as u32]);
+                        page[slot as usize] = p[3];
+                    }
+                    0x73 => {
+                        let index = if end == 1368 { 66 } else { 82 };
+                        assert_eq!(p, [0, 0x40020680, 0, 0x40020700 + index * 4, 0]);
+                        page[416] = page[448 + index as usize];
+                    }
+                    0x62 => {
+                        assert_eq!(p, [0x40020000, 0]);
+                        assert_eq!(i, end);
+                        page[0] = i as u32;
+                    }
+                    0x2c => {
+                        draws += 1;
+                        assert_eq!(p, [3]);
+                        let r = |index: u32| regs[&index];
+                        assert_eq!(
+                            [r(0x8c17), r(0x8c18), r(0x8c19), r(0x8c1a)],
+                            [0x30, 0x40020700, 0, 2]
+                        );
+                        assert_eq!(r(0x8400), r(0x8c00));
+                        assert_eq!(r(0x8c01), if end == 1422 { 0x80041 } else { 0 });
+                        let copy = r(0x8400) & 128 == 0;
+                        if copy {
+                            assert_eq!(
+                                [r(0xb4c0), r(0xb4c1), r(0xb4c2), r(0xb4c3), r(0xb4c4)],
+                                [0x500030, 0x80010, 0x40020100, 0, 512]
+                            );
+                            assert_eq!(
+                                [r(0x8401), r(0x8402), r(0x8403), r(0x8404)],
+                                [0, 3840, 0, 3840]
+                            );
+                        }
+                        let lo = r(0x8405);
+                        let hi = r(0x8406);
+                        assert!(hi >> 16 < 16 && hi & 65535 < 32);
+                        for y in lo >> 16..=hi >> 16 {
+                            for x in lo & 65535..=hi & 65535 {
+                                page[448 + (y * 32 + x) as usize] = if copy {
+                                    page[64 + (16 * y + x) as usize]
+                                } else {
+                                    u32::from_le_bytes(core::array::from_fn(|k| {
+                                        r(0x8c2c + k as u32) as u8
+                                    }))
+                                };
+                            }
+                        }
+                    }
+                    0x8000..=0xbfff => {
+                        for (k, v) in p.iter().enumerate() {
+                            regs.insert(op + k as u32, *v);
+                        }
+                    }
+                    _ => panic!("op {op:x}"),
+                }
+            }
+            resolve::check(&page, end as u32).unwrap();
+            pages.push(page);
+        }
+        assert_eq!(draws, 4);
+    }
+
     assert!(words[i..7168].iter().chain(&words[7680..]).all(|&v| v == 0));
     for (j, &word) in words[7168..7680].iter().enumerate() {
         assert_eq!(word, 0xff40005a | ((j as u32) << 8));
@@ -1392,7 +1484,7 @@ fn resolve_pages() -> [[u32; 1024]; 5] {
 #[test]
 fn gmem_resolve_all_words_and_publications() {
     let pages = resolve_pages();
-    for p in pages {
+    for &p in &pages {
         for i in 0..1024 {
             let mut bad = p;
             bad[i] ^= 1;
@@ -1406,6 +1498,12 @@ fn gmem_resolve_all_words_and_publications() {
         (Some(2), false),
         (Some(3), false),
         (Some(4), false),
+        #[cfg(feature = "rpm_gpu_zap_probe")]
+        (Some(5), false),
+        #[cfg(feature = "rpm_gpu_zap_probe")]
+        (Some(6), false),
+        #[cfg(feature = "rpm_gpu_zap_probe")]
+        (Some(7), false),
         (None, true),
         (Some(3), true),
         (Some(2), true),
@@ -1447,9 +1545,19 @@ fn gmem_resolve_all_words_and_publications() {
             |_| {},
         );
         assert_eq!(r.is_ok(), corrupt.is_none());
-        assert_eq!(d.shadow.get(), pages[corrupt.unwrap_or(4)][0]);
-        if corrupt.is_some() {
+        assert_eq!(d.shadow.get(), pages[corrupt.unwrap_or(pages.len() - 1)][0]);
+        if corrupt.is_some_and(|i| i < 5) {
             assert!(shown.is_empty());
+        } else if SHIFT != 0 && corrupt.is_none() {
+            assert_eq!(
+                shown,
+                [
+                    (800, 0xff62d6ff),
+                    (920, 0xff40e0b0),
+                    (680, 0xff40e0b0),
+                    (800, 0xff62d6ff)
+                ]
+            );
         } else {
             assert_eq!(shown, [(800, 0xff62d6ff), (920, 0xff40e0b0)]);
         }
