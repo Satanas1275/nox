@@ -533,6 +533,7 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                     page[0] = i as u32;
                 }
                 0x2c => {
+                    assert_eq!(regs[&0x8e07], 0x08600001);
                     if regs[&0x8c18] == 0x40040000 {
                         assert_eq!((batch, draws), (0, 0));
                         assert_eq!(regs[&0x8400], 0xf03088);
@@ -793,7 +794,10 @@ fn submit_rb_counters() {
             (0x8e19, 5),
             (0x8e1a, 10),
             (0x8e1b, 27),
-            (0x8e1c, 28)
+            (0x8e1c, 28),
+            (0xe1c, 9),
+            (0xe1d, 4),
+            (0xe1e, 39)
         ]
     );
     let d = Model::new(0);

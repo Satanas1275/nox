@@ -87,7 +87,7 @@ pub enum Error {
 pub trait Device {
     fn aligned_stats(&self, active: bool) -> (usize, usize, u32);
     fn report_samples(&self, _v: &[u32]) {}
-    fn report_rb(&self, _delta: [u32; 9]) {}
+    fn report_rb(&self, _delta: [u32; 12]) {}
     fn report_paths(&self, _solid: usize, _copy: usize, _blend: usize, _a: u32, _b: u32) {}
     fn report_dest(&self, _regs: &[u32]) {}
     fn report_fences(&self, _color: u32, _uche: u32) {}
@@ -457,7 +457,24 @@ pub fn probe(base: u64) {
         fn report_fences(&self, color: u32, uche: u32) {
             fb_println!("Fences color={} UCHE={}", color, uche);
         }
-        fn report_rb(&self, [alive, pixels, input, dst, busy, blocks, gmem, rd, wr]: [u32; 9]) {
+        fn report_rb(
+            &self,
+            [
+                alive,
+                pixels,
+                input,
+                dst,
+                busy,
+                blocks,
+                gmem,
+                rd,
+                wr,
+                tp,
+                beats,
+                ram,
+            ]: [u32; 12],
+        ) {
+            fb_println!("UCHE TP req={} beats={} RAM wr={}", tp, beats, ram);
             fb_println!("CCU cycles={} blocks={} GMEM={}", busy, blocks, gmem);
             fb_println!("CCU 2D reads={} writes={}", rd, wr);
             fb_println!(
@@ -505,6 +522,7 @@ pub fn probe(base: u64) {
             read32(self.0)
         }
     }
+    super::topaz::thermal_summary("before");
     let d = Hardware(base + 0x3000);
     let result = run(&d, base, |stage| fb_println!("[ .. ] {}", stage));
     match result {
@@ -535,9 +553,9 @@ pub fn probe(base: u64) {
                         );
                         fb_println!("[DONE] A2D verified WPTR={} fence OK", target);
                     };
-                    fb_println!("[ .. ] V14 OVERWRITEEN and CP readback");
+                    fb_println!("[ .. ] V15 CCU EIGHTH and CP readback");
                     if !a2d::setup_counters(&d) {
-                        fb_println!("[WARN] RB or CCU counters unconfirmed");
+                        fb_println!("[WARN] RB CCU or UCHE counters unconfirmed");
                     }
                     match a2d::draw(&d, base, snapshot, show, |s| fb_println!("[ .. ] {}", s)) {
                         Ok(()) => fb_println!("[DONE] A2D O and X verified. CPU display copy"),
@@ -593,5 +611,6 @@ pub fn probe(base: u64) {
             fb_println!("CPU L3 slot={} PTE={:#x}", slot, pte);
         }
     }
+    super::topaz::thermal_summary("after");
     fb_println!("No ZAP or 3D draw");
 }

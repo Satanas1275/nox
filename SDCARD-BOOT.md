@@ -759,7 +759,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v14.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v15.img
 ```
 
 Sur le téléphone, la v3 a confirmé ME_INIT et WHERE_AM_I au premier
@@ -853,7 +853,15 @@ La v14 teste le bit OVERWRITEEN dans GRAS et RB, en gardant les mêmes lots.
 Le registre BLT final attendu vaut 0xf03088. Le résumé compare les lectures
 des bandes et du carré. ALIGNED reste contrôlé séparément.
 
-| Pointeur attendu | Contrôle de la v14 |
+Sur Topaz, la v14 confirme BLT=0xf03088 mais les quatre surfaces restent
+inchangées. La v15 teste COLOR_CACHE_SIZE=EIGHTH dans RB_CCU_CNTL à
+offset couleur identique. Elle relève les compteurs avant les six copies CP
+à la limite 741. UCHE TP indique les requêtes texture et les transferts lus
+sur le bus. RAM WR compte les requêtes internes UCHE et ne prouve pas une
+écriture en mémoire système. Ignorer ces compteurs si leur configuration
+affiche WARN. Les relevés TSENS avant et après sont en dixièmes de degré.
+
+| Pointeur attendu | Contrôle de la v15 |
 |---|---|
 | 323 | N obtenu par transfert de valeurs explicites |
 | 585 | Surface témoin vérifiée en mémoire |
@@ -862,7 +870,7 @@ des bandes et du carré. ALIGNED reste contrôlé séparément.
 | 824 | O carré obtenu par deux rectangles imbriqués |
 | 1010 | X formé de douze blocs de 2 × 2 pixels après effacement |
 
-Photographier depuis « V14 OVERWRITEEN and CP readback » ou depuis « UCHE setup »
+Photographier depuis « V15 CCU EIGHTH and CP readback » ou depuis « UCHE setup »
 si l’arrêt survient plus tôt. Les lignes CCU indiquent les cycles actifs,
 les blocs couleur, les écritures GMEM et les demandes de lecture et
 d’écriture 2D. Les deux valeurs de FENCES doivent égaler le pointeur
@@ -897,19 +905,19 @@ Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
 et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
 d’attribuer la faute avec certitude aux permissions d’exécution.
 
-Conserver le profil strict pour ce test. Si la v14 atteint le vingtième
+Conserver le profil strict pour ce test. Si la v15 atteint le vingtième
 contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v13.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v14.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.
 Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
 paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
-arrêt de la v14, conserver le relevé pour diagnostic.
+arrêt de la v15, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

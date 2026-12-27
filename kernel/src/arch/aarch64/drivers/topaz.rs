@@ -130,7 +130,34 @@ fn link(read: impl Fn(u64) -> u32, pid: u16) -> Result<Option<Link>, Error> {
     Ok(Some(info))
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), feature = "rpm_gpu_submit_probe"))]
+pub fn thermal_summary(stage: &str) {
+    use crate::fb_println;
+    match temperatures(super::super::registers::mmio::read32) {
+        Ok(values) => {
+            let hot = values
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &t)| t.map(|v| (i, v)))
+                .max_by_key(|&(_, v)| v);
+            if let Some((i, t)) = hot {
+                fb_println!(
+                    "TSENS {} GPU={:?} max {}={} x0.1C valid={}",
+                    stage,
+                    values[15],
+                    ZONES[i],
+                    t,
+                    values.iter().flatten().count()
+                );
+            } else {
+                fb_println!("TSENS {} no valid samples", stage);
+            }
+        }
+        Err(e) => fb_println!("TSENS {} {:?}", stage, e),
+    }
+}
+
+#[cfg(all(not(test), feature = "topaz_inventory"))]
 pub fn probe() -> ! {
     use super::super::{registers::mmio::read32, timer};
     use crate::fb_println;
@@ -296,4 +323,20 @@ fn retry_per_zone_without_trdy() {
     .unwrap();
     assert_eq!(result[0], Some(291));
     assert_eq!(reads.get(), 3);
+}
+
+#[test]
+fn topaz_v2_valid_samples_with_zero_trdy() {
+    let v = temperatures(|addr| match addr - SROT {
+        0 => 0x20030002,
+        4 => 0xde7fff9,
+        0x10e4 => 0,
+        0x10a0 => 0x20013e,
+        0x10d0 => 0x3200141,
+        0x10dc => 0x3e0013e,
+        _ => 0,
+    })
+    .unwrap();
+    assert_eq!((v[0], v[12], v[15]), (Some(318), Some(321), Some(318)));
+    assert_eq!(v.iter().flatten().count(), 3);
 }

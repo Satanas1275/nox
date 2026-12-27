@@ -90,7 +90,9 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     e.write_registers(0x8e04, &[0x04100000])?;
     e.prepare_blit()?;
     // One CCU, sysmem layout, color cache at 64 KiB, fast clear off.
-    e.write_registers(0x8e07, &[0x08000001])?;
+    // A610 has 128+4 KiB GMEM. Test the smallest color allocation
+    // (A6xx COLOR_CACHE_SIZE=EIGHTH), retaining the same offset.
+    e.write_registers(0x8e07, &[0x08000001 | (3 << 21)])?;
     // A6xx XML a6xx_a2d_blt_cntl bit 3. All paths replace all channels,
     // including the ONE/ZERO blend. Keep GRAS and RB in sync.
     const OVERWRITE_EN: u32 = 1 << 3;
@@ -219,6 +221,11 @@ pub fn draw(
             // Retire draws before testing CP_MEM_TO_MEM. The two event
             // timestamps carry CLEAR even at the earlier shadow boundary.
             publish(d, base, RENDER)?;
+            // Exclude the CP sample packets from the texture-read deltas.
+            let rendered = counters(d);
+            d.report_rb(core::array::from_fn(|i| {
+                rendered[i].wrapping_sub(before[i])
+            }));
             snapshot(&mut page);
             live(d, base)?;
             log("Render before CP samples");
@@ -263,8 +270,8 @@ pub fn draw(
             log("CP readback only");
         }
         publish(d, base, target)?;
-        let after = counters(d);
-        if target != PRIME {
+        if target != PRIME && target != CLEAR {
+            let after = counters(d);
             d.report_rb(core::array::from_fn(|i| after[i].wrapping_sub(before[i])));
         }
         for attempt in 0..100 {
@@ -374,12 +381,20 @@ pub fn setup_counters(d: &impl Device) -> bool {
             return false;
         }
     }
+    // UCHE TP read requests, TP bus beats and RAM write requests.
+    for (i, event) in [9, 4, 39].into_iter().enumerate() {
+        let reg = 0xe1c + i as u32;
+        d.set_gpu(reg, event);
+        if d.gpu(reg) != event {
+            return false;
+        }
+    }
     true
 }
 
-fn counters(d: &impl Device) -> [u32; 9] {
+fn counters(d: &impl Device) -> [u32; 12] {
     [
-        0x4d6, 0x4d8, 0x4da, 0x4dc, 0x45c, 0x45e, 0x460, 0x462, 0x464,
+        0x4d6, 0x4d8, 0x4da, 0x4dc, 0x45c, 0x45e, 0x460, 0x462, 0x464, 0x476, 0x478, 0x47a,
     ]
     .map(|reg| d.gpu(reg))
 }

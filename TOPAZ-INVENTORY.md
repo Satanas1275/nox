@@ -76,3 +76,10 @@ du DSP. La valeur brute 15 apparaît dans les deux séries de mesures.
 Les modules QRTR et QMI sont testés hors ligne. Leur branchement au noyau
 NOX dépend encore du démarrage des processeurs distants et du transport
 GLINK. La sonde NOX ne lance aucun firmware, appel, SMS ou accès réseau.
+
+## Résultat physique v2
+
+Sur Topaz, les 16 canaux ont fourni 20 mesures valides chacun avec TRDY à
+zéro. Les extrêmes observés sont 30,6 et 33,3 °C. Le canal GPU va de 31,4
+à 32,1 °C. Le profil Adreno v15 réutilise cette lecture en début et en fin
+de test, sans relancer la sonde SMEM ni attendre deux secondes.

@@ -1,6 +1,6 @@
 //! ARM64 Drivers
 
-#[cfg(feature = "topaz_inventory")]
+#[cfg(any(feature = "topaz_inventory", feature = "rpm_gpu_submit_probe"))]
 pub mod topaz;
 pub mod uart;
 pub mod gpio;
