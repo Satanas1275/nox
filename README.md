@@ -1144,6 +1144,43 @@ The default build creates a Topaz Android v4 header directly. Its only
 payload is the compressed NOX ARM64 kernel. Neither the build nor the
 temporary boot requires U-Boot. The installed boot chain stays intact.
 
+#### V37 desktop
+
+Build from this directory. The desktop and its host tests use Python Pillow
+and Inter SemiBold (Debian packages python3-pil and fonts-inter). Override
+`NOX_FONT` with a compatible local font path if needed. The build rasterizes
+ASCII glyphs into an atlas. No font files are loaded from the phone.
+
+```bash
+./tools/build_submit.sh desktop
+fastboot boot build-output/nox-boot-rpm-adreno-desktop-v37.img
+```
+
+The V37 profile continues from the verified V31 scanout into a single
+bare-metal session. The diagnostic motion loop and 90-second limit are
+skipped. Adreno draws the brightness controls and battery indicator on
+Home, Power and Quick Settings. Text and the rest of the interface use
+the CPU. The main timer is elapsed session time, not wall time.
+
+- Swipe down from the top left for notifications or top right for quick
+  settings. Tapping the corresponding half of the status bar also works.
+- Swipe inward from either edge for Back, up from the bottom for Home,
+  or tap the bottom controls to navigate and reopen recent apps.
+- Integer calculator operations execute left to right. The stopwatch
+  continues across page changes. Notes hold 144 characters in RAM.
+- The power page shows gauge, charger and GPU temperature samples when
+  available. The charger's configuration is never changed.
+
+These are built-in views with shared in-memory state, without process
+isolation, suspend or persistence. Rebooting loses the session. This
+profile does not access UFS, microSD or A/B boot metadata. Keep it a
+temporary boot while storage and slot confirmation are unavailable.
+
+Run `NOX_PREVIEW=1 ./tools/test_adreno_submit.sh` to generate one PPM
+per page in build-output using synthetic readings.
+
+#### V36 quick settings
+
 For the V36 quick settings test, run from the NOX directory
 
 ```bash

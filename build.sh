@@ -49,26 +49,30 @@ if [[ "${NOX_DPU_COMPOSITOR:-0}" == "1" ]]; then
 fi
 case "${NOX_GPU_PATH:-}" in
     "") ;;
-    gcc|power_gcc|gmu|gfx3d|adreno|smmu|cb0|vm|route|sqe|preflight|submit|resolve|system|mixer|pad|motion|present|zap|write|roq)
+    gcc|power_gcc|gmu|gfx3d|adreno|smmu|cb0|vm|route|sqe|preflight|submit|resolve|desktop|system|mixer|pad|motion|present|zap|write|roq)
         if [[ "${NOX_RPM_GPU_BUS_VOTE_PROBE:-0}" == "1" ]]; then
             echo "error: choose a GPU path or the standalone RPM vote probe" >&2
             exit 2
         fi
-        if [[ "$NOX_GPU_PATH" == sqe || "$NOX_GPU_PATH" == submit || "$NOX_GPU_PATH" == resolve || "$NOX_GPU_PATH" == write || "$NOX_GPU_PATH" == roq || "$NOX_GPU_PATH" == preflight || "$NOX_GPU_PATH" == system || "$NOX_GPU_PATH" == mixer || "$NOX_GPU_PATH" == pad || "$NOX_GPU_PATH" == motion || "$NOX_GPU_PATH" == present || "$NOX_GPU_PATH" == zap ]]; then
+        if [[ "$NOX_GPU_PATH" == sqe || "$NOX_GPU_PATH" == submit || "$NOX_GPU_PATH" == resolve || "$NOX_GPU_PATH" == write || "$NOX_GPU_PATH" == roq || "$NOX_GPU_PATH" == preflight || "$NOX_GPU_PATH" == desktop || "$NOX_GPU_PATH" == system || "$NOX_GPU_PATH" == mixer || "$NOX_GPU_PATH" == pad || "$NOX_GPU_PATH" == motion || "$NOX_GPU_PATH" == present || "$NOX_GPU_PATH" == zap ]]; then
             export NOX_SQE_FILE="$ROOT_DIR/../tapas-mainline-project/staging/firmware/usr/lib/firmware/qcom/a630_sqe.fw"
             echo "413dbae60f122fe682a7c5500cb8788a6c0427b4c0b76abd6b08bb8061a10129  $NOX_SQE_FILE" | sha256sum --check
         fi
-        if [[ "$NOX_GPU_PATH" == preflight || "$NOX_GPU_PATH" == system || "$NOX_GPU_PATH" == mixer || "$NOX_GPU_PATH" == pad || "$NOX_GPU_PATH" == motion || "$NOX_GPU_PATH" == present || "$NOX_GPU_PATH" == zap ]]; then
+        if [[ "$NOX_GPU_PATH" == preflight || "$NOX_GPU_PATH" == desktop || "$NOX_GPU_PATH" == system || "$NOX_GPU_PATH" == mixer || "$NOX_GPU_PATH" == pad || "$NOX_GPU_PATH" == motion || "$NOX_GPU_PATH" == present || "$NOX_GPU_PATH" == zap ]]; then
             zap_dir="$(dirname "$NOX_SQE_FILE")/sm6225/XIAOMI/TAPAS"
             export NOX_ZAP_MDT="$zap_dir/a610_zap.mdt"
             export NOX_ZAP_SEGMENT="$zap_dir/a610_zap.b02"
             echo "9fbae0811e093cb1ae41815e8c9d735b1f29de548267b60e12a8ee6acfe31dd2  $NOX_ZAP_MDT" | sha256sum --check
             echo "84c657996f3ec60a90d0c7223faad9b0700074fe00dc55596e0d3ba69b914d33  $NOX_ZAP_SEGMENT" | sha256sum --check
         fi
+        if [[ "$NOX_GPU_PATH" == desktop ]]; then
+            python3 tools/desktop_font.py
+            export NOX_DESKTOP_FONT="$OUTPUT_DIR/desktop.font"
+        fi
         NOX_RPM_GPU_BUS_VOTE_PROBE=1
         CARGO_ARGS+=(--features "rpm_gpu_${NOX_GPU_PATH}_probe")
         ;;
-    *) echo "error: NOX_GPU_PATH must be gcc, power_gcc, gmu, gfx3d, adreno, smmu, cb0, vm, route, sqe, preflight, submit, resolve, system, mixer, pad, motion, present, zap, write or roq" >&2; exit 2 ;;
+    *) echo "error: NOX_GPU_PATH must be gcc, power_gcc, gmu, gfx3d, adreno, smmu, cb0, vm, route, sqe, preflight, submit, resolve, desktop, system, mixer, pad, motion, present, zap, write or roq" >&2; exit 2 ;;
 esac
 if [[ "${NOX_RPM_GPU_BUS_VOTE_PROBE:-0}" == "1" ]]; then
     if [[ "$TARGET" != "sm6225" ]]; then

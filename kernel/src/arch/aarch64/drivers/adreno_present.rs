@@ -275,7 +275,9 @@ pub mod motion {
         state: impl Frame,
         out: &mut [u32; WORDS * 2],
     ) -> Result<(u32, usize), Error> {
-        let extra = if cfg!(feature = "rpm_gpu_system_probe") {
+        let extra = if cfg!(feature = "rpm_gpu_desktop_probe") {
+            1_000_000
+        } else if cfg!(feature = "rpm_gpu_system_probe") {
             5400
         } else {
             2700
@@ -367,8 +369,9 @@ pub mod motion {
         snapshot: impl Fn(&mut [u32; 1024]),
         read: impl Fn(u64) -> u32,
     ) {
+        #[cfg(not(feature = "rpm_gpu_desktop_probe"))]
         use crate::{arch::aarch64::timer, fb_println};
-        fb_println!("[ .. ] V32 motion 192 frames");
+
         let ring = (base + 0x4000) as *mut u32;
         // CPU owns the pinned 32 KiB ring while the CP is idle. Caches
         // were checked off at ZAP authentication. Publish after DSB only.
@@ -388,48 +391,57 @@ pub mod motion {
                 .all(|(i, &word)| unsafe { core::ptr::read_volatile(at(i)) } == word)
         };
         let mut prev = END;
-        let mut wraps = 0;
-        let freq = timer::ticks_per_sec();
-        let start = timer::current_ticks();
-        for frame in 1..=FRAMES {
-            let tick = timer::current_ticks();
-            match step(d, base, prev, frame, upload, &snapshot, &read) {
-                Ok(target) => {
-                    if target < prev {
-                        wraps += 1;
+        #[cfg(feature = "rpm_gpu_desktop_probe")]
+        super::system::desktop::run(|frame, state| {
+            prev = submit(d, base, prev, frame, state, upload, &snapshot, &read)?;
+            Ok(())
+        });
+        #[cfg(not(feature = "rpm_gpu_desktop_probe"))]
+        {
+            fb_println!("[ .. ] V32 motion 192 frames");
+            let mut wraps = 0;
+            let freq = timer::ticks_per_sec();
+            let start = timer::current_ticks();
+            for frame in 1..=FRAMES {
+                let tick = timer::current_ticks();
+                match step(d, base, prev, frame, upload, &snapshot, &read) {
+                    Ok(target) => {
+                        if target < prev {
+                            wraps += 1;
+                        }
+                        prev = target;
                     }
-                    prev = target;
+                    Err(e) => {
+                        fb_println!("[STOP] Frame {} prev={} {:x?}", frame, prev, e);
+                        return;
+                    }
                 }
-                Err(e) => {
-                    fb_println!("[STOP] Frame {} prev={} {:x?}", frame, prev, e);
-                    return;
+                while timer::current_ticks().wrapping_sub(tick) < freq / 30 {
+                    core::hint::spin_loop();
                 }
             }
-            while timer::current_ticks().wrapping_sub(tick) < freq / 30 {
-                core::hint::spin_loop();
-            }
+            let elapsed = timer::current_ticks()
+                .wrapping_sub(start)
+                .saturating_mul(1000)
+                / freq.max(1);
+            fb_println!("[DONE] V32 motion 192 verified wraps={}", wraps);
+            fb_println!("Elapsed {} ms inc checks. WPTR={}", elapsed, prev);
+            #[cfg(feature = "rpm_gpu_system_probe")]
+            super::system::run(|frame, state| {
+                prev = submit(d, base, prev, frame, state, upload, &snapshot, &read)?;
+                Ok(())
+            });
+            #[cfg(all(feature = "rpm_gpu_mixer_probe", not(feature = "rpm_gpu_system_probe")))]
+            super::mixer::run(|frame, state| {
+                prev = submit(d, base, prev, frame, state, upload, &snapshot, &read)?;
+                Ok(())
+            });
+            #[cfg(all(feature = "rpm_gpu_pad_probe", not(feature = "rpm_gpu_mixer_probe")))]
+            super::pad::run(|frame, state| {
+                prev = submit(d, base, prev, frame, state, upload, &snapshot, &read)?;
+                Ok(())
+            });
         }
-        let elapsed = timer::current_ticks()
-            .wrapping_sub(start)
-            .saturating_mul(1000)
-            / freq.max(1);
-        fb_println!("[DONE] V32 motion 192 verified wraps={}", wraps);
-        fb_println!("Elapsed {} ms inc checks. WPTR={}", elapsed, prev);
-        #[cfg(feature = "rpm_gpu_system_probe")]
-        super::system::run(|frame, state| {
-            prev = submit(d, base, prev, frame, state, upload, &snapshot, &read)?;
-            Ok(())
-        });
-        #[cfg(all(feature = "rpm_gpu_mixer_probe", not(feature = "rpm_gpu_system_probe")))]
-        super::mixer::run(|frame, state| {
-            prev = submit(d, base, prev, frame, state, upload, &snapshot, &read)?;
-            Ok(())
-        });
-        #[cfg(all(feature = "rpm_gpu_pad_probe", not(feature = "rpm_gpu_mixer_probe")))]
-        super::pad::run(|frame, state| {
-            prev = submit(d, base, prev, frame, state, upload, &snapshot, &read)?;
-            Ok(())
-        });
     }
 }
 

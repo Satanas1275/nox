@@ -5,13 +5,16 @@ cd "$(dirname "$0")/.."
 mkdir -p build-output
 rustc --edition=2024 --test tools/adreno_preflight_tests.rs -o build-output/preflight-tests
 build-output/preflight-tests --quiet
-for profile in system mixer pad motion present zap resolve submit write; do
+python3 tools/desktop_font.py
+export NOX_DESKTOP_FONT="$PWD/build-output/desktop.font"
+for profile in desktop system mixer pad motion present zap resolve submit write; do
     args=()
     if [[ $profile != submit ]]; then
         args=(--cfg "feature=\"rpm_gpu_${profile}_probe\"")
     fi
     # rustc does not resolve the Cargo feature chain.
     case "$profile" in
+        desktop) args+=(--cfg 'feature="rpm_gpu_system_probe"') ;&
         system) args+=(--cfg 'feature="rpm_gpu_mixer_probe"') ;&
         mixer) args+=(--cfg 'feature="rpm_gpu_pad_probe"') ;&
         pad) args+=(--cfg 'feature="rpm_gpu_motion_probe"') ;&

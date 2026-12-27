@@ -340,3 +340,8 @@ fn topaz_v2_valid_samples_with_zero_trdy() {
     assert_eq!((v[0], v[12], v[15]), (Some(318), Some(321), Some(318)));
     assert_eq!(v.iter().flatten().count(), 3);
 }
+
+#[cfg(all(not(test), feature = "rpm_gpu_desktop_probe"))]
+pub fn gpu_temperature() -> Option<i16> {
+    temperatures(super::super::registers::mmio::read32).ok()?[15]
+}

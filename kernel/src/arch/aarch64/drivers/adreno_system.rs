@@ -128,7 +128,11 @@ pub fn panel(step: u8, percent: Option<u8>, charging: bool) -> Panel {
     )
 }
 
-#[cfg(not(test))]
+#[cfg(feature = "rpm_gpu_desktop_probe")]
+#[path = "desktop.rs"]
+pub mod desktop;
+
+#[cfg(not(any(test, feature = "rpm_gpu_desktop_probe")))]
 pub fn run(mut render: impl FnMut(u32, Panel) -> Result<(), super::Error>) {
     use crate::{
         arch::aarch64::{
