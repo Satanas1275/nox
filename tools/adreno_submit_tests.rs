@@ -13,6 +13,11 @@ use adreno_hw_plan::*;
 use adreno_submit::*;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+const EXTRA_MODES: usize = if cfg!(feature = "rpm_gpu_write_probe") {
+    0
+} else {
+    5
+};
 const BASE: u64 = 0x700cc000;
 
 #[derive(Default)]
@@ -199,25 +204,28 @@ fn submit_packet() {
 fn submit_good_and_errors() {
     let model = Model::new(0);
     assert_eq!(model.run(), Ok(1));
-    assert_eq!(model.writes.borrow().len(), 36);
-    assert_eq!(&model.writes.borrow()[34..], &[(0x808, 1), (0x807, 12)]);
+    assert_eq!(model.writes.borrow().len(), 36 + EXTRA_MODES);
+    assert_eq!(
+        &model.writes.borrow()[34 + EXTRA_MODES..],
+        &[(0x808, 1), (0x807, 12)]
+    );
     for mode in [1, 2, 7] {
         let m = Model::new(mode);
         assert_eq!(m.run(), Err(Error::Timeout));
         assert_eq!(m.delay.get(), 10001);
-        assert_eq!(m.writes.borrow().len(), 36);
+        assert_eq!(m.writes.borrow().len(), 36 + EXTRA_MODES);
     }
     assert_eq!(Model::new(3).run(), Err(Error::Interrupt(1 << 23)));
     assert_eq!(Model::new(4).run(), Err(Error::UnexpectedShadow(13)));
     let m = Model::new(5);
     assert_eq!(m.run(), Err(Error::Context));
-    assert_eq!(m.writes.borrow().len(), 35);
+    assert_eq!(m.writes.borrow().len(), 35 + EXTRA_MODES);
     assert_eq!(Model::new(6).run(), Err(Error::Route));
 }
 
 #[test]
 fn submit_gates() {
-    for step in 1..=35 {
+    for step in 1..=35 + EXTRA_MODES {
         let m = Model::new(0);
         // Trap range programming follows Linux without readback.
         if (14..=19).contains(&step) {
@@ -239,7 +247,7 @@ fn submit_gates() {
         let m = Model::new(0);
         m.skip_sm.set(bad);
         assert_eq!(m.run(), Err(Error::Route));
-        assert_eq!(m.writes.borrow().len(), 34);
+        assert_eq!(m.writes.borrow().len(), 34 + EXTRA_MODES);
     }
     for offset in [
         0, 0x48, 0x800, 0x804, 0x808, 0x80c, 0x1000, 0x1800, 0x8000, 0x8020, 0x8058,
@@ -414,7 +422,7 @@ fn submit_tile_complete_and_corrupted() {
             },
             &mut pixels,
         );
-        assert_eq!(d.writes.borrow()[36], (CP_RB_WPTR, 323));
+        assert_eq!(d.writes.borrow()[36 + EXTRA_MODES], (CP_RB_WPTR, 323));
         if let Some(i) = bad {
             assert_eq!(r, Err(Error::ResultWord(i, result[i] ^ 1)));
             assert_eq!(pixels, [0; 256]);
@@ -448,7 +456,7 @@ fn submit_tile_refuses_dirty_page_or_fault() {
             &mut pixels,
         );
         assert!(r.is_err());
-        assert_eq!(d.writes.borrow().len(), 36);
+        assert_eq!(d.writes.borrow().len(), 36 + EXTRA_MODES);
         assert_eq!(pixels, [0; 256]);
     }
 }
@@ -745,7 +753,7 @@ fn submit_a2d_validates_every_batch() {
         if let Some((batch, i)) = bad {
             assert!(matches!(r,Err(Error::Blit(_,j,_,_,_)) if i==j));
             assert_eq!(shown.len(), batch);
-            assert_eq!(d.writes.borrow().len(), 43 + batch);
+            assert_eq!(d.writes.borrow().len(), 43 + EXTRA_MODES + batch);
         } else {
             assert_eq!(r, Ok(()));
             assert_eq!(shown, [849, 892, 1078]);
@@ -818,7 +826,7 @@ fn submit_a2d_fence_before_pixels() {
                 Err(Error::Blit(849, 512, 0xff29172b, 0, [0, 0, 849, 0, 0, 0]))
             );
             assert_eq!((reads, shown), (100, 0));
-            assert_eq!(d.writes.borrow().len(), 43);
+            assert_eq!(d.writes.borrow().len(), 43 + EXTRA_MODES);
         }
     }
 }
@@ -1152,5 +1160,34 @@ fn write_probe_bounded_control() {
         );
         assert!(r.is_err());
         assert_eq!(d.gpu(CP_RB_WPTR), if mode == 20 { 658 } else { 665 });
+    }
+}
+
+#[test]
+fn submit_memory_mode_order() {
+    let d = Model::new(0);
+    d.run().unwrap();
+    let writes = d.writes.borrow();
+    let at = writes.iter().position(|&(r, _)| r == 0xe19).unwrap() + 1;
+    if cfg!(feature = "rpm_gpu_write_probe") {
+        assert_eq!(writes[at], (0x8c3, 48));
+    } else {
+        assert_eq!(
+            &writes[at..at + 5],
+            &[
+                (0x8e08, 11),
+                (0xb604, 11),
+                (0xae02, 11),
+                (0xe01, 0xa00000),
+                (0x534, 0)
+            ]
+        );
+        for step in at + 1..=at + 5 {
+            let broken = Model::new(0);
+            broken.drop.set(step);
+            assert!(matches!(broken.run(), Err(Error::Register(..))));
+            assert_eq!(broken.smmu(0x800), 0);
+            assert_eq!(broken.gpu(CP_SQE_CNTL), 0);
+        }
     }
 }

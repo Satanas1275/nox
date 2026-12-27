@@ -3,9 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-submit}" in
-    submit) tag=submit-v21 ;;
+    submit) tag=submit-v22 ;;
     write) tag=write-v20 ;;
-    roq) tag=roq-v20 ;;
+    roq) tag=roq-v21 ;;
     *) echo "Usage: $0 [submit|write|roq]" >&2; exit 2 ;;
 esac
 NOX_GPU_PATH="${1:-submit}" ./build.sh sm6225 release
@@ -33,10 +33,11 @@ assert b"A2D info=" in kernel and b"A610 UCHE ranges" in kernel
 assert b"Solid first=" in kernel and b"Clear RGBA=" in kernel
 assert b"CP controls=" in kernel
 assert (b"V20 RO write probe" in kernel) == (sys.argv[1] == "write-v20")
+assert (b"V22 SM6225 memory modes" in kernel) == (sys.argv[1] != "write-v20")
 assert b"CCU ctrl=" in kernel and b"SP output=" in kernel
 assert b"UCHE TP req=" in kernel and b"TSENS " in kernel
 assert b"Render before CP samples" in kernel and b"CP readback only" in kernel
-assert (b"WARN ROQ2 zero" in kernel) == (sys.argv[1] == "roq-v20")
+assert (b"WARN ROQ2 zero" in kernel) == (sys.argv[1] == "roq-v21")
 PY
 cp build-output/nox-boot.img build-output/nox-boot-rpm-adreno-$tag.img
 cp build-output/nox-kernel-sm6225.elf build-output/nox-kernel-rpm-adreno-$tag.elf

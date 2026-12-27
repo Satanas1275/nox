@@ -84,7 +84,21 @@ pub enum Error {
     Blit(u32, usize, u32, u32, [u32; 6]),
 }
 
+// Linux ubwc_config.c: SM6225 uses UBWC 1.0, highest bank bit 14.
+// a6xx_set_ubwc_config encodes the bank relative to bit 13, with
+// 64-byte minimum accesses. This does not enable compression on the tiles.
+const BANK: u32 = 14 - 13;
+const NC: u32 = (1 << 3) | (BANK << 1) | 1;
+const MEMORY_MODES: [(u32, u32); 5] = [
+    (0x8e08, NC),                      // RB
+    (0xb604, NC),                      // TPL1
+    (0xae02, NC),                      // SP
+    (0xe01, (1 << 23) | (BANK << 21)), // UCHE
+    (0x534, 0),                        // RBBM, four-channel macrotile
+];
+
 pub trait Device {
+    fn report_modes(&self, _old: [u32; 5]) {}
     fn aligned_stats(&self, active: bool) -> (usize, usize, u32);
     fn report_samples(&self, _v: &[u32]) {}
     fn report_rb(&self, _delta: [u32; 12]) {}
@@ -268,6 +282,18 @@ pub fn run_profile(
         0x81 => log("UCHE CLIENT PF read 0x81"),
         got => return Err(Error::Register(CLIENT_PF, got)),
     }
+    if !cfg!(feature = "rpm_gpu_write_probe") {
+        log("V22 SM6225 memory modes");
+        let old = MEMORY_MODES.map(|(reg, _)| d.gpu(reg));
+        d.report_modes(old);
+        for (reg, value) in MEMORY_MODES {
+            d.set_gpu(reg, value);
+            let got = d.gpu(reg);
+            if got != value {
+                return Err(Error::Register(reg, got));
+            }
+        }
+    }
     // A610 address mode, ROQ thresholds, memory pool and AHB error response.
     let ring = RingPlan::new(vm::RING, Some(vm::RESULT), false).unwrap();
     let writes = ring.register_writes();
@@ -416,11 +442,15 @@ pub fn probe(base: u64) {
     };
     use super::adreno_smmu_plan::ADRENO_SMMU_BASE;
     use crate::fb_println;
-    struct Hardware(u64);
+    struct Hardware(u64, core::cell::Cell<[u32; 5]>);
     fn barrier() {
         unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
     }
     impl Device for Hardware {
+        fn report_modes(&self, old: [u32; 5]) {
+            self.1.set(old);
+            fb_println!("NC before {:x?}", old);
+        }
         fn aligned_stats(&self, active: bool) -> (usize, usize, u32) {
             let addr = self.0 + 0x9000; // allocation + 0xc000
             let ctr: u64;
@@ -539,7 +569,7 @@ pub fn probe(base: u64) {
         }
     }
     super::topaz::thermal_summary("before");
-    let d = Hardware(base + 0x3000);
+    let d = Hardware(base + 0x3000, core::cell::Cell::new([0; 5]));
     let result = run(&d, base, |stage| fb_println!("[ .. ] {}", stage));
     match result {
         Ok(n) => {
@@ -573,12 +603,19 @@ pub fn probe(base: u64) {
                         fb_println!("[ .. ] V20 RO write probe page 0x40040000");
                         fb_println!("Expected SMMU stop. No retry");
                     } else {
-                        fb_println!("[ .. ] V21 SYSMEM SCALE");
+                        fb_println!("[ .. ] V22 SYSMEM SCALE");
                     }
                     if !a2d::setup_counters(&d) {
                         fb_println!("[WARN] RB CCU or UCHE counters unconfirmed");
                     }
-                    match a2d::draw(&d, base, snapshot, show, |s| fb_println!("[ .. ] {}", s)) {
+                    let draw = a2d::draw(&d, base, snapshot, show, |s| fb_println!("[ .. ] {}", s));
+                    if !cfg!(feature = "rpm_gpu_write_probe") {
+                        fb_println!("NC RB TP SP UCHE RBBM old {:x?}", d.1.get());
+                        if live(&d, base).is_ok() && d.gpu(STATUS) & !1 == 0 {
+                            fb_println!("NC final {:x?}", MEMORY_MODES.map(|(reg, _)| d.gpu(reg)));
+                        }
+                    }
+                    match draw {
                         Ok(()) => fb_println!("[DONE] A2D O and X verified. CPU display copy"),
                         Err(Error::Blit(t, i, w, v, [nz, matched, fence, center, last, seed])) => {
                             fb_println!("A2D nonzero={} match={} fence={}", nz, matched, fence);
