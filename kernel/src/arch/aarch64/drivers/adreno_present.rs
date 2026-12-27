@@ -410,7 +410,12 @@ pub mod motion {
             / freq.max(1);
         fb_println!("[DONE] V32 motion 192 verified wraps={}", wraps);
         fb_println!("Elapsed {} ms inc checks. WPTR={}", elapsed, prev);
-        #[cfg(feature = "rpm_gpu_mixer_probe")]
+        #[cfg(feature = "rpm_gpu_system_probe")]
+        super::system::run(|frame, state| {
+            prev = submit(d, base, prev, frame, state, upload, &snapshot, &read)?;
+            Ok(())
+        });
+        #[cfg(all(feature = "rpm_gpu_mixer_probe", not(feature = "rpm_gpu_system_probe")))]
         super::mixer::run(|frame, state| {
             prev = submit(d, base, prev, frame, state, upload, &snapshot, &read)?;
             Ok(())
@@ -430,3 +435,7 @@ pub mod pad;
 #[cfg(feature = "rpm_gpu_mixer_probe")]
 #[path = "adreno_mixer.rs"]
 pub mod mixer;
+
+#[cfg(feature = "rpm_gpu_system_probe")]
+#[path = "adreno_system.rs"]
+pub mod system;

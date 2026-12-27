@@ -77,7 +77,7 @@ impl Controls {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Rect(u32, u32, u32, u32, u32);
+pub(super) struct Rect(pub u32, pub u32, pub u32, pub u32, pub u32);
 impl Mixer {
     pub fn color(self) -> u32 {
         u32::from_be_bytes([255, self.rgb[0], self.rgb[1], self.rgb[2]])
@@ -125,8 +125,19 @@ impl Mixer {
 
 impl Frame for Mixer {
     fn encode(self, buf: &mut [u32], sequence: u32) -> Result<(), EncodeError> {
+        Panel(self.layout()).encode(buf, sequence)
+    }
+    fn verify(self, read: &impl Fn(u64) -> u32) -> Result<(), Error> {
+        Panel(self.layout()).verify(read)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Panel(pub(super) [Rect; 23]);
+impl Frame for Panel {
+    fn encode(self, buf: &mut [u32], sequence: u32) -> Result<(), EncodeError> {
         let mut e = Encoder::new(buf);
-        let rects = self.layout();
+        let rects = self.0;
         for field in 0..2 {
             let addr = vm::MIX_IOVA + ((Y + field) * STRIDE + X) * 4 - vm::MIX_FIRST * 4096;
             let offset = (addr & 255) / 4;
@@ -155,7 +166,7 @@ impl Frame for Mixer {
         Ok(())
     }
     fn verify(self, read: &impl Fn(u64) -> u32) -> Result<(), Error> {
-        let rects = self.layout();
+        let rects = self.0;
         let mut row = [SURROUND; W as usize + 8];
         for y in Y - 4..Y + H + 4 {
             row.fill(SURROUND);
@@ -176,7 +187,7 @@ impl Frame for Mixer {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "rpm_gpu_system_probe")))]
 pub fn run(mut render: impl FnMut(u32, Mixer) -> Result<(), Error>) {
     use crate::{
         arch::aarch64::{

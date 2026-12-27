@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-submit}" in
+    system) tag=system-v35 ;;
     mixer) tag=mixer-v34 ;;
     pad) tag=pad-v33 ;;
     motion) tag=motion-v32 ;;
@@ -12,7 +13,7 @@ case "${1:-submit}" in
     submit) tag=submit-v24 ;;
     write) tag=write-v20 ;;
     roq) tag=roq-v23 ;;
-    *) echo "Usage: $0 [submit|resolve|mixer|pad|motion|present|zap|write|roq]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [submit|resolve|system|mixer|pad|motion|present|zap|write|roq]" >&2; exit 2 ;;
 esac
 NOX_GPU_PATH="${1:-submit}" ./build.sh sm6225 release
 python3 -I - "$tag" <<'PY'
@@ -35,7 +36,11 @@ mixer = sys.argv[1] == "mixer-v34"
 assert (b"V34 mixer" in kernel) == mixer
 pad = sys.argv[1] == "pad-v33"
 assert (b"V33 touch" in kernel) == pad
-motion = mixer or pad or sys.argv[1] == "motion-v32"
+system = sys.argv[1] == "system-v35"
+assert (b"V35 system" in kernel) == system
+assert kernel == Path("build-output/kernel-with-header.bin").read_bytes()
+assert raw[12:16] == bytes(4) and not any(raw[4096+size:])
+motion = system or mixer or pad or sys.argv[1] == "motion-v32"
 assert (b"V32 motion" in kernel) == motion
 present = motion or sys.argv[1] == "present-v31"
 assert (b"V31 GPU scanout" in kernel) == present

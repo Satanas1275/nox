@@ -348,3 +348,38 @@ pub fn mixer_value(color:u32,channel:usize){
     }
     unsafe{core::arch::asm!("dsb sy");}
 }
+
+#[cfg(feature="rpm_gpu_system_probe")]
+pub fn system_screen() {
+    let mut c = CONSOLE.lock();
+    c.fill_rect(0,TEXT_TOP,WIDTH,HEIGHT-TEXT_TOP,BACKGROUND);
+    c.label(60,410,3,CYAN,"NOX  /  SYSTEM   +   ADRENO 610");
+    c.label(60,492,7,WHITE,"Quick settings");
+    c.label(60,604,3,MUTED,"BATTERY");
+    c.label(60,1040,3,CYAN,"BRIGHTNESS");
+    c.label(854,1040,3,CYAN,"POWER");
+    c.label(60,1410,3,MUTED,"Tap - or +  /  Drag from 5% to 80%");
+    c.label(60,1550,3,WHITE,"POWER BUS   /   READ ONLY");
+    c.x=MARGIN;
+    c.y=1910;
+    unsafe { core::arch::asm!("dsb sy"); }
+}
+
+#[cfg(feature="rpm_gpu_system_probe")]
+pub fn system_line(y:usize,scale:usize,color:u32,args:fmt::Arguments<'_>) {
+    struct Line<'a>(&'a mut Console,usize,usize,usize,u32);
+    impl Write for Line<'_> {
+        fn write_str(&mut self,text:&str)->fmt::Result {
+            for b in text.bytes(){
+                if self.1+8*self.3>1020 {break}
+                self.0.glyph(b,self.1,self.2,self.3,self.4);
+                self.1+=8*self.3;
+            }
+            Ok(())
+        }
+    }
+    let mut c=CONSOLE.lock();
+    c.fill_rect(60,y,960,scale*8,BACKGROUND);
+    let _=Line(&mut c,60,y,scale,color).write_fmt(args);
+    unsafe { core::arch::asm!("dsb sy"); }
+}

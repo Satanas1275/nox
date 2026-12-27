@@ -1140,13 +1140,32 @@ origin, fractional coordinate bits, and panel clamping.
 
 ### Xiaomi Topaz
 
-The generic `mkbootimg` output was rejected by this device's ABL. `build.sh`
-therefore uses `mkboot_ref.py` to retain a known-good v4 reference header while
-replacing the kernel payload and size. By default it expects:
+The default build creates a Topaz Android v4 header directly. Its only
+payload is the compressed NOX ARM64 kernel. Neither the build nor the
+temporary boot requires U-Boot. The installed boot chain stays intact.
 
-```text
-../u-boot/topaz-u-boot.img
+For the V35 quick settings test, run from the NOX directory
+
+```bash
+./tools/build_submit.sh system
+fastboot boot build-output/nox-boot-rpm-adreno-system-v35.img
 ```
+
+After the motion test the touchscreen is active for 90 seconds. Adreno
+draws the buttons, slider and battery icon into scanout, with pixel
+verification. The CPU draws the labels and telemetry. A tap on minus or
+plus changes the requested panel level by five percentage points. Drag
+the slider for 5–80%. The 15% preset is unmeasured. DSI SENT means DSI0
+completed a high-speed DCS 0x51 transfer. Verify visually on Topaz.
+A DSI error locks further transfers until reboot. The last requested
+level can persist until the panel resets.
+
+SE1 reads SM5602 charge level, voltage and signed current (negative
+during discharge) and BQ25890 input and charge status once per second.
+Raw register values are hexadecimal. Missing or invalid readings show
+as unavailable. Charger configuration and charge pumps are untouched.
+No SIM or removable storage is required. Run `./tools/test_adreno_submit.sh`
+for the host simulations.
 
 Set `BOOT_REF` to use another working Topaz v4 image:
 

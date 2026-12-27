@@ -2063,3 +2063,26 @@ fn mixer_packets_match_screen_across_wraps() {
             .is_err()
     );
 }
+
+#[cfg(feature = "rpm_gpu_system_probe")]
+#[test]
+fn system_brightness_and_power_match_scanout() {
+    use present::{Frame, motion, system};
+    let mut screen = vec![0xff0b1018; 1080 * 1284];
+    let mut prev = 1926;
+    for step in 1..=16 {
+        let percent = [None, Some(0), Some(9), Some(100)][step as usize % 4];
+        let panel = system::panel(step, percent, step % 2 == 0);
+        let seq = 192 + u32::from(step);
+        let mut words = [0; 1284];
+        let (target, len) = motion::prepare(prev, seq, panel, &mut words).unwrap();
+        for field in 0..2 {
+            let at = len - 642 + field * 321;
+            decode_at(&words[at..at + 321], field, seq * 2 + field as u32, &mut screen, 60);
+        }
+        panel.verify(&|pa| screen[((pa - 0x5c000000) / 4) as usize]).unwrap();
+        let thumb = 220 + usize::from(step - 1) * 448 / 15;
+        assert_eq!(screen[1170 * 1080 + thumb], 0xffffc568);
+        prev = target;
+    }
+}

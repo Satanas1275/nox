@@ -1,0 +1,335 @@
+//! Interactive system controls over the verified two-field A2D surface.
+use super::mixer::{Panel, Rect};
+#[cfg(test)]
+use crate::focaltech::Contact;
+#[cfg(not(test))]
+use crate::input::focaltech::Contact;
+
+#[path = "topaz_backlight.rs"]
+mod backlight;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Gauge {
+    percent: u8,
+    mv: i32,
+    ma: i32,
+}
+
+// sm5602_fg.c, sm6225-xiaomi-common.dtsi: rsns=0 selects 5 milliohms.
+fn gauge([soc, v, i]: [u16; 3]) -> Option<Gauge> {
+    let signed = |word: u16| if word & 0x8000 != 0 { -1 } else { 1 };
+    let mv = 2700 + signed(v) * i32::from(v & 0x7fff) * 1800 / 19622;
+    let ma = signed(i) * (i32::from(i & 0x7fff) * 1000 / 4088) * 2;
+    if [soc, v, i] == [0; 3] || soc > 100 * 256 || !(2000..=4700).contains(&mv) || i == 0xffff {
+        return None;
+    }
+    Some(Gauge {
+        percent: (soc >> 8) as u8,
+        mv,
+        ma,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Charge {
+    online: bool,
+    phase: u8,
+}
+fn charger([id, status]: [u8; 2]) -> Option<Charge> {
+    if !matches!((id >> 3) & 7, 1 | 3) || status == 0xff {
+        return None;
+    }
+    Some(Charge {
+        online: status & 4 != 0,
+        phase: (status >> 3) & 3,
+    })
+}
+
+#[derive(Default)]
+struct Gesture {
+    held: bool,
+    dragging: Option<u8>,
+}
+impl Gesture {
+    fn update(&mut self, contacts: &[Contact], step: u8) -> Option<u8> {
+        let fresh = !self.held;
+        self.held = !contacts.is_empty();
+        let [p] = contacts else {
+            self.dragging = None;
+            return None;
+        };
+        let x = u32::from(p.x).wrapping_sub(60);
+        if !(1120..1280).contains(&p.y) || x >= 960 {
+            self.dragging = None;
+            return None;
+        }
+        if fresh {
+            self.dragging = (128..640).contains(&x).then_some(p.id);
+            match x {
+                0..=127 => return Some(step.saturating_sub(1).max(1)),
+                640..=767 => return Some((step + 1).min(backlight::STEPS)),
+                _ => {}
+            }
+        }
+        if self.dragging != Some(p.id) {
+            self.dragging = None;
+            return None;
+        }
+        Some((1 + (x.saturating_sub(160).min(448) * 15 + 224) / 448) as u8)
+    }
+}
+
+pub fn panel(step: u8, percent: Option<u8>, charging: bool) -> Panel {
+    const WHITE: u32 = 0xffeef4ff;
+    const BASE: u32 = 0xff131c29;
+    const DARK: u32 = 0xff0d1521;
+    const RAIL: u32 = 0xff334558;
+    const SUN: u32 = 0xffffc568;
+    let level = percent.unwrap_or(0).min(100) as u32;
+    let tint = match percent {
+        None => RAIL,
+        Some(0..=15) => 0xffff647c,
+        _ => 0xff40e0b0,
+    };
+    let x = 160 + (u32::from(step.clamp(1, 16)) - 1) * 448 / 15;
+    Panel([
+        Rect(0, 0, 960, 160, BASE),
+        Rect(12, 24, 104, 112, DARK),
+        Rect(38, 74, 52, 12, WHITE),
+        Rect(652, 24, 104, 112, DARK),
+        Rect(678, 74, 52, 12, WHITE),
+        Rect(698, 54, 12, 52, WHITE),
+        Rect(152, 72, 464, 16, RAIL),
+        Rect(152, 72, x - 152, 16, SUN),
+        Rect(266, 66, 4, 28, BASE),
+        Rect(382, 66, 4, 28, BASE),
+        Rect(498, 66, 4, 28, BASE),
+        Rect(x - 18, 40, 36, 80, WHITE),
+        Rect(x - 12, 46, 24, 68, SUN),
+        Rect(x - 2, 66, 4, 28, DARK),
+        Rect(776, 20, 2, 120, RAIL),
+        Rect(806, 46, 120, 68, WHITE),
+        Rect(812, 52, 108, 56, DARK),
+        Rect(926, 68, 8, 24, WHITE),
+        Rect(
+            816,
+            56,
+            level.max(1),
+            48,
+            if level == 0 { DARK } else { tint },
+        ),
+        Rect(840, 56, 2, 48, DARK),
+        Rect(866, 56, 2, 48, DARK),
+        Rect(890, 56, 2, 48, DARK),
+        Rect(838, 128, 56, 6, if charging { SUN } else { RAIL }),
+    ])
+}
+
+#[cfg(not(test))]
+pub fn run(mut render: impl FnMut(u32, Panel) -> Result<(), super::Error>) {
+    use crate::{
+        arch::aarch64::{
+            drivers::{
+                fb_console as ui,
+                touch::{self, power_bus},
+            },
+            timer,
+        },
+        fb_println,
+        input::focaltech::MAX_CONTACTS,
+    };
+    fb_println!("[ .. ] V35 system");
+    if let Err(e) = touch::initialize() {
+        fb_println!("[STOP] FT {:?}", e);
+        return;
+    }
+    ui::system_screen();
+    let bus = power_bus::initialize();
+    if let Err(e) = bus {
+        ui::system_line(1640, 3, ui::RED, format_args!("SE1 {:?}", e));
+    }
+    let mut contacts = [Contact { id: 0, x: 0, y: 0 }; MAX_CONTACTS];
+    let mut gesture = Gesture::default();
+    let mut step = 3; // stock init DBV 307. No command until the first gesture.
+    let mut sent = false;
+    let mut fault = None;
+    let mut gauge_value = None;
+    let mut charge = None;
+    let mut previous = None;
+    let mut frames = 0;
+    let freq = timer::ticks_per_sec();
+    let start = timer::current_ticks();
+    let mut next = 0;
+    for _ in 0..2700 {
+        let tick = timer::current_ticks();
+        let elapsed = tick.wrapping_sub(start);
+        if elapsed >= freq * 90 {
+            break;
+        }
+        if elapsed >= next {
+            next = elapsed + freq;
+            if bus.is_ok() {
+                let fg = power_bus::gauge();
+                let bq = power_bus::charger();
+                gauge_value = fg.ok().and_then(gauge);
+                charge = bq.ok().and_then(charger);
+                ui::system_line(1640, 2, ui::MUTED, format_args!("SM5602 {:x?}", fg));
+                ui::system_line(1680, 2, ui::MUTED, format_args!("BQ25890 {:x?}", bq));
+            }
+            if let Some(g) = gauge_value {
+                ui::system_line(664, 7, ui::WHITE, format_args!("{}%", g.percent));
+                ui::system_line(
+                    780,
+                    4,
+                    ui::CYAN,
+                    format_args!("{} MV   {:+} MA", g.mv, g.ma),
+                );
+            } else {
+                ui::system_line(664, 7, ui::MUTED, format_args!("--%"));
+                ui::system_line(780, 4, ui::MUTED, format_args!("GAUGE UNAVAILABLE"));
+            }
+            if let Some(c) = charge {
+                let phase = ["IDLE", "PRECHARGE", "CHARGING", "COMPLETE"][c.phase as usize];
+                ui::system_line(
+                    874,
+                    3,
+                    ui::WHITE,
+                    format_args!(
+                        "INPUT {}   /   {}",
+                        if c.online { "OK" } else { "OFF" },
+                        phase
+                    ),
+                );
+            } else {
+                ui::system_line(874, 3, ui::MUTED, format_args!("CHARGER UNAVAILABLE"));
+            }
+            ui::system_line(
+                1790,
+                2,
+                ui::CYAN,
+                format_args!("{} S LEFT   /   {} GPU FRAMES", 90 - elapsed / freq, frames),
+            );
+        }
+        let count = match touch::poll(&mut contacts) {
+            Ok(n) => n,
+            Err(e) => {
+                fb_println!("[STOP] Touch {:?}", e);
+                return;
+            }
+        };
+        if let Some(request) = gesture.update(&contacts[..count], step) {
+            if fault.is_none() && (!sent || request != step) {
+                match backlight::set(request) {
+                    Ok(()) => {
+                        sent = true;
+                        step = request;
+                    }
+                    Err(e) => {
+                        fault = Some(e);
+                        ui::system_line(1330, 3, ui::RED, format_args!("DSI {:?} / LOCKED", e));
+                    }
+                }
+            }
+        }
+        let view = (
+            step,
+            gauge_value.map(|g| g.percent),
+            charge.is_some_and(|c| matches!(c.phase, 1 | 2)),
+            sent,
+        );
+        if previous != Some(view) {
+            if let Err(e) = render(
+                super::motion::FRAMES + frames + 1,
+                panel(step, view.1, view.2),
+            ) {
+                fb_println!("[STOP] System GPU {:x?}", e);
+                return;
+            }
+            frames += 1;
+            previous = Some(view);
+            if fault.is_none() {
+                ui::system_line(
+                    1330,
+                    3,
+                    ui::WHITE,
+                    format_args!(
+                        "{}%   /   {}",
+                        step * 5,
+                        if sent { "DSI SENT" } else { "PRESET ONLY" }
+                    ),
+                );
+            }
+        }
+        while timer::current_ticks().wrapping_sub(tick) < freq / 30 {
+            core::hint::spin_loop();
+        }
+    }
+    ui::system_line(
+        1790,
+        2,
+        ui::CYAN,
+        format_args!("TEST COMPLETE   /   {} GPU FRAMES", frames),
+    );
+    fb_println!("[DONE] V35 system, reboot to fastboot");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn power_decoding() {
+        assert_eq!(
+            gauge([0x4b80, 19622, 4088]),
+            Some(Gauge {
+                percent: 75,
+                mv: 4500,
+                ma: 2000
+            })
+        );
+        assert_eq!(
+            gauge([0, 0x8000 | 2181, 0x8000 | 4088]),
+            Some(Gauge {
+                percent: 0,
+                mv: 2500,
+                ma: -2000
+            })
+        );
+        assert_eq!(gauge([0xffff; 3]), None);
+        assert_eq!(gauge([0; 3]), None);
+        assert_eq!(gauge([101 * 256, 9000, 0]), None);
+        assert_eq!(
+            charger([0x18, 0x54]),
+            Some(Charge {
+                online: true,
+                phase: 2
+            })
+        );
+        assert_eq!(
+            charger([8, 0]),
+            Some(Charge {
+                online: false,
+                phase: 0
+            })
+        );
+        assert_eq!(charger([0xff; 2]), None);
+    }
+    #[test]
+    fn gestures_require_lift_after_outside_or_second_finger() {
+        let mut g = Gesture::default();
+        let p = |x| Contact { id: 1, x, y: 1200 };
+        assert_eq!(g.update(&[p(790)], 3), Some(4));
+        assert_eq!(g.update(&[p(790)], 4), None);
+        g.update(&[], 4);
+        assert_eq!(g.update(&[p(210)], 4), Some(1));
+        assert_eq!(g.update(&[p(668)], 1), Some(16));
+        assert_eq!(g.update(&[Contact { id: 2, ..p(444) }], 16), None);
+        assert_eq!(g.update(&[p(555)], 16), None);
+        g.update(&[], 16);
+        assert_eq!(g.update(&[p(668)], 1), Some(16));
+        assert_eq!(g.update(&[p(555), p(533)], 16), None);
+        assert_eq!(g.update(&[p(330)], 16), None);
+        g.update(&[], 16);
+        assert_eq!(g.update(&[p(22)], 16), None);
+        assert_eq!(g.update(&[p(330)], 16), None);
+    }
+}
