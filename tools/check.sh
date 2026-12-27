@@ -5,6 +5,15 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
 mkdir -p build-output
 
+rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/topaz.rs -o build-output/topaz-tests
+build-output/topaz-tests
+for driver in qrtr qmi; do
+    rustc --edition=2024 --test "kernel/src/arch/aarch64/drivers/$driver.rs" -o "build-output/$driver-tests"
+    "build-output/$driver-tests"
+done
+rustc --edition=2024 tools/qmi_decode.rs -o build-output/qmi-decode
+printf "1A:06:08:00:10:0F:18:03\n" | build-output/qmi-decode proximity | grep -Fx "near=false distance=15 accuracy=3"
+
 printf '\n== ELF64 parser tests ==\n'
 rustc --edition=2024 --test kernel/src/elf.rs \
   -o build-output/nox-elf-tests

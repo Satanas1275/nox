@@ -223,6 +223,11 @@ pub unsafe extern "C" fn kernel_init(dtb_ptr: u64, cpu_id: u64) -> ! {
         fb_println!("[ OK ] Heap: {} / {} MiB free", heap_free >> 20, heap_total >> 20);
         fb_console::set_color(fb_console::WHITE);
 
+        #[cfg(feature = "topaz_inventory")]
+        if cfg!(feature = "topaz_inventory") {
+            arch::aarch64::drivers::topaz::probe();
+        }
+
         #[cfg(feature = "gfx_test")]
         {
             const INIT_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nox-init.elf"));

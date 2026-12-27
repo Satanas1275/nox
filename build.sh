@@ -34,6 +34,7 @@ if [[ "$TARGET" == "sm6225_gfxtest" ]]; then
     KERNEL_FEATURE="gfx_test"
 fi
 CARGO_ARGS=(build --target aarch64-unknown-none-softfloat -p nox-kernel --features "$KERNEL_FEATURE")
+BASE_ARG_COUNT=${#CARGO_ARGS[@]}
 INIT_ARGS=(build --target aarch64-unknown-none-softfloat -p nox-init)
 if [[ "${NOX_DPU_COMPOSITOR:-0}" == "1" ]]; then
     if [[ "$TARGET" != "sm6225" ]]; then
@@ -169,6 +170,7 @@ if [[ "${NOX_SCM_PROBE:-0}" == "1" ]]; then
     CARGO_ARGS+=(--features scm_probe)
 fi
 if [[ "$PROFILE" == "release" ]]; then
+    BASE_ARG_COUNT=$((BASE_ARG_COUNT+1))
     CARGO_ARGS+=(--release)
     INIT_ARGS+=(--release)
 fi
@@ -212,6 +214,14 @@ if [[ "${NOX_DPU_FLIP:-0}" == "1" || "${NOX_DPU_OVERLAY:-0}" == "1" ]]; then
 fi
 if [[ "${NOX_DPU_OVERLAY:-0}" == "1" ]]; then
     CARGO_ARGS+=(--features dpu_overlay)
+fi
+
+if [[ "${NOX_TOPAZ_INVENTORY:-0}" == 1 ]]; then
+    if [[ "$TARGET" != sm6225 || "${#CARGO_ARGS[@]}" != "$BASE_ARG_COUNT" ]]; then
+        echo "Inventory needs standalone sm6225" >&2
+        exit 2
+    fi
+    CARGO_ARGS+=(--features topaz_inventory)
 fi
 
 echo "[0/5] Building freestanding userspace init..."

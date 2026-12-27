@@ -7,6 +7,8 @@ hardware documentation.
 
 ## Current status
 
+See [Topaz hardware inventory](TOPAZ-INVENTORY.md) for the standalone SMEM and TSENS probe, Linux QRTR reference tool and offline sensor decoders.
+
 This is an early kernel, **not a complete operating system yet**.
 
 ### Verified

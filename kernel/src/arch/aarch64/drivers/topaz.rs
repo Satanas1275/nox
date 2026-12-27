@@ -1,0 +1,269 @@
+//! SM6225 read-only inventory. Layouts from Linux sm6225.dtsi, tsens-v2.c,
+//! soc/qcom/smem.c and rpmsg/qcom_glink_smem.c. No locks or FIFO accesses.
+const SROT: u64 = 0x04410000;
+const TM: u64 = SROT + 4096;
+const SMEM: u64 = 0x46000000;
+const TOC: u64 = 0x200000 - 4096;
+const ZONES: [&str; 16] = [
+    "MAPSS", "CDSP-HVX", "WLAN", "CAMERA", "VIDEO", "MODEM1", "CPU4", "CPU5", "CPU6", "CPU7",
+    "CPU45", "CPU67", "CPU0123", "MODEM0", "DISPLAY", "GPU",
+];
+
+#[derive(Debug, PartialEq)]
+enum Error {
+    Version,
+    Disabled,
+    RawCode,
+    NotReady,
+    Changed,
+    Table,
+    Bounds,
+    Header,
+    Entry,
+    Duplicate,
+}
+fn temperatures(read: impl Fn(u64) -> u32) -> Result<[Option<i16>; 16], Error> {
+    if read(SROT) >> 28 != 2 {
+        return Err(Error::Version);
+    }
+    let ctrl = read(SROT + 4);
+    if ctrl & 3 != 1 {
+        return Err(Error::Disabled);
+    }
+    if ctrl & (1 << 21) == 0 {
+        return Err(Error::RawCode);
+    }
+    if read(TM + 0xe4) & 1 == 0 {
+        return Err(Error::NotReady);
+    }
+    let values = core::array::from_fn(|i| {
+        if ctrl & (8 << i) == 0 {
+            return None;
+        }
+        let v = read(TM + 0xa0 + 4 * i as u64);
+        let t = ((v << 20) as i32 >> 20) as i16;
+        (v & (1 << 21) != 0 && (-400..=1500).contains(&t)).then_some(t)
+    });
+    if read(SROT + 4) != ctrl {
+        return Err(Error::Changed);
+    }
+    Ok(values)
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct Link {
+    items: u32,
+    bytes: [u32; 3],
+}
+fn link(read: impl Fn(u64) -> u32, pid: u16) -> Result<Option<Link>, Error> {
+    let table = |i| read(SMEM + TOC + i);
+    if table(0) != u32::from_le_bytes(*b"$TOC") || table(4) != 1 {
+        return Err(Error::Table);
+    }
+    let n = table(8) as u64;
+    if n > (4096 - 32) / 48 {
+        return Err(Error::Bounds);
+    }
+    let mut found = None;
+    for i in 0..n {
+        let p = 32 + 48 * i;
+        let hosts = table(p + 12);
+        if hosts != pid as u32 && hosts != (pid as u32) << 16 {
+            continue;
+        }
+        let base = table(p) as u64;
+        let len = table(p + 4) as u64;
+        if len == 0 {
+            continue;
+        }
+        if base < 4096 || base % 4096 != 0 || len < 32 || base + len > TOC {
+            return Err(Error::Bounds);
+        }
+        if found.replace((base, len, hosts)).is_some() {
+            return Err(Error::Duplicate);
+        }
+    }
+    let Some((base, len, hosts)) = found else {
+        return Ok(None);
+    };
+    let word = |i| read(SMEM + base + i);
+    if word(0) != u32::from_le_bytes(*b"$PRT") || word(4) != hosts || word(8) as u64 != len {
+        return Err(Error::Header);
+    }
+    let end = word(12) as u64;
+    let cached = word(16) as u64;
+    if end < 32 || end > cached || cached > len {
+        return Err(Error::Bounds);
+    }
+    let mut pos = 32;
+    let mut info = Link::default();
+    while pos < end {
+        if pos + 16 > end || pos % 4 != 0 || info.items >= 1024 {
+            return Err(Error::Bounds);
+        }
+        let id = word(pos);
+        let size = word(pos + 4);
+        let padding = word(pos + 8);
+        let tail = padding & 0xffff;
+        if id & 0xffff != 0xa5a5 || size <= tail {
+            return Err(Error::Entry);
+        }
+        pos += 16 + (padding >> 16) as u64 + size as u64;
+        if pos > end {
+            return Err(Error::Bounds);
+        }
+        if let Some(slot) = info.bytes.get_mut(((id >> 16).wrapping_sub(478)) as usize) {
+            if *slot != 0 {
+                return Err(Error::Duplicate);
+            }
+            *slot = size - tail;
+        }
+        info.items += 1;
+    }
+    if word(12) as u64 != end || word(16) as u64 != cached {
+        return Err(Error::Changed);
+    }
+    Ok(Some(info))
+}
+
+#[cfg(not(test))]
+pub fn probe() -> ! {
+    use super::super::{registers::mmio::read32, timer};
+    use crate::fb_println;
+    fb_println!("[ .. ] Topaz inventory V1 SMEM metadata only");
+    for (pid, name) in [(1, "MODEM"), (2, "ADSP"), (5, "CDSP")] {
+        fb_println!("[ RD ] {} PID {}", name, pid);
+        match link(read32, pid) {
+            Ok(Some(l)) => fb_println!("Items {} GLINK desc/tx/rx bytes {:?}", l.items, l.bytes),
+            Ok(None) => fb_println!("No private partition"),
+            Err(e) => fb_println!("SMEM {:?}", e),
+        }
+    }
+    fb_println!("[ RD ] TSENS SROT");
+    fb_println!(
+        "Version {:#x} control {:#x}",
+        read32(SROT),
+        read32(SROT + 4)
+    );
+    let mut ranges = [None::<(i16, i16, u32)>; 16];
+    for i in 0..20 {
+        match temperatures(read32) {
+            Ok(values) => {
+                for (range, value) in ranges.iter_mut().zip(values) {
+                    if let Some(t) = value {
+                        let (lo, hi, n) = range.unwrap_or((t, t, 0));
+                        *range = Some((lo.min(t), hi.max(t), n + 1));
+                    }
+                }
+            }
+            Err(Error::NotReady) if i < 19 => {}
+            Err(e) => {
+                fb_println!("TSENS {:?}", e);
+                break;
+            }
+        }
+        timer::busy_wait_us(100000);
+    }
+    fb_println!("Zone min/max in tenths of C, valid samples");
+    for (name, range) in ZONES.into_iter().zip(ranges) {
+        match range {
+            Some((lo, hi, n)) => fb_println!("{} {} / {} N={}", name, lo, hi, n),
+            None => fb_println!("{} unavailable", name),
+        }
+    }
+    fb_println!("[DONE] Inventory ended. Reboot to fastboot");
+    loop {
+        unsafe { core::arch::asm!("wfi") }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn signed_and_invalid() {
+        assert_eq!(ZONES[15], "GPU");
+        let v = temperatures(|a| match a - SROT {
+            0 => 2 << 28,
+            4 => (1 << 21) | 1 | (15 << 3),
+            0x10e4 => 1,
+            0x10a0 => 0x200fff,
+            0x10a4 => 0x200190,
+            0x10a8 => 0x200800,
+            0x10ac => 33,
+            _ => panic!(),
+        })
+        .unwrap();
+        assert_eq!(&v[..4], &[Some(-1), Some(400), None, None]);
+    }
+    #[test]
+    fn no_inactive_tm() {
+        for (c, e) in [
+            (0, Error::Disabled),
+            (3, Error::Disabled),
+            (1, Error::RawCode),
+        ] {
+            assert_eq!(
+                temperatures(|a| match a - SROT {
+                    0 => 2 << 28,
+                    4 => c,
+                    _ => panic!(),
+                }),
+                Err(e)
+            );
+        }
+    }
+    fn fixture(a: u64) -> u32 {
+        match a - SMEM {
+            TOC => u32::from_le_bytes(*b"$TOC"),
+            x if x > TOC => match x - TOC {
+                4 | 8 => 1,
+                32 | 36 => 4096,
+                44 => 1 << 16,
+                _ => panic!(),
+            },
+            4096 => u32::from_le_bytes(*b"$PRT"),
+            4100 => 1 << 16,
+            4104 | 4112 => 4096,
+            4108 => 80,
+            4128 => (478 << 16) | 0xa5a5,
+            4132 => 32,
+            4136 => 0,
+            _ => panic!("unexpected read {a:x}"),
+        }
+    }
+    #[test]
+    fn descriptor_only() {
+        assert_eq!(
+            link(fixture, 1),
+            Ok(Some(Link {
+                items: 1,
+                bytes: [32, 0, 0]
+            }))
+        );
+        assert_eq!(link(fixture, 2), Ok(None));
+    }
+    #[test]
+    fn reject_bad_metadata() {
+        for (offset, value, e) in [
+            (TOC + 8, 85, Error::Bounds),
+            (TOC + 32, u32::MAX, Error::Bounds),
+            (4108, 4097, Error::Bounds),
+            (4128, 0, Error::Entry),
+            (4132, u32::MAX, Error::Bounds),
+            (4136, 32, Error::Entry),
+        ] {
+            assert_eq!(
+                link(
+                    |a| if a == SMEM + offset {
+                        value
+                    } else {
+                        fixture(a)
+                    },
+                    1
+                ),
+                Err(e)
+            );
+        }
+    }
+}

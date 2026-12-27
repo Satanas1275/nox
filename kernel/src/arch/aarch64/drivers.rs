@@ -1,5 +1,7 @@
 //! ARM64 Drivers
 
+#[cfg(feature = "topaz_inventory")]
+pub mod topaz;
 pub mod uart;
 pub mod gpio;
 pub mod i2c;
