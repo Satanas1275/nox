@@ -801,7 +801,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v22.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v23.img
 ```
 
 Sur le téléphone, la v3 a confirmé ME_INIT et WHERE_AM_I au premier
@@ -939,15 +939,17 @@ Seuls les scores mémoire et les gardes permettent de valider le rendu.
 Le profil write reste celui de la v20.
 
 Sur la v21, GRAS et RB relisent 3 et les quatre surfaces restent inchangées.
-La v22 applique la configuration mémoire SM6225 de Linux
+Sur Topaz, la v22 a validé les quatre premières écritures puis s’est arrêtée
+avant le SQE. RBBM NC (0x534) a renvoyé 0xDEAFBEAD avant et après écriture.
+La v23 laisse ce registre intact et reprend les quatre autres réglages de Linux
 (ubwc_config.c et a6xx_set_ubwc_config) avant routage et démarrage du SQE.
-Les cinq registres NC sont vérifiés dans l’ordre RB, TPL1, SP, UCHE, RBBM.
-La ligne NC FINAL attend [b, b, b, a00000, 0] en hexadécimal. Comparer à
+NOX vérifie chaque écriture dans l’ordre RB, TPL1, SP, UCHE.
+La ligne NC FINAL attend [b, b, b, a00000] en hexadécimal. Comparer à
 la ligne OLD et aux scores de pixels. Les surfaces restent linéaires.
 Si le démarrage se bloque plus tôt, relever la dernière ligne GPU visible.
 Le profil de faute volontaire v20 conserve son initialisation précédente.
 
-| Pointeur attendu | Contrôle de la v22 |
+| Pointeur attendu | Contrôle de la v23 |
 |---|---|
 | 323 | N obtenu par transfert de valeurs explicites |
 | 585 | Surface témoin vérifiée en mémoire |
@@ -959,7 +961,7 @@ Le profil de faute volontaire v20 conserve son initialisation précédente.
 | 892 | O carré obtenu par deux rectangles imbriqués |
 | 1078 | X formé de douze blocs de 2 × 2 pixels après effacement |
 
-Photographier depuis « V22 SYSMEM SCALE » ou depuis « UCHE setup »
+Photographier depuis « V23 SYSMEM SCALE » ou depuis « UCHE setup »
 si l’arrêt survient plus tôt. Les lignes CCU indiquent les cycles actifs,
 les blocs couleur, les écritures GMEM et les demandes de lecture et
 d’écriture 2D. Les deux valeurs de FENCES doivent égaler le pointeur
@@ -994,19 +996,19 @@ Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
 et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
 d’attribuer la faute avec certitude aux permissions d’exécution.
 
-Conserver le profil strict pour ce test. Si la v22 atteint le vingtième
+Conserver le profil strict pour ce test. Si la v23 atteint le vingtième
 contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v21.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v22.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.
 Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
 paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
-arrêt de la v22, conserver le relevé pour diagnostic.
+arrêt de la v23, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

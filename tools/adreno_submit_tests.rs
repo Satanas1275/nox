@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 const EXTRA_MODES: usize = if cfg!(feature = "rpm_gpu_write_probe") {
     0
 } else {
-    5
+    4
 };
 const BASE: u64 = 0x700cc000;
 
@@ -63,6 +63,7 @@ impl Device for Model {
         })
     }
     fn gpu(&self, r: u32) -> u32 {
+        assert_ne!(r, 0x534, "Topaz RBBM NC is unreadable");
         if r == 0xe19
             && let Some(v) = self.client_pf
         {
@@ -93,6 +94,7 @@ impl Device for Model {
         *self.sm.borrow().get(&r).unwrap_or(&0)
     }
     fn set_gpu(&self, r: u32, v: u32) {
+        assert_ne!(r, 0x534, "Topaz RBBM NC is unreadable");
         let mut writes = self.writes.borrow_mut();
         writes.push((r, v));
         if self.drop.get() == writes.len() {
@@ -1166,6 +1168,9 @@ fn write_probe_bounded_control() {
 #[test]
 fn submit_memory_mode_order() {
     let d = Model::new(0);
+    d.gpu
+        .borrow_mut()
+        .extend([(0x8e08, 2), (0xb604, 2), (0xae02, 2), (0xe01, 0x200000)]);
     d.run().unwrap();
     let writes = d.writes.borrow();
     let at = writes.iter().position(|&(r, _)| r == 0xe19).unwrap() + 1;
@@ -1173,16 +1178,10 @@ fn submit_memory_mode_order() {
         assert_eq!(writes[at], (0x8c3, 48));
     } else {
         assert_eq!(
-            &writes[at..at + 5],
-            &[
-                (0x8e08, 11),
-                (0xb604, 11),
-                (0xae02, 11),
-                (0xe01, 0xa00000),
-                (0x534, 0)
-            ]
+            &writes[at..at + EXTRA_MODES],
+            &[(0x8e08, 11), (0xb604, 11), (0xae02, 11), (0xe01, 0xa00000),]
         );
-        for step in at + 1..=at + 5 {
+        for step in at + 1..=at + EXTRA_MODES {
             let broken = Model::new(0);
             broken.drop.set(step);
             assert!(matches!(broken.run(), Err(Error::Register(..))));
