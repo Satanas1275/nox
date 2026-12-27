@@ -1,5 +1,9 @@
 //! Single-session Topaz desktop. All application state stays in RAM.
 use super::{Charge, Contact, Gauge, Gesture};
+#[path = "desktop_haptic.rs"]
+mod haptic;
+#[path = "desktop_motion.rs"]
+mod motion;
 #[path = "desktop_view.rs"]
 mod view;
 
@@ -127,8 +131,11 @@ impl WatchState {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct Desk {
+    haptic: bool,
+    motor: bool,
+    direct: bool,
     page: Page,
     under: Page,
     under_origin: Page,
@@ -162,6 +169,7 @@ struct Desk {
 impl Desk {
     fn new() -> Self {
         Self {
+            haptic: true,
             step: 3,
             minutes: 5,
             alerts: 1,
@@ -279,7 +287,7 @@ impl Desk {
         self.charge = c;
     }
     fn tap(&mut self, x: usize, y: usize) {
-        if y < 160 {
+        if y < 107 {
             self.open(if x < 540 { Alerts } else { Quick });
             return;
         }
@@ -301,6 +309,9 @@ impl Desk {
                 }
             }
             Settings => {
+                if self.motor && (1480..1710).contains(&y) && (60..1020).contains(&x) {
+                    self.haptic = !self.haptic;
+                }
                 if let Some(i) = grid(x, y, 60, 480, 960, 250, 1, 4) {
                     self.open(DETAILS[i]);
                 }
@@ -462,16 +473,13 @@ impl Input {
             let (a, b) = self.track.take()?;
             let dx = i32::from(b.x) - i32::from(a.x);
             let dy = i32::from(b.y) - i32::from(a.y);
-            let middle = (160..2190).contains(&a.y);
+            let middle = (107..2190).contains(&a.y);
             if d.page == Quick && (550..770).contains(&a.x) && (890..1355).contains(&a.y) {
                 return None;
             }
             if a.y >= 2190 && dy < -150 && dx.abs() < 250 {
-                let duration = d.ms.saturating_sub(self.down);
-                let paused = d.ms.saturating_sub(self.moved) >= 110;
-                let slow = duration >= 380 && (-dy as u64) * 1000 < duration * 1300;
-                d.open(if paused || slow { Recent } else { Home });
-            } else if a.y < 160 && dy > 160 {
+                d.open(if self.recents(d, dy) { Recent } else { Home });
+            } else if a.y < 107 && dy > 160 {
                 d.open(if a.x < 540 { Alerts } else { Quick });
             } else if middle
                 && ((a.x < 66 && dx > 160) || (a.x > 1014 && dx < -160))
@@ -554,7 +562,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         fb_println,
         input::focaltech::MAX_CONTACTS,
     };
-    fb_println!("[ .. ] V39 desktop");
+    fb_println!("[ .. ] V40 desktop");
     if let Err(e) = touch::initialize() {
         fb_println!("[STOP] FT {:?}", e);
         return;
@@ -563,13 +571,19 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
     let mut desk = Desk::new();
     let mut input = Input::default();
     let mut contacts = [Contact { id: 0, x: 0, y: 0 }; MAX_CONTACTS];
-    let mut display = view::Display::default();
-    let mut last = None;
+    let mut motor = haptic::Motor::probe();
+    desk.motor = motor.is_some();
+    let mut layers: [view::Display; 3] = core::array::from_fn(|_| Default::default());
+    let mut motion = motion::Motion::default();
+    let mut last = [None; 3];
+    let mut fallback = false;
     let mut frames = 0;
     let freq = timer::ticks_per_sec();
     let start = timer::current_ticks();
     let mut next = 0;
     let mut failures = 0;
+    let mut last_touch = 0;
+    let mut dimmed = false;
     loop {
         let tick = timer::current_ticks();
         let ms = tick.wrapping_sub(start).saturating_mul(1000) / freq;
@@ -594,8 +608,52 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
                 return;
             }
         };
+        // Avoid leaving a bright static boot session on the AMOLED.
+        if n > 0 {
+            last_touch = ms;
+            if dimmed {
+                input = Input {
+                    blocked: true,
+                    ..Input::default()
+                };
+                if super::backlight::set(desk.step).is_err() {
+                    desk.fault = true;
+                }
+                dimmed = false;
+            }
+        } else if !dimmed && !desk.fault && ms.saturating_sub(last_touch) >= 90000 {
+            if super::backlight::set(1).is_ok() {
+                dimmed = true;
+            } else {
+                desk.fault = true;
+            }
+        }
+        let before = desk.page;
+        let tap = input
+            .track
+            .is_some_and(|(a, b)| n == 0 && a.x.abs_diff(b.x) < 44 && a.y.abs_diff(b.y) < 44);
+        let armed = input.arrow().is_some_and(|a| a.2 > 160);
         let request = input.update(&mut desk, &contacts[..n]);
-        if desk.ms >= next && (next == 0 || n == 0) {
+        let edge = !armed && input.arrow().is_some_and(|a| a.2 > 160);
+        let changed = desk.page != before;
+        let feedback = changed
+            || edge
+            || request.is_some()
+            || tap
+                && matches!(
+                    before,
+                    Calc | Notes | Search | Focus | Settings | Countdown | Watch
+                );
+        if feedback
+            && desk.haptic
+            && motor
+                .as_mut()
+                .is_some_and(|m| !m.click(ms, changed || edge))
+        {
+            motor = None;
+            desk.motor = false;
+        }
+        if desk.ms >= next && (next == 0 || (n == 0 && !changed && motion.idle())) {
             desk.gpu_temp = crate::arch::aarch64::drivers::topaz::gpu_temperature();
             if bus {
                 let sample = power_bus::gauge().ok();
@@ -611,51 +669,121 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         if let Some(v) = request {
             desk.step = v;
         }
-        let changed = display.changed(&desk);
         let begin = timer::current_ticks();
-        if changed {
+        let (slot, page, scene) = motion.sample(&desk, &input);
+        let warm =
+            if !fallback && !changed && n == 0 && desk.page == Home && motion.idle() && ms > 350 {
+                motion.warm()
+            } else {
+                None
+            };
+        let (slot, page) = warm.unwrap_or((slot, page));
+        let mut target = desk;
+        target.page = page;
+        if page != desk.page {
+            target.entered = 0;
+            if page == Search && desk.page == Library {
+                target.qlen = 0;
+                target.scroll = 0;
+            }
+        }
+        let (index, slot) = if fallback {
+            target = desk;
+            (0, 0)
+        } else {
+            (slot as usize, slot)
+        };
+        let display = &mut layers[index];
+        // Recreate views whose layout depends on changing application state.
+        if changed && matches!(target.page, Search | Notes) {
+            *display = Default::default();
+        }
+        let mut send = |state| {
             unsafe {
                 core::arch::asm!("dsb sy");
             }
-            if let Err(e) = render(
-                super::super::motion::FRAMES + 1 + frames,
-                DesktopFrame::Clear(view::plan(&desk)),
-            ) {
-                fb_println!("[STOP] Desktop clear {:x?}", e);
+            frames += 1;
+            render(super::super::motion::FRAMES + frames, state)
+        };
+        let fresh = display.changed(&target);
+        if fresh {
+            let plan = view::plan(&target);
+            let state = if fallback {
+                DesktopFrame::Clear(plan)
+            } else {
+                DesktopFrame::Paint(slot, plan)
+            };
+            if let Err(e) = send(state) {
+                if !fallback && matches!(e, super::super::Error::Screen(..)) {
+                    fallback = true;
+                    layers[0] = Default::default();
+                    desk.direct = true;
+                    continue;
+                }
+                fb_println!("[STOP] Desktop paint {:x?}", e);
                 return;
             }
-            frames += 1;
-            last = None;
+            last[index] = None;
         }
-        let mut surface = view::Surface(0);
-        display.draw(&desk, &mut surface);
-        if desk.slider() {
+        let mut surface = if fallback {
+            view::Surface(0, 0x5c000000, 1080, false)
+        } else {
+            view::Surface(
+                0,
+                super::super::vm::layers::physical(slot) as usize,
+                1088,
+                false,
+            )
+        };
+        display.draw(&target, &mut surface);
+        if target.slider() {
             let state = (
-                desk.page,
-                desk.step,
-                desk.gauge.map(|g| g.percent),
-                desk.charge.is_some_and(|c| matches!(c.phase, 1 | 2)),
+                target.step,
+                target.gauge.map(|g| g.percent),
+                target.charge.is_some_and(|c| matches!(c.phase, 1 | 2)),
             );
-            if last != Some(state) {
-                unsafe {
-                    core::arch::asm!("dsb sy");
+            if last[index] != Some(state) {
+                let mut panel = super::panel(state.0, state.1, state.2);
+                if fallback {
+                    if let Err(e) = send(DesktopFrame::Controls(panel)) {
+                        fb_println!("[STOP] Controls {:x?}", e);
+                        return;
+                    }
+                } else {
+                    for rect in &mut panel.0 {
+                        rect.0 += 60;
+                        rect.1 += 1120;
+                    }
+                    if let Err(e) = send(DesktopFrame::Bars(slot, panel)) {
+                        fb_println!("[STOP] Bars {:x?}", e);
+                        return;
+                    }
                 }
-                let mut scene = super::panel(state.1, state.2, state.3);
-                scene.1 = frames % 60 == 0;
-                if let Err(e) = render(
-                    super::super::motion::FRAMES + 1 + frames,
-                    DesktopFrame::Controls(scene),
-                ) {
-                    fb_println!("[STOP] Desktop GPU {:x?}", e);
+                surface.3 = true;
+                last[index] = Some(state);
+            }
+        }
+        if !fallback && warm.is_none() && motion.redraw(scene, &input, surface.3 || fresh) {
+            match send(DesktopFrame::Present(scene)) {
+                Ok(()) => {
+                    if let Some(arrow) = input.arrow() {
+                        view::arrow(&mut view::Surface(23, 0x5c000000, 1080, false), arrow);
+                    }
+                }
+                Err(super::super::Error::Screen(..)) => {
+                    // Fences retired but texture samples differed. Keep V39 usable.
+                    fallback = true;
+                    layers[0] = Default::default();
+                    desk.direct = true;
+                    continue;
+                }
+                Err(e) => {
+                    fb_println!("[STOP] Composition {:x?}", e);
                     return;
                 }
-                frames += 1;
-                last = Some(state);
             }
-        } else {
-            last = None;
         }
-        if changed {
+        if (changed || fresh) && warm.is_none() {
             desk.last_draw_ms = timer::current_ticks().wrapping_sub(begin) * 1000 / freq;
         }
         if let Some(v) = request {
@@ -666,7 +794,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
                 desk.step = old;
             }
         }
-        while timer::current_ticks().wrapping_sub(tick) < freq / 60 {
+        while timer::current_ticks().wrapping_sub(tick) < freq / if dimmed { 30 } else { 60 } {
             core::hint::spin_loop();
         }
     }
@@ -907,6 +1035,80 @@ mod tests {
         fn pixel(&mut self, x: usize, y: usize, color: u32) {
             assert!(x < 1080 && y < 2400);
             self.0[y * 1080 + x] = color;
+        }
+    }
+    #[test]
+    fn gesture_film() {
+        if std::env::var_os("NOX_FILM").is_none() {
+            return;
+        }
+        use std::io::Write;
+        let mut d = Desk::new();
+        d.motor = true;
+        d.alerts = 3;
+        d.gauge = Some(Gauge {
+            percent: 74,
+            mv: 3910,
+            ma: 482,
+        });
+        d.step = 10;
+        let mut i = Input::default();
+        let mut motion = motion::Motion::default();
+        let mut displays: [view::Display; 3] = core::array::from_fn(|_| Default::default());
+        let mut pages: [Vec<u32>; 3] = core::array::from_fn(|_| vec![0xff0b1018; 1080 * 2400]);
+        let mut frame = Screen(vec![0; 1080 * 2400], 23);
+        let mut out =
+            std::io::BufWriter::new(std::fs::File::create("build-output/gesture.rgb").unwrap());
+        for t in 0..300u64 {
+            d.tick(t * 1000 / 30);
+            let mut point = None;
+            for (at, x0, y0, x1, y1) in [
+                (12, 290, 15, 298, 1860),
+                (50, 480, 1710, 480, 305),
+                (82, 887, 40, 887, 1740),
+                (118, 660, 1140, 660, 969),
+                (149, 303, 1250, 303, 1250),
+                (179, 13, 1160, 337, 1145),
+                (205, 470, 1760, 461, 450),
+                (234, 905, 1200, 156, 1200),
+                (270, 163, 940, 920, 940),
+            ] {
+                if (at..at + 16).contains(&t) {
+                    let f = (t - at) as i32;
+                    let shift = f * f * (48 - 2 * f);
+                    point = Some(Contact {
+                        id: 0,
+                        x: (x0 + (x1 - x0) * shift / 4096) as u16,
+                        y: (y0 + (y1 - y0) * shift / 4096) as u16,
+                    });
+                }
+            }
+            if let Some(step) = i.update(&mut d, point.as_slice()) {
+                d.step = step;
+                d.sent = true;
+            }
+            let (slot, page, scene) = motion.sample(&d, &i);
+            let mut target = d;
+            target.page = page;
+            if d.page != page {
+                target.entered = 0;
+            }
+            let slot = slot as usize;
+            let mut s = Screen(std::mem::take(&mut pages[slot]), 23);
+            if displays[slot].changed(&target) {
+                s.0.fill(0xff0b1018);
+            }
+            displays[slot].draw(&target, &mut s);
+            pages[slot] = s.0;
+            scene.simulate(&pages, &mut frame.0);
+            if let Some(arrow) = i.arrow() {
+                view::arrow(&mut frame, arrow);
+            }
+            for row in frame.0.chunks_exact(1080).step_by(2) {
+                for px in row.iter().step_by(2) {
+                    out.write_all(&px.to_be_bytes()[1..]).unwrap();
+                }
+            }
         }
     }
     #[test]

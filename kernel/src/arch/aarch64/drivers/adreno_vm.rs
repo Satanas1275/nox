@@ -64,6 +64,16 @@ pub fn verify(base: u64, memory: &[u64]) -> bool {
 }
 
 fn verify_layout(base: u64, memory: &[u64], sqe: bool, fetch: bool) -> bool {
+    check_tables(base, memory, sqe, fetch, None)
+}
+pub fn final_layout(base: u64, memory: &[u64], sqe: bool, fetch: bool) -> bool {
+    #[cfg(feature = "rpm_gpu_desktop_probe")]
+    let layers = Some(layers::physical(0));
+    #[cfg(not(feature = "rpm_gpu_desktop_probe"))]
+    let layers = None;
+    check_tables(base, memory, sqe, fetch, layers)
+}
+fn check_tables(base: u64, memory: &[u64], sqe: bool, fetch: bool, layers: Option<u64>) -> bool {
     if memory.len() != BYTES / 8 {
         return false;
     }
@@ -77,6 +87,9 @@ fn verify_layout(base: u64, memory: &[u64], sqe: bool, fetch: bool) -> bool {
                 (0x5c000000 + (index - 514) as u64 * 0x200000) | XN | 0xf41
             }
             518 if fetch && cfg!(feature = "rpm_gpu_desktop_probe") => (base + 0xd000) | 3,
+            528..=542 if fetch && layers.is_some() => {
+                (layers.unwrap() + (((index - 528) as u64) << 21)) | XN | 0xf41
+            }
             1040..=1047 => (base + 0x4000 + (index - 1040) as u64 * PAGE) | XN | 0xfc3,
             1072..=1079 if sqe => {
                 (base + 0x10000 + (index - 1072) as u64 * PAGE) | 0xfc3 | if fetch { 0 } else { XN }
@@ -451,6 +464,11 @@ pub fn probe() {
         fb_println!("[STOP] SQE permissions");
         return;
     }
+    #[cfg(feature = "rpm_gpu_desktop_probe")]
+    if !heap::alloc_pages(13).is_some_and(|start| layers::map(mem, start)) {
+        fb_println!("[STOP] Desktop layers");
+        return;
+    }
     let ctr: u64;
     unsafe { core::arch::asm!("mrs {}, ctr_el0",out(reg)ctr) };
     let line = 4usize << ((ctr >> 16) & 15);
@@ -473,7 +491,7 @@ pub fn probe() {
             descriptor(1072),
             descriptor(1079)
         );
-        if !verify_layout(base, mem, true, true) {
+        if !final_layout(base, mem, true, true) {
             fb_println!("[STOP] Table readback");
             return;
         }
@@ -506,7 +524,7 @@ pub fn probe() {
     match configure(base, read, write, || timer::busy_wait_us(1)) {
         Ok(n)
             if isolated()
-                && verify_layout(base, mem, SQE, cfg!(feature = "rpm_gpu_submit_probe")) =>
+                && final_layout(base, mem, SQE, cfg!(feature = "rpm_gpu_submit_probe")) =>
         {
             fb_println!("[DONE] CB0 enabled, unrouted. Sync polls={}", n);
             #[cfg(feature = "rpm_gpu_submit_probe")]
@@ -589,4 +607,55 @@ pub fn probe() {
         }
     );
     fb_println!("No GPU submission or hardware walk tested");
+}
+#[cfg(feature = "rpm_gpu_desktop_probe")]
+pub mod layers {
+    use super::*;
+    pub const VA: u32 = 0x42000000;
+    pub const SIZE: u32 = 10 << 20;
+    pub const PITCH: u32 = 1088;
+    const _: () = assert!(PITCH * 2400 * 4 <= SIZE);
+    #[cfg(not(test))]
+    static mut BASE: u64 = 0;
+    pub fn physical(slot: u8) -> u64 {
+        #[cfg(not(test))]
+        // Boot CPU alone publishes the pinned allocation before starting CP.
+        let base = unsafe { BASE };
+        #[cfg(test)]
+        let base = 0x78000000u64;
+        base + u64::from(slot) * u64::from(SIZE)
+    }
+    pub fn map(mem: &mut [u64], start: u64) -> bool {
+        if start == 0
+            || start & 4095 != 0
+            || start > (1u64 << 32) - (32 << 20)
+            || mem.len() != BYTES / 8
+        {
+            return false;
+        }
+        let base = start.next_multiple_of(2 << 20);
+        let first = 512 + ((VA >> 21) & 511) as usize;
+        if mem[first - 1..=first + 15].iter().any(|v| *v != 0) {
+            return false;
+        }
+        for i in 0..15 {
+            mem[first + i] = (base + ((i as u64) << 21)) | (LEAF & !2);
+        }
+        #[cfg(not(test))]
+        unsafe {
+            BASE = base;
+        }
+        true
+    }
+    #[test]
+    fn bounds() {
+        let mut m = [0; BYTES / 8];
+        assert!(!map(&mut m, 0xff000000));
+        assert!(map(&mut m, 0x74001000));
+        assert_eq!(m[527], 0);
+        assert_eq!(m[528], 0x74200000 | XN | 0xf41);
+        assert_eq!(m[542], 0x75e00000 | XN | 0xf41);
+        assert_eq!(m[543], 0);
+        assert!(!map(&mut m, 0x74001000));
+    }
 }

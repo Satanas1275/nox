@@ -424,6 +424,17 @@ fn submit_only_sqe_executable() {
     assert!(enable_fetch(base, &mut m));
     assert_eq!(m, expected);
     assert!(!enable_fetch(base, &mut m));
+    #[cfg(feature="rpm_gpu_desktop_probe")]
+    {
+        assert!(!final_layout(base, &m, true, true));
+        assert!(layers::map(&mut m, layers::physical(0)));
+        assert!(final_layout(base, &m, true, true));
+        for slot in 527..=543 {
+            m[slot] ^= 0x1000;
+            assert!(!final_layout(base, &m, true, true));
+            m[slot] ^= 0x1000;
+        }
+    }
 }
 
 // Interpret the actual staged PM4 as a sequence of bounded writes.

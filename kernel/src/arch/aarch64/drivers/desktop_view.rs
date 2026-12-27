@@ -131,7 +131,24 @@ pub(super) fn plan(d: &Desk) -> Panel {
     p.0
 }
 #[cfg(not(test))]
-pub(super) struct Surface(pub usize);
+pub(super) struct Surface(pub usize, pub usize, pub usize, pub bool);
+pub(super) fn arrow(c: &mut impl Canvas, (left, y, delta): (bool, usize, usize)) {
+    let at = 24 + delta / 3;
+    let x = if left { at } else { 1080 - at };
+    let radius = 24 + delta / 8;
+    let fg = if delta > 160 { MINT } else { WHITE };
+    c.card(x - radius, y - radius, 2 * radius, 2 * radius, CARD);
+    for j in 0..39usize {
+        let d = j.abs_diff(19);
+        c.rect(
+            if left { x + d - 13 } else { x + 5 - d },
+            y + j - 20,
+            9,
+            5,
+            fg,
+        );
+    }
+}
 #[cfg(not(test))]
 impl Canvas for Surface {
     fn prefilled(&mut self, _: Rect) -> bool {
@@ -143,6 +160,7 @@ impl Canvas for Surface {
         if x >= 1080 || y >= 2400 {
             return;
         }
+        self.3 = true;
         let pair = (u64::from(c) << 32) | u64::from(c);
         let end = (x + w).min(1080);
         for row in y..(y + h).min(2400) {
@@ -153,7 +171,7 @@ impl Canvas for Surface {
             }
             let n = (end - col) / 16;
             if n > 0 {
-                let ptr = 0x5c000000usize + (row * 1080 + col) * 4;
+                let ptr = self.1 + (row * self.2 + col) * 4;
                 unsafe {
                     core::arch::asm!(
                         "2:", "stp {v}, {v}, [{ptr}]", "stp {v}, {v}, [{ptr}, #16]",
@@ -173,7 +191,8 @@ impl Canvas for Surface {
     fn pixel(&mut self, x: usize, y: usize, c: u32) {
         if x < 1080 && y < 2400 {
             unsafe {
-                core::ptr::write_volatile((0x5c000000 as *mut u32).add(y * 1080 + x), c);
+                self.3 = true;
+                core::ptr::write_volatile((self.1 as *mut u32).add(y * self.2 + x), c);
             }
         }
     }
@@ -523,7 +542,7 @@ fn notifications(c: &mut impl Canvas, d: &Desk, old: &mut [usize; 4], reset: boo
 fn layout(c: &mut impl Canvas, d: &Desk) {
     let p = d.page;
     if !matches!(p, Home | Library | Search | Quick) {
-        c.text(60, 210, 29, MINT, BG, b"NOX    /    39");
+        c.text(60, 210, 29, MINT, BG, b"NOX    /    40");
         c.text(60, 296, 67, WHITE, BG, p.name().as_bytes());
     }
     match p {
@@ -557,7 +576,12 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 "Qualcomm   /   SM6225",
                 "Adreno 610   /   A2D",
                 "1080 x 2400",
-                "Session RAM   /   V39",
+                "Session RAM   /   V40",
+                if d.direct {
+                    "Rendu direct"
+                } else {
+                    "Composition GPU"
+                },
             ]
             .iter()
             .enumerate()
@@ -658,10 +682,13 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
 #[derive(Default)]
 pub(super) struct Display {
     page: Option<Page>,
+    recent: [Option<Page>; 8],
+    quick_mode: usize,
     notifications: [usize; 4],
 
     rows: [Option<Page>; 4],
     query: Option<(usize, usize)>,
+    motor: Option<(bool, bool)>,
     mode: Option<usize>,
     countdown: Option<(u64, bool)>,
     status: Option<(u8, Option<u8>, Option<Charge>, usize)>,
@@ -678,11 +705,15 @@ pub(super) struct Display {
 impl Display {
     pub(super) fn changed(&self, d: &Desk) -> bool {
         self.page != Some(d.page)
+            || (matches!(d.page, Library | Recent) && self.recent != d.recent)
+            || (d.page == Quick && self.quick_mode != d.focus)
     }
     pub(super) fn draw(&mut self, d: &Desk, c: &mut impl Canvas) {
         if self.changed(d) {
             *self = Self {
                 page: Some(d.page),
+                recent: d.recent,
+                quick_mode: d.focus,
                 ..Self::default()
             };
 
@@ -691,6 +722,17 @@ impl Display {
         if d.page == Search && self.query != Some((d.qlen, d.scroll)) {
             search(c, d, &mut self.rows);
             self.query = Some((d.qlen, d.scroll));
+        }
+        if d.page == Settings && self.motor != Some((d.haptic, d.motor)) {
+            self.motor = Some((d.haptic, d.motor));
+            c.card(60, 1480, 960, 230, CARD);
+            c.text(125, 1550, 44, WHITE, CARD, b"Vibrations");
+            if d.motor {
+                c.card(795, 1540, 174, 104, if d.haptic { MINT } else { MUTE });
+                c.card(if d.haptic { 875 } else { 805 }, 1550, 84, 84, BG);
+            } else {
+                c.text(634, 1554, 34, MUTE, CARD, b"Indisponibles");
+            }
         }
         if d.page == Focus && self.mode != Some(d.focus) {
             self.mode = Some(d.focus);
@@ -818,12 +860,12 @@ impl Display {
         }
         if self.status != Some(status) {
             self.status = Some(status);
-            c.rect(60, 52, 960, 82, BG);
+            c.rect(60, 28, 960, 60, BG);
             if d.focus == 0 {
                 label!(
                     c,
                     60,
-                    68,
+                    35,
                     34,
                     WHITE,
                     BG,
@@ -831,15 +873,15 @@ impl Display {
                     d.alerts.count_ones()
                 );
             } else {
-                c.text(60, 68, 32, MINT, BG, MODES[d.focus].as_bytes());
+                c.text(60, 35, 32, MINT, BG, MODES[d.focus].as_bytes());
             }
             if d.charge.is_some_and(|v| v.online) {
-                c.text(680, 68, 34, MINT, BG, b"USB");
+                c.text(680, 35, 34, MINT, BG, b"USB");
             }
             if let Some(g) = d.gauge {
-                label!(c, 845, 68, 34, WHITE, BG, "{}%", g.percent);
+                label!(c, 845, 35, 34, WHITE, BG, "{}%", g.percent);
             } else {
-                c.text(845, 68, 34, MUTE, BG, b"--%");
+                c.text(845, 35, 34, MUTE, BG, b"--%");
             }
         }
         if d.slider() && self.level != Some((d.step, d.sent, d.fault)) {

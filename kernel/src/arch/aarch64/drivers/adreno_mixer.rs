@@ -241,10 +241,11 @@ fn encode_rects(
 ) -> Result<(), EncodeError> {
     let mut e = Encoder::new(buf);
 
+    let pitch = if base >= 0x42000000 { 1088 } else { STRIDE };
     for field in 0..2 {
-        let addr = base + field * STRIDE * 4;
+        let addr = base + field * pitch * 4;
         let offset = (addr & 255) / 4;
-        e.write_registers(0x8c17, &[0x30, addr & !255, 0, 135])?;
+        e.write_registers(0x8c17, &[0x30, addr & !255, 0, pitch / 8])?;
         for Rect(x, y, w, h, color) in rects {
             if w == 0
                 || h == 0
@@ -278,6 +279,9 @@ fn encode_rects(
 #[cfg(feature = "rpm_gpu_desktop_probe")]
 #[derive(Clone, Copy)]
 pub enum DesktopFrame {
+    Paint(u8, Panel),
+    Bars(u8, Panel),
+    Present(blit::Scene),
     Clear(Panel),
     Controls(Panel),
 }
@@ -286,11 +290,39 @@ pub enum DesktopFrame {
 impl Frame for DesktopFrame {
     fn encode(self, buf: &mut [u32], sequence: u32) -> Result<(), EncodeError> {
         match self {
+            Self::Present(s) => s.encode(buf, sequence),
+            Self::Paint(slot, p) | Self::Bars(slot, p) if slot < 3 => encode_rects(
+                buf,
+                sequence,
+                p.0,
+                vm::layers::VA + u32::from(slot) * vm::layers::SIZE,
+                1080,
+                2400,
+            ),
+            Self::Paint(..) | Self::Bars(..) => Err(EncodeError::InvalidSize2d),
             Self::Controls(p) => p.encode(buf, sequence),
             Self::Clear(p) => encode_rects(buf, sequence, p.0, 0x40400000, 1080, 2400),
         }
     }
     fn verify(self, read: &impl Fn(u64) -> u32) -> Result<(), Error> {
+        if let Self::Bars(..) = self {
+            return Ok(());
+        }
+        if let Self::Present(s) = self {
+            return s.verify(read);
+        }
+        if let Self::Paint(slot, p) = self {
+            for Rect(x, y, w, h, col) in p.0[1..].iter().copied() {
+                for row in [y, y + h - 1] {
+                    let got =
+                        read(vm::layers::physical(slot) + u64::from(row * 1088 + x + w / 2) * 4);
+                    if got != col {
+                        return Err(Error::Screen(x + w / 2, row, col, got));
+                    }
+                }
+            }
+            return Ok(());
+        }
         if let Self::Controls(p) = self {
             return p.verify(read);
         }
@@ -316,3 +348,7 @@ impl Frame for DesktopFrame {
         Ok(())
     }
 }
+
+#[cfg(feature = "rpm_gpu_desktop_probe")]
+#[path = "desktop_blit.rs"]
+pub mod blit;

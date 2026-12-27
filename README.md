@@ -1144,7 +1144,7 @@ The default build creates a Topaz Android v4 header directly. Its only
 payload is the compressed NOX ARM64 kernel. Neither the build nor the
 temporary boot requires U-Boot. The installed boot chain stays intact.
 
-#### V39 desktop
+#### V40 desktop
 
 Build from this directory. The desktop and its host tests use Python Pillow
 with Inter SemiBold and Font Awesome 4 by Dave Gandy (OFL 1.1).
@@ -1154,18 +1154,30 @@ The atlas stores glyph bounds and rasterized control symbols. No font files are 
 
 ```bash
 ./tools/build_submit.sh desktop
-fastboot boot build-output/nox-boot-rpm-adreno-desktop-v39.img
+fastboot boot build-output/nox-boot-rpm-adreno-desktop-v40.img
 ```
 
-The desktop continues from the verified V31 scanout. Adreno clears the
-1080 × 2400 display in two fields and paints up to 22 static tile
-interiors in the same submission. The CPU adds curved edges, labels,
-symbols and dynamic widgets. Energy uses GPU instrument bars. The
-desktop profile maps the active framebuffer rounded up to 4 KiB pages.
-Settings → About reports page render time
-and loop interval in milliseconds. There is no synchronized page flip.
+The V40 desktop continues from the V31 scanout. A 32 MiB pinned allocation
+holds three 1088 × 2400 RGBA layers in aligned 10 MiB slots. The desktop
+maps the slots into CB0 at 0x42000000. Adreno fills static tiles and
+composes cached pages into the existing 1080 × 2400 scanout in two fields.
+The CPU rasterizes text, curved edges, dynamic widgets and the back arrow.
+There is no synchronized page flip. The active loop aims for 60 Hz.
+
+Settings → About shows the render path and timings. If retired GPU
+submissions fail pixel checks during page painting or composition, the
+desktop switches to direct rendering. Faults and timeouts stop submission.
+The status bar occupies the first 107 rows. After 90 seconds of inactivity
+the display dims to step 1. The first touch restores the selected brightness.
 The clock shows elapsed session time.
 
+- Settings → Vibrations controls the PM6125 GPIO8 motor. Only the v5 SPMI
+  arbiter, EE0-owned SID0 peripheral 0xc7 and LV/MV GPIO are supported.
+  A failed probe leaves haptics unavailable. Pulses are synchronous (8 or
+  14 ms) with a 95 ms minimum interval. The driver attempts an immediate
+  cutoff even if a command times out.
+- The two shades and launcher track the drag. Release early to cancel.
+  A side chevron changes colour when Back will trigger.
 - Swipe down from top left for notifications or top right for controls.
   Drag the vertical sun slider for brightness. Muted symbols represent
   missing drivers. Tap the network group for details or the moon to
@@ -1193,6 +1205,10 @@ temporary boot while storage and slot confirmation are unavailable.
 
 Run `NOX_PREVIEW=1 ./tools/test_adreno_submit.sh` to generate one PPM
 per page in build-output using synthetic readings.
+Run `NOX_FILM=1 build-output/desktop-tests gesture_film` after the tests
+to simulate 300 frames in build-output/gesture.rgb (540 × 1200 RGB24,
+30 fps, about 556 MiB). This exercises gesture geometry on the host.
+Actual frame rate and motor behaviour require the Topaz.
 
 #### V36 quick settings
 

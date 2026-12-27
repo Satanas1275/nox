@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-submit}" in
-    desktop) tag=desktop-v39 ;;
+    desktop) tag=desktop-v40 ;;
     system) tag=system-v36 ;;
     mixer) tag=mixer-v34 ;;
     pad) tag=pad-v33 ;;
@@ -41,8 +41,8 @@ system = sys.argv[1] == "system-v36"
 assert (b"V36 system" in kernel) == system
 assert kernel == Path("build-output/kernel-with-header.bin").read_bytes()
 assert raw[12:16] == bytes(4) and not any(raw[4096+size:])
-desktop = sys.argv[1] == "desktop-v39"
-assert (b"V39 desktop" in kernel) == desktop
+desktop = sys.argv[1] == "desktop-v40"
+assert (b"V40 desktop" in kernel) == desktop
 if desktop:
     assert Path("build-output/desktop.font").read_bytes() in kernel
 motion = system or mixer or pad or sys.argv[1] == "motion-v32"
