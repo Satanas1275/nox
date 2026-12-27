@@ -14,8 +14,10 @@ const BR: u32 = 31 | (15 << 16);
 const BIN: u32 = 1 | (1 << 8); // 32x16
 const RECT: u32 = 11;
 const STORE: u32 = 33 + 8;
-pub const PRIME: u32 = FINAL + 2 * 259 + 6 + 1 + 3;
-pub const FIRST: u32 = PRIME + 32 + RECT + STORE;
+pub const PRIME: u32 = FINAL + 2 * 259 + 6 + 1 + 32 + 3;
+// Equal-sized reference, CLEAR and LOAD batches, with identical CP readback.
+pub const CONTROL: u32 = PRIME + 2 + RECT + STORE;
+pub const FIRST: u32 = CONTROL + 2 + RECT + STORE;
 pub const COPY: u32 = FIRST + 13 + STORE;
 pub const END: u32 = COPY + 2 + 15 * RECT + STORE;
 pub const WORDS: usize = (END - FINAL) as usize;
@@ -45,7 +47,12 @@ fn store(e: &mut Encoder, target: u32) -> Result<(), EncodeError> {
     e.bin_marker(true)?;
     e.write_registers(0x88d1, &[0, BR])?;
     e.write_registers(0x88e3, &[0])?; // BLIT_EVENT_STORE
-    e.ccu_resolve()?;
+    if target == CONTROL {
+        e.nop()?;
+        e.nop()?;
+    } else {
+        e.ccu_resolve()?;
+    }
     e.wait_for_idle()?;
     e.flush_resolve(vm::RESULT + 384 * 4, target)?;
     e.wait_for_idle()?;
@@ -69,10 +76,6 @@ pub fn encode(buf: &mut [u32]) -> Result<(), EncodeError> {
     }
     e.copy_word(SRC + 66 * 4, vm::RESULT + 432 * 4)?;
     e.wait_for_me()?;
-    e.where_am_i(vm::RESULT)?;
-    if e.len() != (PRIME - FINAL) as usize {
-        return Err(EncodeError::Full);
-    }
     e.wait_for_idle()?;
     for reg in [0x8601, 0x8e05, 0xae01, 0xb601, 0xbe05] {
         e.write_registers(reg, &[1])?;
@@ -84,6 +87,18 @@ pub fn encode(buf: &mut [u32]) -> Result<(), EncodeError> {
     e.write_registers(0x8e07, &[(32 << 23) | (1 << 21)])?;
     // Resolve window, bin size, GMEM offset 0, RGBA8, linear pitch 128.
     e.write_registers(0x88d0, &STATE)?;
+    e.where_am_i(vm::RESULT)?;
+    if e.len() != (PRIME - FINAL) as usize {
+        return Err(EncodeError::Full);
+    }
+    // No CLEAR, LOAD or STORE event. Retain the two timestamps,
+    // register snapshot, CP sample and shadow traffic.
+    e.bin_marker(false)?;
+    for _ in 0..RECT {
+        e.nop()?;
+    }
+    store(&mut e, CONTROL)?;
+    e.bin_marker(false)?;
     clear(&mut e, 0, 0, 32, 16, BG)?;
     store(&mut e, FIRST)?;
     // BLIT_EVENT_LOAD. Wait before switching the system buffer back to
@@ -108,7 +123,7 @@ pub fn encode(buf: &mut [u32]) -> Result<(), EncodeError> {
 
 fn pixel(i: usize, target: u32) -> u32 {
     let (x, y) = (i % 32, i / 32);
-    if target == PRIME {
+    if matches!(target, PRIME | CONTROL) {
         return SEED;
     }
     if target == COPY {
@@ -131,10 +146,10 @@ pub fn check(page: &[u32; 1024], target: u32) -> Result<(), Error> {
     check_pixels(page, target, false)
 }
 
-// Only the exact untouched v25 outcome may proceed to the independent
+// Only the exact untouched v26 outcome may proceed to the independent
 // LOAD control. It never counts as a successful clear.
 fn check_pixels(page: &[u32; 1024], target: u32, untouched: bool) -> Result<(), Error> {
-    if !matches!(target, PRIME | FIRST | COPY | END) || (untouched && target != FIRST) {
+    if !matches!(target, PRIME | CONTROL | FIRST | COPY | END) || (untouched && target != FIRST) {
         return Err(Error::Context);
     }
     for (i, &word) in page.iter().enumerate() {
@@ -157,9 +172,70 @@ fn check_pixels(page: &[u32; 1024], target: u32, untouched: bool) -> Result<(), 
     Ok(())
 }
 
+// Qualcomm KGSL a6xx_reg.h and adreno_perfcounter.c. Four byte-sized
+// selectors for AXI0/1 read beats then AXI0/1 write beats. These include CP
+// traffic. Use low-word deltas without resetting counters or touching power bits.
+const EN: u32 = 0x3cc0;
+const SELECT: u32 = 0x3cc2;
+const EVENTS: u32 = u32::from_le_bytes([34, 35, 46, 47]);
+pub struct Gbif {
+    enabled: bool,
+}
+impl Gbif {
+    pub fn setup(d: &impl Device) -> Self {
+        let en = d.gpu(EN);
+        let sel = d.gpu(SELECT);
+        if en & 15 != 0 || matches!(sel, 0xdeafbead | u32::MAX) {
+            return Self { enabled: false };
+        }
+        d.set_gpu(SELECT, EVENTS);
+        if d.gpu(SELECT) != EVENTS {
+            return Self { enabled: false };
+        }
+        d.set_gpu(EN, en | 15);
+        Self {
+            enabled: d.gpu(EN) == (en | 15),
+        }
+    }
+    pub fn sample(&self, d: &impl Device) -> Option<[u32; 4]> {
+        if !self.enabled {
+            return None;
+        }
+        let words = [0x3cc4, 0x3cc5, 0x3cc6, 0x3cc7].map(|reg| d.gpu(reg));
+        (!words.contains(&0xdeafbead)).then_some(words)
+    }
+
+    pub fn report(
+        &self,
+        d: &impl Device,
+        target: u32,
+        before: Option<[u32; 4]>,
+    ) -> Option<[i64; 2]> {
+        let start = before?;
+        let end = self.sample(d)?;
+        let delta = core::array::from_fn(|i| end[i].wrapping_sub(start[i]));
+        d.report_bus(target, delta);
+        let [r0, r1, w0, w1] = delta.map(i64::from);
+        Some([r0 + r1, w0 + w1])
+    }
+}
+
+// Read and write beats across both ports. The CP seed must first show
+// more writes than the reference. Never use these totals to accept pixels.
+pub fn excess([seed, reference, clear, load]: [[i64; 2]; 4]) -> Option<[i64; 5]> {
+    (seed[1] > reference[1]).then_some([
+        seed[1] - reference[1],
+        clear[0] - reference[0],
+        clear[1] - reference[1],
+        load[0] - reference[0],
+        load[1] - reference[1],
+    ])
+}
+
 pub fn draw(
     d: &impl Device,
     base: u64,
+    bus: &Gbif,
     mut snapshot: impl FnMut(&mut [u32; 1024]),
     mut show: impl FnMut(u32, &[u32]),
     log: impl Fn(&str),
@@ -177,12 +253,17 @@ pub fn draw(
         log("CCU counters unavailable");
     }
     let counters = || [0x45c, 0x45e, 0x460].map(|reg| d.gpu(reg));
-    for (prev, target, label) in [
+    let mut totals = [None; 4];
+    for (step, (prev, target, label)) in [
         (FINAL, PRIME, "Seed destination and sample source"),
-        (PRIME, FIRST, "GMEM clear and store"),
+        (PRIME, CONTROL, "GBIF reference without pixels"),
+        (CONTROL, FIRST, "GMEM clear and store"),
         (FIRST, COPY, "GMEM load and store"),
         (COPY, END, "GMEM O X and store"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         live(d, base)?;
         if d.shadow() != prev
             || d.gpu(CP_RB_RPTR) != prev
@@ -194,7 +275,23 @@ pub fn draw(
         }
         log(label);
         let before = enabled.then(counters);
+        let start_bus = bus.sample(d);
         let done = publish(d, base, target);
+        if done.is_ok() || done == Err(Error::Timeout) {
+            let sample = bus.report(d, target, start_bus);
+            if let Some(slot) = totals.get_mut(step) {
+                *slot = sample;
+            }
+            if target == COPY && done.is_ok() {
+                if let [Some(a), Some(b), Some(c), Some(dma)] = totals
+                    && let Some(diff) = excess([a, b, c, dma])
+                {
+                    d.report_excess(diff);
+                } else {
+                    log("GBIF comparison unavailable");
+                }
+            }
+        }
         if (done.is_ok() || done == Err(Error::Timeout))
             && let Some(start) = before
         {

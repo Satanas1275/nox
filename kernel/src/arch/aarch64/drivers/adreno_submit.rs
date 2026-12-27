@@ -126,6 +126,8 @@ const MEMORY_MODES: [(u32, u32); 5] = [
 ];
 
 pub trait Device {
+    fn report_excess(&self, _diff: [i64; 5]) {}
+    fn report_bus(&self, _target: u32, _delta: [u32; 4]) {}
     fn report_store(&self, _state: &[u32], _seed: usize, _zero: usize) {}
     fn report_gmem(&self, _delta: [u32; 3]) {}
     fn report_resolve(
@@ -324,7 +326,7 @@ pub fn run_profile(
     }
     if !cfg!(feature = "rpm_gpu_write_probe") {
         log(if cfg!(feature = "rpm_gpu_resolve_probe") {
-            "V26 SM6225 memory modes"
+            "V27 SM6225 memory modes"
         } else {
             "V24 SM6225 memory modes"
         });
@@ -494,6 +496,16 @@ pub fn probe(base: u64) {
         unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
     }
     impl Device for Hardware {
+        fn report_excess(&self, [seed, cr, cw, lr, lw]: [i64; 5]) {
+            fb_println!("GBIF minus ref. Seed WR={}", seed);
+            fb_println!("Clear RD={} WR={} Load RD={} WR={}", cr, cw, lr, lw);
+        }
+        fn report_bus(&self, target: u32, [r0, r1, w0, w1]: [u32; 4]) {
+            fb_println!("GBIF {} RD={}/{} WR={}/{}", target, r0, r1, w0, w1);
+            if matches!(target, FINAL | resolve::PRIME) && w0 == 0 && w1 == 0 {
+                fb_println!("[WARN] No CP write beats. GBIF inconclusive");
+            }
+        }
         fn report_store(&self, s: &[u32], seed: usize, zero: usize) {
             fb_println!(
                 "Store base={:#x} pitch={} op={} seed={} zero={}",
@@ -673,16 +685,28 @@ pub fn probe(base: u64) {
                     *v = read32(d.0 + 4 * i as u64);
                 }
             };
+            let bus = cfg!(feature = "rpm_gpu_resolve_probe").then(|| {
+                fb_println!("[ .. ] GBIF AXI counters");
+                resolve::Gbif::setup(&d)
+            });
+            let before = bus.as_ref().and_then(|b| b.sample(&d));
+            if bus.is_some() && before.is_none() {
+                fb_println!("[WARN] GBIF counters unavailable");
+            }
             match transfer(&d, base, snapshot, &mut pixels) {
                 Ok(polls) => {
+                    if let Some(b) = &bus {
+                        let _ = b.report(&d, FINAL, before);
+                    }
                     super::fb_console::show_cp_tile(&pixels, 680);
                     fb_println!("[DONE] CP tile 256 pixels verified polls={}", polls);
                     fb_println!("Marker and guards OK. CPU display copy");
-                    if cfg!(feature = "rpm_gpu_resolve_probe") {
-                        fb_println!("[ .. ] V26 GMEM RESOLVE");
+                    if let Some(bus) = &bus {
+                        fb_println!("[ .. ] V27 GMEM RESOLVE");
                         match resolve::draw(
                             &d,
                             base,
+                            bus,
                             snapshot,
                             |x, p| super::fb_console::show_cp_tile(p, x as usize),
                             |s| fb_println!("[ .. ] {}", s),

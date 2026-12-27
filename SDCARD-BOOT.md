@@ -795,7 +795,7 @@ manuel. Relever les lignes depuis V20, y compris WPTR, FSR, FSYNR et Fault VA.
 - Sans faute classifiable, conserver les registres pour analyse. Aucun
   résultat de cette sonde ne valide le rendu des pixels.
 
-### Topaz v26 — comparaison du remplissage et de la copie via GMEM
+### Topaz v27 — trafic GBIF pendant les transferts GMEM
 
 La v24 atteint 849 avec les marqueurs attendus et des écritures couleur
 comptées. La page conserve les valeurs initiales côté CP et CPU. La v25
@@ -804,24 +804,29 @@ GMEM comptées, mais zéro pixel conforme sur 512. La destination initiale
 était nulle. Ce résultat ne distingue pas une écriture de zéros d’une
 absence d’écriture.
 
+La v26 retrouve les 512 témoins intacts après CLEAR/STORE à 935
+et LOAD/STORE à 989. Les deux marqueurs avancent et CP et CPU relisent
+0xa55ac33c. Les compteurs GMEM ne suffisent donc pas à valider la sortie.
+
 Depuis le dossier `nox`, compiler puis démarrer sans flash.
 
 ```bash
 ./tools/build_submit.sh resolve
-fastboot boot build-output/nox-boot-rpm-adreno-resolve-v26.img
+fastboot boot build-output/nox-boot-rpm-adreno-resolve-v27.img
 ```
 
-Le N reste le témoin CP à 323. La v26 réutilise la zone de 32 × 16 pixels
+Le N reste le témoin CP à 323. La v27 réutilise la zone de 32 × 16 pixels
 à 0x40020700 (pas de 128 octets). La source à 0x40017000 occupe 2 Kio
 de la dernière page du ring en lecture seule, au-delà de tout WPTR publié.
 Chaque pixel source contient son index.
 
 | WPTR | Contrôle | Échantillon attendu |
 |---|---|---|
-| 851 | Le CP initialise 512 témoins et lit le pixel source 66 | 0xff40425a en source, 0xa55ac33c en destination |
-| 935 | CLEAR puis STORE du fond uni | 0xff182034 |
-| 989 | LOAD du motif puis STORE vers la même destination | 0xff40425a |
-| 1197 | Rectangles O et X puis STORE | 0xff62d6ff |
+| 883 | Le CP initialise 512 témoins et lit le pixel source 66 | 0xff40425a en source, 0xa55ac33c en destination |
+| 937 | Référence sans événement de dessin ni transfert de pixels | 0xa55ac33c |
+| 991 | CLEAR puis STORE du fond uni | 0xff182034 |
+| 1045 | LOAD du motif puis STORE vers la même destination | 0xff40425a |
+| 1253 | Rectangles O et X puis STORE | 0xff62d6ff |
 
 Après chaque STORE, relever les lignes STORE BASE, RESOLVE WPTR et CP.
 Les deux marqueurs doivent égaler WPTR. SEED et ZERO comptent les témoins
@@ -831,6 +836,25 @@ permet le test LOAD. Le second cas reste un échec du remplissage.
 La copie doit réussir pour lancer O et X. Les contrôles incluent les
 registres de transfert, le N et les gardes des deux pages. Seul un rendu
 final vérifié est copié à l’écran par le CPU. Aucune microSD requise.
+
+Les lots 937, 991 et 1045 ont chacun 54 mots et les mêmes écritures
+de diagnostic. La référence utilise des NOP à la place des événements
+de dessin et transfert. Le premier MATCH=512/512 à 937 confirme
+simplement que les témoins sont intacts.
+
+Les lignes GBIF donnent les variations de compteurs AXI0/AXI1 en battements
+de bus, toutes sources GPU confondues. Les événements 34/35 et 46/47
+proviennent de KGSL [a6xx_reg.h](https://github.com/LineageOS/android_kernel_qcom_sm8250/blob/lineage-20/drivers/gpu/msm/a6xx_reg.h#L876-L880).
+Les sélecteurs occupent un octet chacun selon
+[adreno_perfcounter.c](https://github.com/LineageOS/android_kernel_qcom_sm8250/blob/lineage-20/drivers/gpu/msm/adreno_perfcounter.c#L616-L643).
+La sonde laisse les compteurs actifs jusqu’au redémarrage. Elle ne modifie
+pas les sélecteurs si un compteur de trafic est déjà actif.
+
+Photographier depuis GBIF AXI COUNTERS jusqu’à l’arrêt. GBIF MINUS REF
+additionne les deux ports et soustrait la référence. Le résumé requiert
+plus d’écritures à 883 qu’à 937. Un excès en lecture sur LOAD est compatible
+avec une lecture de la source. Un excès en écriture ne prouve ni l’adresse
+ni le contenu des données. Les scores mémoire restent décisifs.
 
 ### Premier envoi de commandes Adreno
 
