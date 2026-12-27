@@ -88,6 +88,7 @@ pub trait Device {
     fn aligned_stats(&self, active: bool) -> (usize, usize, u32);
     fn report_samples(&self, _v: &[u32]) {}
     fn report_rb(&self, _delta: [u32; 12]) {}
+    fn report_strip(&self, _matched: usize, _first: u32) {}
     fn report_paths(&self, _solid: usize, _copy: usize, _blend: usize, _a: u32, _b: u32) {}
     fn report_dest(&self, _regs: &[u32]) {}
     fn report_fences(&self, _color: u32, _uche: u32) {}
@@ -444,6 +445,9 @@ pub fn probe(base: u64) {
             fb_println!("CP aligned={:#x} solid={:#x}", v[1], v[2]);
             fb_println!("CP copy={:#x} blend={:#x}", v[3], v[4]);
         }
+        fn report_strip(&self, matched: usize, first: u32) {
+            fb_println!("Strip match={}/64 first={:#x}", matched, first);
+        }
         fn report_paths(&self, solid: usize, copy: usize, blend: usize, a: u32, b: u32) {
             fb_println!("Solid={}/64 copy={}/64 blend={}/256", solid, copy, blend);
             fb_println!("Solid first={:#x} copy first={:#x}", a, b);
@@ -553,7 +557,7 @@ pub fn probe(base: u64) {
                         );
                         fb_println!("[DONE] A2D verified WPTR={} fence OK", target);
                     };
-                    fb_println!("[ .. ] V16 FILL aligned COPY strip SCALE solid and blend");
+                    fb_println!("[ .. ] V17 isolated blits");
                     if !a2d::setup_counters(&d) {
                         fb_println!("[WARN] RB CCU or UCHE counters unconfirmed");
                     }

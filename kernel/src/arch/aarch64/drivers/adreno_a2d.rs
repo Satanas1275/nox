@@ -15,7 +15,12 @@ const SEED: u32 = 0xa55ac33c;
 const PRIME: u32 = FINAL + 259 + 3;
 const UCHE_FENCE: u32 = FENCE + 64;
 const DRAIN: u32 = 7;
-pub const CLEAR: u32 = PRIME + 56 + 7 + 2 + 1 + DRAIN + 16 + 48 + 19 + 3 + 6 * 6 + 1 + 2 * 4;
+// Each isolated draw retires through two timestamp writes and WHERE_AM_I.
+const RETIRE: u32 = 10 + DRAIN;
+const FILL: u32 = PRIME + 60 + RETIRE;
+const STRIP: u32 = FILL + 18 + RETIRE;
+const COPY_DONE: u32 = STRIP + 27 + RETIRE;
+pub const CLEAR: u32 = COPY_DONE + 23 + RETIRE + 16 + 3 + 6 * 6 + 1;
 const RENDER: u32 = CLEAR - (6 * 6 + 1 + 3);
 pub const OUTLINE: u32 = CLEAR + 36 + DRAIN;
 pub const END: u32 = OUTLINE + 13 * 13 + 10 + DRAIN;
@@ -107,7 +112,7 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     e.write_registers(0x8c2c, &GREEN.to_le_bytes().map(u32::from))?;
     e.wait_for_idle()?;
     e.blit_fill_tile()?;
-    e.wait_for_idle()?;
+    finish(&mut e, FILL)?;
     // Two disjoint 16x4 controls. Keep the final 512 bytes as guards
     // and marker. All addresses are within the existing result page.
     e.write_registers(0x8c17, &[0x30, DST + 1024, 0, 1])?;
@@ -115,7 +120,7 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     e.write_registers(0x8c2c, &LIGHT.to_le_bytes().map(u32::from))?;
     e.wait_for_idle()?;
     e.blit_scale()?;
-    e.wait_for_idle()?;
+    finish(&mut e, STRIP)?;
 
     // Linear nearest copy of the first four rows of the verified N.
     // TPL1_A2D_SRC_TEXTURE_PITCH uses 64-byte units in bits 9..23.
@@ -129,7 +134,7 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     e.write_registers(0x8c18, &[DST + 1280, 0])?;
     e.wait_for_idle()?;
     e.blit_copy_strip()?;
-    e.wait_for_idle()?;
+    finish(&mut e, COPY_DONE)?;
 
     // Pixel operation BLENDING, source ONE and destination ZERO for
     // both RGB and alpha. Keep this state for the outline and X.
@@ -205,7 +210,10 @@ pub fn draw(
     let mut page = [0; 1024];
     for (prev, target, label) in [
         (FINAL, PRIME, "Prime A2D destination"),
-        (PRIME, CLEAR, "A2D clear"),
+        (PRIME, FILL, "FILL aligned"),
+        (FILL, STRIP, "SCALE solid"),
+        (STRIP, COPY_DONE, "COPY strip"),
+        (COPY_DONE, CLEAR, "SCALE blend"),
         (CLEAR, OUTLINE, "A2D nested rectangles"),
         (OUTLINE, END, "A2D X blocks"),
     ] {
@@ -220,6 +228,50 @@ pub fn draw(
             return Err(Error::Context);
         }
         let before = counters(d);
+        if matches!(target, FILL | STRIP | COPY_DONE) {
+            let retired = publish(d, base, target);
+            if retired == Err(Error::Timeout) {
+                log("Timeout partial counters");
+            } else if let Err(e) = retired {
+                return Err(e);
+            }
+            let after = counters(d);
+            d.report_rb(core::array::from_fn(|i| after[i].wrapping_sub(before[i])));
+            retired?;
+            snapshot(&mut page);
+            live(d, base)?;
+            d.report_fences(page[384], page[400]);
+            let aligned = d.aligned_stats(true);
+            if aligned.1 != 0 {
+                return Err(Error::Aligned(aligned.0, aligned.1));
+            }
+            // Accept missing pixels for diagnosis, never writes to future
+            // surfaces, the seed, the N, or any of the guard slots.
+            for (i, &word) in page.iter().enumerate() {
+                if ((768..832).contains(&i) && target >= STRIP)
+                    || ((832..896).contains(&i) && target == COPY_DONE)
+                {
+                    continue;
+                }
+                let want = if matches!(i, 0 | 384 | 400) {
+                    target
+                } else {
+                    expected(i, PRIME)
+                };
+                if word != want {
+                    return Err(Error::ResultWord(i, word));
+                }
+            }
+            if target >= STRIP {
+                let start = if target == STRIP { 768 } else { 832 };
+                let matched = (start..start + 64)
+                    .filter(|&i| page[i] == expected(i, CLEAR))
+                    .count();
+                d.report_strip(matched, page[start]);
+            }
+            log("Checkpoint guards and fences OK");
+            continue;
+        }
         if target == CLEAR {
             // Retire draws before testing CP_MEM_TO_MEM. The two event
             // timestamps carry CLEAR even at the earlier shadow boundary.
