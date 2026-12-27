@@ -2104,13 +2104,15 @@ mod system_text;
 #[cfg(feature="rpm_gpu_desktop_probe")]
 #[test]
 fn desktop_clear_covers_exact_scanout(){
-    use present::{Frame,mixer::DesktopFrame};
+    use present::Frame;
+    let frame=present::system::desktop::test_frame();
     let mut screen=vec![0;1080*2400];
     let mut words=[0;642];
-    DesktopFrame::Clear.encode(&mut words,193).unwrap();
+    frame.encode(&mut words,193).unwrap();
     for field in 0..2{
         decode_at(&words[field*321..field*321+321],field,386+field as u32,&mut screen,0);
     }
-    assert!(screen.iter().all(|v|*v==0xff0b1018));
-    DesktopFrame::Clear.verify(&|pa|screen[((pa-0x5c000000)/4)as usize]).unwrap();
+    assert!(screen.iter().all(|v|matches!(*v,0xff0b1018|0xff192434)));
+    assert_eq!(screen[600*1080+204],0xff192434);
+    frame.verify(&|pa|screen[((pa-0x5c000000)/4)as usize]).unwrap();
 }

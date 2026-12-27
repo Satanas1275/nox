@@ -10,6 +10,7 @@ enum Page {
     Calc,
     Notes,
     Watch,
+    Settings,
     Power,
     Recent,
     Alerts,
@@ -22,15 +23,14 @@ enum Page {
     Countdown,
 }
 use Page::*;
-const APPS: [Page; 8] = [Calc, Notes, Watch, Power, Focus, Countdown, Radio, About];
-const DOCK: [Page; 4] = [Notes, Calc, Watch, Quick];
-const GROUPS: [[Page; 2]; 6] = [
+const APPS: [Page; 4] = [Calc, Notes, Watch, Settings];
+const DOCK: [Page; 4] = [Notes, Calc, Watch, Settings];
+const DETAILS: [Page; 4] = [Radio, Power, Focus, About];
+const GROUPS: [[Page; 2]; 4] = [
     [Watch, Notes],
-    [Countdown, About],
-    [Calc, Power],
-    [Radio, About],
-    [Notes, Focus],
-    [Watch, Countdown],
+    [Settings, Calc],
+    [Calc, Settings],
+    [Watch, Notes],
 ];
 const MODES: [&str; 4] = ["Normal", "Travail", "Repos", "Ne pas deranger"];
 impl Page {
@@ -39,7 +39,8 @@ impl Page {
             Home => "Accueil",
             Calc => "Calcul",
             Notes => "Notes",
-            Watch => "Chrono",
+            Watch => "Horloge",
+            Settings => "Parametres",
             Power => "Energie",
             Recent => "Recents",
             Alerts => "Notifications",
@@ -131,6 +132,8 @@ struct Desk {
     page: Page,
     under: Page,
     under_origin: Page,
+    parent: Page,
+    under_parent: Page,
     recent: [Option<Page>; 8],
     origin: Page,
     entered: u64,
@@ -168,14 +171,22 @@ impl Desk {
         if matches!(p, Quick | Alerts) && !matches!(self.page, Quick | Alerts) {
             self.under = self.page;
             self.under_origin = self.origin;
+            self.under_parent = if self.parent == Quick {
+                Home
+            } else {
+                self.parent
+            };
             // Do not build cycles by reopening controls from a detail card.
-            if self.origin == Quick && APPS.contains(&self.page) {
+            if self.origin == Quick {
                 self.under_origin = Home;
             }
         }
         if p == Search {
             self.qlen = 0;
             self.scroll = 0;
+        }
+        if DETAILS.contains(&p) || p == Countdown {
+            self.parent = self.page;
         }
         if APPS.contains(&p) {
             self.origin = match self.page {
@@ -197,16 +208,18 @@ impl Desk {
         let target = match self.page {
             Quick | Alerts => {
                 self.origin = self.under_origin;
+                self.parent = self.under_parent;
                 self.under
             }
             Search => Library,
+            Radio | Power | Focus | About | Countdown => self.parent,
             p if APPS.contains(&p) => self.origin,
             _ => Home,
         };
         self.page = target;
         self.entered = self.ms;
     }
-    fn results(&self) -> ([Page; 8], usize) {
+    fn results(&self) -> ([Page; APPS.len()], usize) {
         let mut list = APPS;
         list.sort_unstable_by_key(|p| (section(p.name()), p.name()));
         let mut count = 0;
@@ -280,16 +293,21 @@ impl Desk {
         }
         match self.page {
             Home => {
-                if let Some(p) = grid(x, y, 40, 208, 250, 264, 4, 6).and_then(|i| APPS.get(i)) {
-                    self.open(*p)
+                if let Some(i) = grid(x, y, 60, 240, 490, 470, 2, 1) {
+                    self.open(if i == 0 { Power } else { Countdown });
                 } else if y >= 1770 {
                     self.open(Library)
+                }
+            }
+            Settings => {
+                if let Some(i) = grid(x, y, 60, 480, 960, 250, 1, 4) {
+                    self.open(DETAILS[i]);
                 }
             }
             Library => {
                 if y < 420 {
                     self.open(Search)
-                } else if let Some(i) = grid(x, y, 60, 430, 490, 456, 2, 3) {
+                } else if let Some(i) = grid(x, y, 60, 430, 490, 456, 2, 2) {
                     self.open(self.group(i)[usize::from((x - 60) % 490 >= 235)]);
                 }
             }
@@ -383,13 +401,17 @@ impl Desk {
                     }
                 }
             }
-            Quick => {
-                if let Some(i) = grid(x, y, 60, 420, 490, 460, 2, 1) {
-                    self.open([Radio, Power][i]);
-                } else if let Some(i) = grid(x, y, 60, 1480, 490, 374, 2, 1) {
-                    self.open([Focus, Countdown][i]);
-                }
-            }
+            Quick => match (x, y) {
+                (60..=524, 400..=864) => self.open(Radio),
+                (60..=524, 1135..=1354) => self.open(Focus),
+                (550..=769, 1380..=1599) => self.open(Power),
+                (795..=1014, 1380..=1599) => self.open(Countdown),
+                (60..=279, 1625..=1844) => self.open(Calc),
+                (305..=524, 1625..=1844) => self.open(Notes),
+                (550..=769, 1625..=1844) => self.open(Watch),
+                (795..=1014, 1625..=1844) => self.open(Settings),
+                _ => {}
+            },
             Power => {}
         }
     }
@@ -400,7 +422,7 @@ impl Desk {
         }
     }
     fn slider(&self) -> bool {
-        matches!(self.page, Quick | Power)
+        self.page == Power
     }
 }
 
@@ -440,6 +462,9 @@ impl Input {
             let dx = i32::from(b.x) - i32::from(a.x);
             let dy = i32::from(b.y) - i32::from(a.y);
             let middle = (160..2190).contains(&a.y);
+            if d.page == Quick && (550..770).contains(&a.x) && (890..1355).contains(&a.y) {
+                return None;
+            }
             if a.y >= 2190 && dy < -150 && dx.abs() < 250 {
                 let duration = d.ms.saturating_sub(self.down);
                 let paused = d.ms.saturating_sub(self.moved) >= 110;
@@ -492,6 +517,14 @@ impl Input {
                 if d.page == Search && (330..1302).contains(&a.y) && a.x >= 963 {
                     d.jump(p.y as usize);
                 }
+                if d.page == Quick
+                    && (550..770).contains(&a.x)
+                    && (890..1355).contains(&a.y)
+                    && !d.fault
+                {
+                    let step = 1 + ((1354 - p.y.clamp(890, 1354)) * 15 + 232) / 464;
+                    return (!d.sent || step as u8 != d.step).then_some(step as u8);
+                }
                 if d.slider() && a.x >= 66 && a.x < 828 && (1120..1280).contains(&a.y) && !d.fault {
                     return self
                         .slider
@@ -520,7 +553,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         fb_println,
         input::focaltech::MAX_CONTACTS,
     };
-    fb_println!("[ .. ] V38 desktop");
+    fb_println!("[ .. ] V39 desktop");
     if let Err(e) = touch::initialize() {
         fb_println!("[STOP] FT {:?}", e);
         return;
@@ -583,7 +616,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
             }
             if let Err(e) = render(
                 super::super::motion::FRAMES + 1 + frames,
-                DesktopFrame::Clear,
+                DesktopFrame::Clear(view::plan(&desk)),
             ) {
                 fb_println!("[STOP] Desktop clear {:x?}", e);
                 return;
@@ -591,7 +624,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
             frames += 1;
             last = None;
         }
-        let mut surface = view::Surface;
+        let mut surface = view::Surface(0);
         display.draw(&desk, &mut surface);
         if desk.slider() {
             let state = (
@@ -637,6 +670,12 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
 }
 
 #[cfg(test)]
+pub fn test_frame() -> super::super::mixer::DesktopFrame {
+    let mut d = Desk::new();
+    d.open(Quick);
+    super::super::mixer::DesktopFrame::Clear(view::plan(&d))
+}
+#[cfg(test)]
 mod tests {
     use super::*;
     fn swipe(d: &mut Desk, a: (u16, u16), b: (u16, u16)) {
@@ -670,16 +709,16 @@ mod tests {
         swipe(&mut d, (540, 450), (532, 720));
         assert_eq!(d.page, Search);
         let (results, n) = d.results();
-        assert_eq!(n, 8);
-        assert_eq!(results[0], About);
+        assert_eq!(n, 4);
+        assert_eq!(results[0], Calc);
         d.jump(330 + 36 * 13);
         assert_eq!(results[d.scroll], Notes);
         assert_eq!(section("#test"), 26);
         d.tap(589, 1750); // N
         d.tap(855, 1410); // O
         let (results, n) = d.results();
-        assert_eq!(&results[..n], &[Watch, Notes]);
-        d.tap(300, 520);
+        assert_eq!(&results[..n], &[Notes]);
+        d.tap(300, 420);
         assert_eq!(d.page, Notes);
         d.open(Quick);
         d.open(Power);
@@ -694,7 +733,7 @@ mod tests {
         swipe(&mut d, (150, 900), (600, 900));
         assert_eq!(d.page, Home);
         for p in APPS {
-            assert!((0..6).any(|i| d.group(i).contains(&p)));
+            assert!((0..4).any(|i| d.group(i).contains(&p)));
         }
     }
     #[test]
@@ -715,9 +754,65 @@ mod tests {
         assert_eq!(d.alerts, 1);
     }
     #[test]
+    fn settings_and_shade_routes() {
+        let mut d = Desk::new();
+        d.tap(900, 2000);
+        assert_eq!(d.page, Settings);
+        for (i, p) in DETAILS.iter().enumerate() {
+            d.tap(320, 555 + i * 250);
+            assert_eq!(d.page, *p);
+            d.back();
+            assert_eq!(d.page, Settings);
+        }
+        assert_eq!(d.recent[1], None);
+        d.open(Quick);
+        for (x, y, page) in [
+            (240, 500, Radio),
+            (250, 1200, Focus),
+            (680, 1440, Power),
+            (840, 1500, Countdown),
+            (400, 1710, Notes),
+        ] {
+            d.tap(x, y);
+            assert_eq!(d.page, page);
+            d.back();
+            assert_eq!(d.page, Quick);
+        }
+        d.back();
+        assert_eq!(d.page, Settings);
+        for p in [Power, Radio, Focus, About, Quick, Countdown] {
+            assert!(!APPS.contains(&p) && !DOCK.contains(&p));
+        }
+    }
+    #[test]
+    fn quick_slider_captures_vertical_gesture() {
+        let mut d = Desk::new();
+        d.open(Quick);
+        let mut input = Input::default();
+        for (y, n) in [(1300, 3), (1700, 1), (610, 16)] {
+            assert_eq!(
+                input.update(&mut d, &[Contact { id: 0, x: 650, y }]),
+                Some(n)
+            );
+        }
+        input.update(&mut d, &[]);
+        assert_eq!(d.page, Quick);
+        assert_eq!(
+            input.update(
+                &mut d,
+                &[Contact {
+                    id: 0,
+                    x: 900,
+                    y: 950
+                }]
+            ),
+            None
+        );
+    }
+    #[test]
     fn navigation() {
         let mut d = Desk::new();
-        swipe(&mut d, (401, 275), (401, 275));
+        swipe(&mut d, (180, 2030), (180, 2030));
         assert_eq!(d.page, Notes);
         swipe(&mut d, (150, 42), (160, 500));
         assert_eq!(d.page, Alerts);
@@ -800,8 +895,12 @@ mod tests {
         i.update(&mut d, &[]);
         assert_eq!(d.page, Home);
     }
-    struct Screen(Vec<u32>);
+    struct Screen(Vec<u32>, usize);
     impl view::Canvas for Screen {
+        fn prefilled(&mut self, _: super::super::Rect) -> bool {
+            self.1 += 1;
+            self.1 <= 22
+        }
         fn pixel(&mut self, x: usize, y: usize, color: u32) {
             assert!(x < 1080 && y < 2400);
             self.0[y * 1080 + x] = color;
@@ -822,15 +921,26 @@ mod tests {
                 phase: 2,
             }),
         );
-        let mut s = Screen(vec![0; 1080 * 2400]);
+        let mut s = Screen(vec![0; 1080 * 2400], 0);
         let mut v = view::Display::default();
         for page in [
             Home, Notes, Calc, Watch, Power, Quick, Alerts, Recent, Library, Search, Countdown,
-            About, Radio, Focus,
+            About, Radio, Focus, Settings,
         ] {
             d.open(page);
             d.ms += 600;
+            let mut reference = Screen(vec![0xff0b1018; 1080 * 2400], 23);
+            view::Display::default().draw(&d, &mut reference);
+            s.1 = 0;
+            for super::super::Rect(x, y, w, h, color) in view::plan(&d).0 {
+                assert!(x + w <= 1080 && y + h <= 2400 && (y | h) & 1 == 0 && w > 0 && h > 0);
+                for j in y..y + h {
+                    let a = (j * 1080 + x) as usize;
+                    s.0[a..a + w as usize].fill(color);
+                }
+            }
             v.draw(&d, &mut s);
+            assert!(s.0 == reference.0, "GPU layout differs on {page:?}");
             if d.slider() {
                 for row in 1116..1284 {
                     assert!(

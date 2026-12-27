@@ -1,8 +1,9 @@
 //! Fixed Topaz layout. CPU text and decorations never overlap live A2D fields.
+use super::super::{Panel, Rect};
 use super::*;
 use core::fmt::{self, Write};
 
-const FONT: &[u8; 95 * 4097] = include_bytes!(env!("NOX_DESKTOP_FONT"));
+const FONT: &[u8; 95 * 4101 + 22 * 4096] = include_bytes!(env!("NOX_DESKTOP_FONT"));
 const BG: u32 = 0xff0b1018;
 const CARD: u32 = 0xff192434;
 const WHITE: u32 = 0xfff0f5ff;
@@ -42,23 +43,65 @@ pub(super) trait Canvas {
             }
         }
     }
+    fn prefilled(&mut self, _r: Rect) -> bool {
+        false
+    }
     fn card(&mut self, x: usize, y: usize, w: usize, h: usize, c: u32) {
+        self.rounded(x, y, w, h, c, false);
+    }
+    // Static, non-overlapping tiles. Offload the inscribed rectangle
+    // and only paint the curved margins in software.
+    fn tile(&mut self, x: usize, y: usize, w: usize, h: usize, c: u32) {
+        self.rounded(x, y, w, h, c, true);
+    }
+    fn rounded(&mut self, x: usize, y: usize, w: usize, h: usize, c: u32, tile: bool) {
         let r = 86.min(w / 2).min(h / 2);
-        for row in 0..h {
+        let inset = |row: usize| {
             let d = r.saturating_sub(row.min(h - 1 - row));
-            let inset = r - ((r.pow(4) - d.pow(4)).isqrt()).isqrt();
-            self.rect(x + inset, y + row, w - 2 * inset, 1, c);
+            r - (r.pow(4) - d.pow(4)).isqrt().isqrt()
+        };
+        if h < 6 {
+            self.rect(x, y, w, h, c);
+            return;
+        }
+        let top = (r / 3 + 1 + y).next_multiple_of(2) - y;
+        let bottom = (y + h - r / 3 - 1) & !1;
+        let side = inset(top.min(y + h - bottom));
+        let gpu = tile
+            && self.prefilled(Rect(
+                (x + side) as u32,
+                (y + top) as u32,
+                (w - 2 * side) as u32,
+                (bottom - y - top) as u32,
+                c,
+            ));
+        for row in 0..h {
+            let pad = inset(row);
+            if gpu && (top..bottom - y).contains(&row) {
+                if pad < side {
+                    self.rect(x + pad, y + row, side - pad, 1, c);
+                    self.rect(x + w - side, y + row, side - pad, 1, c);
+                }
+            } else {
+                self.rect(x + pad, y + row, w - 2 * pad, 1, c);
+            }
         }
     }
     fn text(&mut self, mut x: usize, y: usize, size: usize, fg: u32, bg: u32, bytes: &[u8]) {
         for &b in bytes {
-            let base = (b.clamp(32, 126) - 32) as usize * 4097;
+            let base = (b.clamp(32, 126) - 32) as usize * 4101;
             let width = (FONT[base] as usize * size + 23) / 46;
-            for j in 0..64 * size / 46 {
-                for i in 0..64 * size / 46 {
-                    let a = FONT[base + 1 + (j * 46 / size) * 64 + i * 46 / size] as u32;
+            let bound = |i: usize| {
+                (FONT[base + i] as usize * size)
+                    .div_ceil(46)
+                    .min(64 * size / 46)
+            };
+            for j in bound(2)..bound(4) {
+                let row = base + 5 + j * 46 / size * 64;
+                for i in bound(1)..bound(3) {
+                    let a = FONT[row + i * 46 / size] as u32;
                     if a != 0 && x + i < 1080 {
-                        self.pixel(x + i, y + j, mix(bg, fg, a));
+                        self.pixel(x + i, y + j, if a == 255 { fg } else { mix(bg, fg, a) });
                     }
                 }
             }
@@ -66,10 +109,35 @@ pub(super) trait Canvas {
         }
     }
 }
+// Reuse the desktop clear submission: 1 background + 22 tile slots.
+// Empty slots repeat a background pixel pair outside all UI regions.
+struct Plan(Panel, usize);
+impl Canvas for Plan {
+    fn pixel(&mut self, _: usize, _: usize, _: u32) {}
+    fn rect(&mut self, _: usize, _: usize, _: usize, _: usize, _: u32) {}
+    fn text(&mut self, _: usize, _: usize, _: usize, _: u32, _: u32, _: &[u8]) {}
+    fn prefilled(&mut self, r: Rect) -> bool {
+        if self.1 < 23 {
+            self.0.0[self.1] = r;
+            self.1 += 1;
+        }
+        true
+    }
+}
+pub(super) fn plan(d: &Desk) -> Panel {
+    let mut p = Plan(Panel([Rect(0, 0, 2, 2, BG); 23], false), 1);
+    p.0.0[0] = Rect(0, 0, 1080, 2400, BG);
+    layout(&mut p, d);
+    p.0
+}
 #[cfg(not(test))]
-pub(super) struct Surface;
+pub(super) struct Surface(pub usize);
 #[cfg(not(test))]
 impl Canvas for Surface {
+    fn prefilled(&mut self, _: Rect) -> bool {
+        self.0 += 1;
+        self.0 <= 22
+    }
     // MMU off: aligned paired stores, scalar ends for odd coordinates.
     fn rect(&mut self, x: usize, y: usize, w: usize, h: usize, c: u32) {
         if x >= 1080 || y >= 2400 {
@@ -174,7 +242,7 @@ fn icon(c: &mut impl Canvas, p: Page, x: usize, y: usize) {
                 r(29 + 24 * i, 88 - 20 * i, 16, 24 + i * 20, BG);
             }
         }
-        Quick => {
+        Settings => {
             for i in 0..3 {
                 r(27, 39 + 30 * i, 94, 8, BG);
                 r(if i == 1 { 80 } else { 43 }, 31 + 30 * i, 24, 24, BG);
@@ -189,7 +257,7 @@ fn icon(c: &mut impl Canvas, p: Page, x: usize, y: usize) {
 fn center(c: &mut impl Canvas, x: usize, y: usize, size: usize, col: u32, bg: u32, name: &str) {
     let w: usize = name
         .bytes()
-        .map(|b| (FONT[(b.clamp(32, 126) - 32) as usize * 4097] as usize * size + 23) / 46)
+        .map(|b| (FONT[(b.clamp(32, 126) - 32) as usize * 4101] as usize * size + 23) / 46)
         .sum();
     c.text(x.saturating_sub(w / 2), y, size, col, bg, name.as_bytes());
 }
@@ -205,29 +273,27 @@ fn launcher(c: &mut impl Canvas, d: &Desk) {
                 c.pixel(x, y + 1, col);
             }
         }
-        for (i, p) in APPS.iter().enumerate() {
-            let x = 40 + i % 4 * 250;
-            let y = 208 + i / 4 * 264;
-            icon(c, *p, x + 51, y);
-            center(c, x + 125, y + 165, 30, WHITE, BG, p.name());
+        for (i, title) in ["Batterie", "Minuteur"].iter().enumerate() {
+            let x = 60 + i * 490;
+            c.tile(x, 240, 464, 460, CARD);
+            symbol(c, x + 90, 333, [14, 19][i], [MINT, SUN][i], CARD);
+            c.text(x + 53, 564, 42, WHITE, CARD, title.as_bytes());
         }
     } else {
-        c.card(60, 204, 960, 180, CARD);
+        c.tile(60, 204, 960, 180, CARD);
         c.text(118, 256, 43, MUTE, CARD, b"Rechercher une app");
         for (i, title) in [
             "Suggestions",
             "Ajouts recents",
             "Utilitaires",
-            "Systeme",
             "Organisation",
-            "Temps",
         ]
         .iter()
         .enumerate()
         {
             let x = 60 + i % 2 * 490;
             let y = 430 + i / 2 * 456;
-            c.card(x, y, 470, 423, CARD);
+            c.tile(x, y, 470, 423, CARD);
             c.text(x + 38, y + 37, 41, WHITE, CARD, title.as_bytes());
             for (j, p) in d.group(i).iter().enumerate() {
                 icon(c, *p, x + 44 + j * 230, y + 129);
@@ -248,13 +314,13 @@ fn launcher(c: &mut impl Canvas, d: &Desk) {
             },
         );
     }
-    c.card(60, 1930, 960, 260, CARD);
+    c.tile(60, 1930, 960, 260, CARD);
     for (i, p) in DOCK.iter().enumerate() {
         icon(c, *p, 106 + i * 240, 1986);
     }
 }
 
-fn search(c: &mut impl Canvas, d: &Desk) {
+fn search(c: &mut impl Canvas, d: &Desk, old: &mut [Option<Page>; 4]) {
     c.card(60, 188, 750, 142, CARD);
     if d.qlen == 0 {
         c.text(102, 234, 37, MUTE, CARD, b"Rechercher");
@@ -262,16 +328,25 @@ fn search(c: &mut impl Canvas, d: &Desk) {
         c.text(102, 234, 34, WHITE, CARD, &d.query[..d.qlen]);
     }
     c.text(837, 230, 38, MINT, BG, b"Annuler");
-    c.rect(52, 341, 892, 936, BG);
+
     let (list, n) = d.results();
-    if n == 0 {
-        c.text(82, 487, 40, MUTE, BG, b"Aucun resultat");
-    }
-    for (i, p) in list[d.scroll.min(n)..n].iter().take(6).enumerate() {
+    for (i, slot) in old.iter_mut().enumerate() {
+        let next = list[..n].get(d.scroll + i).copied();
+        if *slot == next {
+            continue;
+        }
         let y = 350 + i * 152;
-        c.card(66, y, 860, 140, CARD);
-        c.card(94, y + 38, 64, 64, accent(*p));
-        c.text(201, y + 39, 43, WHITE, CARD, p.name().as_bytes());
+        if let Some(p) = next {
+            c.card(66, y, 860, 140, CARD);
+            c.card(94, y + 38, 64, 64, accent(p));
+            c.text(201, y + 39, 43, WHITE, CARD, p.name().as_bytes());
+        } else {
+            c.rect(66, y, 860, 140, BG);
+        }
+        *slot = next;
+    }
+    if n == 0 {
+        c.text(110, 398, 40, MUTE, BG, b"Aucun resultat");
     }
     for (i, ch) in b"ABCDEFGHIJKLMNOPQRSTUVWXYZ#".iter().enumerate() {
         let active = n > d.scroll && section(list[d.scroll].name()) == i as u8;
@@ -287,32 +362,100 @@ fn search(c: &mut impl Canvas, d: &Desk) {
     }
 }
 
-fn system_cards(c: &mut impl Canvas, d: &Desk, offset: usize) {
-    for (i, p) in [Radio, Power, Focus, Countdown].into_iter().enumerate() {
-        let x = 60 + 490 * (i % 2);
-        let y = if i < 2 { 420 } else { 1480 };
-        let h = if i < 2 { 432 } else { 352 };
-        c.rect(x, y - 16, 470, h + 84, BG);
-        let top = y + offset - 12;
-        c.card(x, top, 470, h, CARD);
-        icon(c, p, x + 45, top + 36);
-        c.text(x + 42, top + 207, 42, WHITE, CARD, p.name().as_bytes());
-        let detail = match p {
-            Radio => "Pilotes absents",
-            Power => "Batterie et GPU",
-            Focus => MODES[d.focus],
-            _ => {
-                if d.deadline.is_some() {
-                    "En cours"
-                } else {
-                    "Programmer"
-                }
+fn symbol(c: &mut impl Canvas, x: usize, y: usize, id: usize, fg: u32, bg: u32) {
+    let start = 95 * 4101 + id * 4096;
+    for j in 0..88 {
+        for i in 0..88 {
+            let a = FONT[start + j * 64 / 88 * 64 + i * 64 / 88] as u32;
+            if a != 0 {
+                c.pixel(
+                    x + i - 44,
+                    y + j - 44,
+                    if a == 255 { fg } else { mix(bg, fg, a) },
+                );
             }
-        };
-        c.text(x + 42, top + 278, 32, MUTE, CARD, detail.as_bytes());
+        }
     }
 }
-
+fn quick(c: &mut impl Canvas, d: &Desk) {
+    const DIM: u32 = 0xff72849a;
+    const WELL: u32 = 0xff2b3a50;
+    c.tile(60, 400, 464, 464, CARD);
+    for id in 0..4 {
+        let x = 184 + 216 * (id % 2);
+        let y = 524 + 216 * (id / 2);
+        for j in 0..170usize {
+            let r = (85usize.pow(2) - j.abs_diff(85).pow(2)).isqrt();
+            c.rect(x - r, y + j - 85, r * 2, 1, WELL);
+        }
+        symbol(c, x, y, id, MUTE, WELL);
+    }
+    c.tile(550, 400, 464, 464, CARD);
+    symbol(c, 782, 520, 21, DIM, CARD);
+    center(c, 782, 591, 42, WHITE, CARD, "A l'arret");
+    for i in 0..3 {
+        symbol(c, 646 + i * 136, 746, 4 + i, DIM, CARD);
+    }
+    for (i, id) in [7, 8, 12, 13, 14, 19, 17, 18, 15, 16]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 60 + i % 4 * 245;
+        let y = if i < 2 { 890 } else { 1380 + (i - 2) / 4 * 245 };
+        let x = if i < 2 { x } else { 60 + (i - 2) % 4 * 245 };
+        c.tile(x, y, 220, 220, CARD);
+        symbol(
+            c,
+            x + 110,
+            y + 110,
+            id,
+            if i < 4 {
+                DIM
+            } else {
+                [MINT, SUN, BLUE, SUN, PINK, WHITE][i - 4]
+            },
+            CARD,
+        );
+    }
+    c.tile(60, 1135, 464, 220, CARD);
+    symbol(c, 151, 1245, 9, 0xffbea5ff, CARD);
+    c.text(
+        218,
+        1217,
+        32,
+        WHITE,
+        CARD,
+        if d.focus == 0 {
+            b"Concentration"
+        } else {
+            MODES[d.focus].as_bytes()
+        },
+    );
+    c.tile(795, 890, 220, 464, CARD);
+    symbol(c, 905, 1254, 11, DIM, CARD);
+    center(c, 540, 1960, 31, MUTE, BG, "Commandes grises indisponibles");
+}
+fn brightness(c: &mut impl Canvas, step: u8, old: Option<u8>, fault: bool) {
+    let split = |s: u8| 1354 - 464 * s as usize / 16;
+    let cut = split(step);
+    let prev = old.map(split);
+    for y in 890..1354usize {
+        if prev.is_some_and(|last| (y < last) == (y < cut)) {
+            continue;
+        }
+        let d = 86usize.saturating_sub((y - 890).min(1353 - y));
+        let inset = 86 - (86usize.pow(4) - d.pow(4)).isqrt().isqrt();
+        c.rect(
+            550 + inset,
+            y,
+            220 - 2 * inset,
+            1,
+            if y < cut { CARD } else { SUN },
+        );
+    }
+    c.card(608, 1202, 104, 104, BG);
+    symbol(c, 660, 1254, 10, if fault { PINK } else { SUN }, BG);
+}
 // Integer keyframes, quantized to avoid redrawing settled cards.
 fn spring(ms: u64, delay: u64) -> usize {
     let t = ms.saturating_sub(delay);
@@ -321,7 +464,9 @@ fn spring(ms: u64, delay: u64) -> usize {
 }
 fn notifications(c: &mut impl Canvas, d: &Desk, old: &mut [usize; 4], reset: bool) {
     if reset {
-        c.rect(60, 465, 960, 1270, BG);
+        if *old != [0; 4] {
+            c.rect(60, 465, 960, 1270, BG);
+        }
         *old = [usize::MAX; 4];
         if d.alerts == 0 {
             c.text(60, 570, 42, MUTE, BG, b"Aucune notification");
@@ -351,10 +496,21 @@ fn notifications(c: &mut impl Canvas, d: &Desk, old: &mut [usize; 4], reset: boo
         if old[row] == shift {
             continue;
         }
+        let y = 498 + row * 278;
+        let top = y + shift;
+        if old[row] != usize::MAX {
+            // Only erase the exposed edge and curved corners. The new
+            // opaque card covers all the previous content in the middle.
+            let prev = y + old[row];
+            let h = prev.abs_diff(top);
+            let start = if top > prev { prev } else { top + 198 };
+            c.rect(60, start, 960, h, BG);
+            let corner = if top > prev { top } else { top + 198 - 86 };
+            for x in [60, 934] {
+                c.rect(x, corner, 86, 86, BG);
+            }
+        }
         old[row] = shift;
-        let y = 510 + row * 278;
-        c.rect(60, y - 12, 960, 278, BG);
-        let top = y + shift - 12;
         c.card(60, top, 960, 198, CARD);
         let tint = [BLUE, MINT, SUN, PINK][bit];
         c.card(100, top + 53, 90, 90, tint);
@@ -366,8 +522,8 @@ fn notifications(c: &mut impl Canvas, d: &Desk, old: &mut [usize; 4], reset: boo
 
 fn layout(c: &mut impl Canvas, d: &Desk) {
     let p = d.page;
-    if !matches!(p, Home | Library | Search) {
-        c.text(60, 210, 29, MINT, BG, b"NOX    /    38");
+    if !matches!(p, Home | Library | Search | Quick) {
+        c.text(60, 210, 29, MINT, BG, b"NOX    /    39");
         c.text(60, 296, 67, WHITE, BG, p.name().as_bytes());
     }
     match p {
@@ -376,22 +532,32 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
             for (i, &key) in LETTERS.iter().enumerate() {
                 let x = 40 + i % 10 * 100;
                 let y = 1370 + i / 10 * 168;
-                c.card(x, y, 90, 156, CARD);
+                c.tile(x, y, 90, 156, CARD);
                 c.text(x + 24, y + 48, 44, WHITE, CARD, &[key]);
             }
-            c.card(40, 1880, 652, 195, CARD);
+            c.tile(40, 1880, 652, 195, CARD);
             c.text(266, 1944, 40, WHITE, CARD, b"Espace");
-            c.card(710, 1880, 330, 195, BLUE);
+            c.tile(710, 1880, 330, 195, BLUE);
             c.text(798, 1944, 40, BG, BLUE, b"Effacer");
         }
-        Quick | Focus | Countdown => {}
+        Quick => quick(c, d),
+        Settings => {
+            for (i, p) in DETAILS.iter().enumerate() {
+                let y = 480 + i * 250;
+                c.tile(60, y, 960, 230, CARD);
+                symbol(c, 180, y + 115, [2, 14, 9, 20][i], accent(*p), CARD);
+                c.text(275, y + 80, 48, WHITE, CARD, p.name().as_bytes());
+                c.text(910, y + 78, 50, MUTE, CARD, b">");
+            }
+        }
+        Focus | Countdown => {}
         About => {
             for (i, t) in [
                 "NOX   /   ARM64",
                 "Qualcomm   /   SM6225",
                 "Adreno 610   /   A2D",
                 "1080 x 2400",
-                "Session RAM   /   V38",
+                "Session RAM   /   V39",
             ]
             .iter()
             .enumerate()
@@ -400,12 +566,18 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
             }
         }
         Radio => {
-            for (i, t) in ["Wi-Fi", "Bluetooth", "Reseau mobile"].iter().enumerate() {
-                let y = 470 + i * 320;
-                c.card(60, y, 960, 286, CARD);
-                c.text(119, y + 56, 50, WHITE, CARD, t.as_bytes());
-                c.text(119, y + 166, 36, MUTE, CARD, b"Pilote indisponible");
+            for (i, t) in ["Mode avion", "Donnees mobiles", "Wi-Fi", "Bluetooth"]
+                .iter()
+                .enumerate()
+            {
+                let x = 60 + i % 2 * 490;
+                let y = 470 + i / 2 * 406;
+                c.tile(x, y, 464, 380, CARD);
+                symbol(c, x + 232, y + 108, i, MUTE, CARD);
+                center(c, x + 232, y + 196, 40, WHITE, CARD, t);
+                center(c, x + 232, y + 268, 31, MUTE, CARD, "Indisponible");
             }
+            c.text(60, 1360, 35, MUTE, BG, b"Pilotes radio non charges");
         }
         Recent => {
             if d.recent[0].is_none() {
@@ -415,14 +587,14 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 if let Some(p) = p {
                     let x = 60 + i % 2 * 488;
                     let y = 440 + i / 2 * 398;
-                    c.card(x, y, 472, 380, CARD);
+                    c.tile(x, y, 472, 380, CARD);
                     icon(c, *p, x + 48, y + 56);
                     c.text(x + 48, y + 250, 44, WHITE, CARD, p.name().as_bytes());
                 }
             }
         }
         Power => {
-            c.card(60, 510, 960, 430, CARD);
+            c.tile(60, 510, 960, 430, CARD);
             c.text(104, 550, 34, MUTE, CARD, b"Batterie");
             c.text(60, 1560, 36, MUTE, BG, b"SM5602    /    BQ25890");
             c.text(60, 1640, 36, MUTE, BG, b"Charge en lecture seule");
@@ -431,7 +603,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
             c.text(772, 326, 36, MINT, BG, b"Effacer");
         }
         Calc => {
-            c.card(60, 500, 960, 254, CARD);
+            c.tile(60, 500, 960, 254, CARD);
             c.text(68, 2070, 30, MUTE, BG, b"Calcul entier");
             for (i, &key) in KEYS.iter().enumerate() {
                 let x = 60 + i % 4 * 240;
@@ -443,7 +615,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 } else {
                     CARD
                 };
-                c.card(x, y, 230, 288, col);
+                c.tile(x, y, 230, 288, col);
                 c.text(
                     x + 86,
                     y + 90,
@@ -455,27 +627,29 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
             }
         }
         Notes => {
-            c.card(60, 490, 960, 650, CARD);
+            c.tile(60, 490, 960, 650, CARD);
             c.text(60, 1190, 34, SUN, BG, b"En RAM   /   Efface au redemarrage");
             for (i, &key) in LETTERS.iter().enumerate() {
                 let x = 40 + i % 10 * 100;
                 let y = 1300 + i / 10 * 180;
-                c.card(x, y, 90, 168, CARD);
+                c.tile(x, y, 90, 168, CARD);
                 c.text(x + 24, y + 52, 46, WHITE, CARD, &[key]);
             }
-            c.card(40, 1840, 690, 168, CARD);
+            c.tile(40, 1840, 690, 168, CARD);
             c.text(300, 1890, 43, WHITE, CARD, b"Espace");
-            c.card(740, 1840, 290, 168, SUN);
+            c.tile(740, 1840, 290, 168, SUN);
             c.text(802, 1890, 43, BG, SUN, b"Effacer");
         }
         Watch => {
-            c.card(60, 580, 960, 450, CARD);
+            c.tile(60, 1600, 960, 210, CARD);
+            center(c, 540, 1670, 48, SUN, CARD, "Minuteur");
+            c.tile(60, 580, 960, 450, CARD);
             c.text(105, 638, 36, PINK, CARD, b"Temps ecoule");
-            c.card(540, 1220, 470, 228, CARD);
+            c.tile(540, 1220, 470, 228, CARD);
             c.text(680, 1298, 48, WHITE, CARD, b"Reset");
         }
     }
-    if matches!(p, Quick | Power) {
+    if p == Power {
         c.text(60, 1010, 38, WHITE, BG, b"Luminosite");
     }
     c.card(386, 2342, 308, 12, WHITE);
@@ -485,7 +659,8 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
 pub(super) struct Display {
     page: Option<Page>,
     notifications: [usize; 4],
-    offset: Option<usize>,
+
+    rows: [Option<Page>; 4],
     query: Option<(usize, usize)>,
     mode: Option<usize>,
     countdown: Option<(u64, bool)>,
@@ -509,13 +684,11 @@ impl Display {
                 page: Some(d.page),
                 ..Self::default()
             };
-            // Hardware clears the framebuffer via DesktopFrame::Clear.
-            #[cfg(test)]
-            c.rect(0, 0, 1080, 2400, BG);
+
             layout(c, d);
         }
         if d.page == Search && self.query != Some((d.qlen, d.scroll)) {
-            search(c, d);
+            search(c, d, &mut self.rows);
             self.query = Some((d.qlen, d.scroll));
         }
         if d.page == Focus && self.mode != Some(d.focus) {
@@ -579,12 +752,39 @@ impl Display {
                 self.countdown = Some((time, running));
             }
         }
-        if d.page == Quick {
-            let offset = spring(d.ms - d.entered, 0);
-            if self.offset != Some(offset) || self.running != Some(d.deadline.is_some()) {
-                system_cards(c, d, offset);
-                self.offset = Some(offset);
-                self.running = Some(d.deadline.is_some());
+        if d.page == Quick && self.level != Some((d.step, d.sent, d.fault)) {
+            brightness(c, d.step, self.level.map(|l| l.0), d.fault);
+            self.level = Some((d.step, d.sent, d.fault));
+        }
+        if d.page == Home {
+            let time = d.deadline.map_or(d.minutes as u64 * 60, |end| {
+                end.saturating_sub(d.ms).div_ceil(1000)
+            });
+            if self.countdown != Some((time, d.deadline.is_some())) {
+                self.countdown = Some((time, d.deadline.is_some()));
+                c.rect(593, 397, 382, 142, CARD);
+                label!(
+                    c,
+                    598,
+                    415,
+                    96,
+                    SUN,
+                    CARD,
+                    "{:02}:{:02}",
+                    time / 60,
+                    time % 60
+                );
+            }
+            if self
+                .status
+                .is_none_or(|s| s.1 != d.gauge.map(|g| g.percent))
+            {
+                c.rect(105, 397, 382, 142, CARD);
+                if let Some(g) = d.gauge {
+                    label!(c, 110, 415, 96, MINT, CARD, "{}%", g.percent);
+                } else {
+                    c.text(110, 415, 96, MUTE, CARD, b"--%");
+                }
             }
         }
         if d.page == About && self.pulse != Some(d.ms / 1000) {
@@ -720,10 +920,10 @@ impl Display {
                 for (i, &ch) in line.0[..line.1.min(12)].iter().enumerate() {
                     let width = if ch.is_ascii_digit() { 72 } else { 36 };
                     if self.digits[i] != ch {
-                        let base = (ch - 32) as usize * 4097;
+                        let base = (ch - 32) as usize * 4101;
                         for j in 0..size * 64 / 46 {
                             for k in 0..width {
-                                let alpha = FONT[base + 1 + j * 46 / size * 64 + k * 46 / size];
+                                let alpha = FONT[base + 5 + j * 46 / size * 64 + k * 46 / size];
                                 c.pixel(x + k, y + j, mix(CARD, WHITE, alpha.into()));
                             }
                         }

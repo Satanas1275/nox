@@ -278,7 +278,7 @@ fn encode_rects(
 #[cfg(feature = "rpm_gpu_desktop_probe")]
 #[derive(Clone, Copy)]
 pub enum DesktopFrame {
-    Clear,
+    Clear(Panel),
     Controls(Panel),
 }
 
@@ -287,19 +287,23 @@ impl Frame for DesktopFrame {
     fn encode(self, buf: &mut [u32], sequence: u32) -> Result<(), EncodeError> {
         match self {
             Self::Controls(p) => p.encode(buf, sequence),
-            Self::Clear => {
-                // Keep the established ring packet size, splitting on even rows.
-                let bands = core::array::from_fn(|i| {
-                    let y = i as u32 * 104;
-                    Rect(0, y, 1080, if i == 22 { 2400 - y } else { 104 }, SURROUND)
-                });
-                encode_rects(buf, sequence, bands, 0x40400000, 1080, 2400)
-            }
+            Self::Clear(p) => encode_rects(buf, sequence, p.0, 0x40400000, 1080, 2400),
         }
     }
     fn verify(self, read: &impl Fn(u64) -> u32) -> Result<(), Error> {
         if let Self::Controls(p) = self {
             return p.verify(read);
+        }
+        if let Self::Clear(panel) = self {
+            for Rect(x, y, w, h, expected) in panel.0[1..].iter().copied() {
+                for row in [y, y + h - 1] {
+                    let col = x + w / 2;
+                    let got = read(0x5c000000 + u64::from(row * 1080 + col) * 4);
+                    if got != expected {
+                        return Err(Error::Screen(col, row, expected, got));
+                    }
+                }
+            }
         }
         for y in 0..2400 {
             for x in [0, 1079] {

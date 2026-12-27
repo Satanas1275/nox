@@ -1144,27 +1144,35 @@ The default build creates a Topaz Android v4 header directly. Its only
 payload is the compressed NOX ARM64 kernel. Neither the build nor the
 temporary boot requires U-Boot. The installed boot chain stays intact.
 
-#### V38 desktop
+#### V39 desktop
 
 Build from this directory. The desktop and its host tests use Python Pillow
-and Inter SemiBold (Debian packages python3-pil and fonts-inter). Override
-`NOX_FONT` with a compatible local font path if needed. The build rasterizes
-ASCII glyphs into an atlas. No font files are loaded from the phone.
+with Inter SemiBold and Font Awesome 4 by Dave Gandy (OFL 1.1).
+Debian packages are python3-pil, fonts-inter and fonts-font-awesome.
+Override `NOX_FONT` or `NOX_ICONS` for alternative installation paths.
+The atlas stores glyph bounds and rasterized control symbols. No font files are loaded from the phone.
 
 ```bash
 ./tools/build_submit.sh desktop
-fastboot boot build-output/nox-boot-rpm-adreno-desktop-v38.img
+fastboot boot build-output/nox-boot-rpm-adreno-desktop-v39.img
 ```
 
 The desktop continues from the verified V31 scanout. Adreno clears the
-1080 × 2400 display in two fields and draws the instrument bars. The
+1080 × 2400 display in two fields and paints up to 22 static tile
+interiors in the same submission. The CPU adds curved edges, labels,
+symbols and dynamic widgets. Energy uses GPU instrument bars. The
 desktop profile maps the active framebuffer rounded up to 4 KiB pages.
-Text and decorations still use CPU stores. About reports page render time
+Settings → About reports page render time
 and loop interval in milliseconds. There is no synchronized page flip.
 The clock shows elapsed session time.
 
 - Swipe down from top left for notifications or top right for controls.
-  Tap a card for details or swipe up to dismiss the panel.
+  Drag the vertical sun slider for brightness. Muted symbols represent
+  missing drivers. Tap the network group for details or the moon to
+  choose a focus mode. Swipe up to dismiss the panel.
+- The four dock apps are Notes, Calculator, Clock and Settings. Battery
+  and timer widgets link to Energy and the Clock timer. Networks,
+  Energy, Focus and About share one Settings entry in the launcher.
 - Swipe up quickly from the bottom for Home. Pause for 110 ms before
   releasing or swipe slowly over at least 380 ms for recent views.
   Swipe inward horizontally from either side for Back, away from the
