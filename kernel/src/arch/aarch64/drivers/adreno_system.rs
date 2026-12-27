@@ -20,11 +20,18 @@ fn gauge([soc, v, i]: [u16; 3]) -> Option<Gauge> {
     let signed = |word: u16| if word & 0x8000 != 0 { -1 } else { 1 };
     let mv = 2700 + signed(v) * i32::from(v & 0x7fff) * 1800 / 19622;
     let ma = signed(i) * (i32::from(i & 0x7fff) * 1000 / 4088) * 2;
-    if [soc, v, i] == [0; 3] || soc > 100 * 256 || !(2000..=4700).contains(&mv) || i == 0xffff {
+    // SM5602 SOC is sign-magnitude with eight fractional bits. Allow
+    // five percentage points of estimator overshoot at either end.
+    let raw = signed(soc) * i32::from(soc & 0x7fff);
+    if [soc, v, i] == [0; 3]
+        || !(-5 * 256..=105 * 256).contains(&raw)
+        || !(2000..=4700).contains(&mv)
+        || i == 0xffff
+    {
         return None;
     }
     Some(Gauge {
-        percent: (soc >> 8) as u8,
+        percent: (raw / 256).clamp(0, 100) as u8,
         mv,
         ma,
     })
@@ -342,7 +349,27 @@ mod tests {
         );
         assert_eq!(gauge([0xffff; 3]), None);
         assert_eq!(gauge([0; 3]), None);
-        assert_eq!(gauge([101 * 256, 9000, 0]), None);
+        assert_eq!(gauge([106 * 256, 9000, 0]), None);
+    }
+    #[test]
+    fn battery_endpoints() {
+        for (soc, percent) in [
+            (0x8500, 0),
+            (0x8001, 0),
+            (0, 0),
+            (255, 0),
+            (256, 1),
+            (0x63ff, 99),
+            (0x6400, 100),
+            (0x6401, 100),
+            (0x64ff, 100),
+            (0x6900, 100),
+        ] {
+            assert_eq!(gauge([soc, 9000, 0]).unwrap().percent, percent);
+        }
+        for soc in [0x8501, 0x6901, 0xffff, 0x7fff] {
+            assert_eq!(gauge([soc, 9000, 0]), None);
+        }
         assert_eq!(
             charger([0x18, 0x54]),
             Some(Charge {

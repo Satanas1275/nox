@@ -150,6 +150,7 @@ struct Desk {
     len: usize,
     watch: WatchState,
     gauge: Option<Gauge>,
+    raw_soc: Option<u16>,
     charge: Option<Charge>,
     alerts: u8,
     step: u8,
@@ -597,8 +598,10 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         if desk.ms >= next && (next == 0 || n == 0) {
             desk.gpu_temp = crate::arch::aarch64::drivers::topaz::gpu_temperature();
             if bus {
+                let sample = power_bus::gauge().ok();
+                desk.raw_soc = sample.map(|s| s[0]);
                 desk.readings(
-                    power_bus::gauge().ok().and_then(super::gauge),
+                    sample.and_then(super::gauge),
                     power_bus::charger().ok().and_then(super::charger),
                 );
             }

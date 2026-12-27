@@ -668,6 +668,7 @@ pub(super) struct Display {
     pulse: Option<u64>,
     digits: [u8; 12],
     thermal: Option<Option<i16>>,
+    raw_soc: Option<Option<u16>>,
     power: Option<(Option<Gauge>, Option<Charge>)>,
     level: Option<(u8, bool, bool)>,
     calc: Option<Calculator>,
@@ -860,6 +861,15 @@ impl Display {
                 );
             }
         }
+        if d.page == Power && self.raw_soc != Some(d.raw_soc) {
+            self.raw_soc = Some(d.raw_soc);
+            c.rect(60, 1910, 960, 85, BG);
+            if let Some(raw) = d.raw_soc {
+                label!(c, 60, 1920, 34, MUTE, BG, "SOC brut   0x{:04X}", raw);
+            } else if d.gauge.is_none() {
+                c.text(60, 1920, 34, MUTE, BG, b"Lecture I2C indisponible");
+            }
+        }
         if d.page == Power && self.power != Some((d.gauge, d.charge)) {
             self.power = Some((d.gauge, d.charge));
             c.rect(105, 622, 870, 285, CARD);
@@ -867,7 +877,7 @@ impl Display {
                 label!(c, 105, 635, 72, WHITE, CARD, "{}%", g.percent);
                 label!(c, 105, 790, 38, MINT, CARD, "{} mV   {:+} mA", g.mv, g.ma);
             } else {
-                c.text(105, 650, 40, MUTE, CARD, b"Jauge absente");
+                c.text(105, 650, 40, MUTE, CARD, b"Mesure indisponible");
             }
             if let Some(v) = d.charge {
                 c.text(
