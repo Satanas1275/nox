@@ -795,6 +795,27 @@ manuel. Relever les lignes depuis V20, y compris WPTR, FSR, FSYNR et Fault VA.
 - Sans faute classifiable, conserver les registres pour analyse. Aucun
   résultat de cette sonde ne valide le rendu des pixels.
 
+### Topaz v25 — rendu dans la mémoire interne du GPU
+
+La v24 atteint 849 avec les marqueurs attendus et des écritures couleur
+comptées. La page conserve les valeurs initiales côté CP et CPU. La v25
+essaie le chemin CCU_RESOLVE sans CP_BLIT. L'image SCALE reste disponible.
+
+```bash
+./tools/build_submit.sh resolve
+fastboot boot build-output/nox-boot-rpm-adreno-resolve-v25.img
+```
+
+Le N reste le témoin CP à 323. Le GPU doit ensuite remplir une tuile
+GMEM de 32 × 16 et la transférer vers 0x40020700 (pas de 128 octets).
+Au pointeur 399, vérifier les deux marqueurs à 399, MATCH=512/512 et
+CP=CPU=0xff182034. La seconde passe dessine O et X par rectangles.
+À 599 les deux marqueurs doivent valoir 599, avec MATCH=512/512 et
+CP=CPU=0xff62d6ff. Les compteurs GMEM sont diagnostiques. Seule la
+validation des deux pages autorise la copie CPU à l’écran. Aucun accès
+microSD, aucun ZAP, aucune commande 3D. Photographier depuis V25 GMEM
+RESOLVE ou la dernière étape visible en cas d’arrêt anticipé.
+
 ### Premier envoi de commandes Adreno
 
 Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis

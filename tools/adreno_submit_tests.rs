@@ -119,6 +119,8 @@ impl Device for Model {
                 match self.shadow.get() {
                     0 => 12,
                     12 => 323,
+                    323 if v == 399 => 399,
+                    399 => 599,
                     323 => 585,
                     585 if cfg!(feature = "rpm_gpu_write_probe") => 658,
                     585 => 662,
@@ -467,7 +469,7 @@ fn submit_tile_refuses_dirty_page_or_fault() {
 fn blit_pages() -> [[u32; 1024]; 3] {
     let mut m = vec![0; adreno_vm::BYTES / 8];
     adreno_vm::prepare(BASE, &mut m).unwrap();
-    assert!(stage(&mut m));
+    assert!(stage_profile(&mut m, false));
     let words: Vec<_> = m[2048..6144]
         .iter()
         .flat_map(|&v| [v as u32, (v >> 32) as u32])
@@ -1210,4 +1212,154 @@ fn unreadable_uche_mode_stops_before_write() {
     assert!(!d.writes.borrow().iter().any(|&(reg, _)| reg == 0xe12));
     assert_eq!(d.smmu(0x800), 0);
     assert_eq!(d.gpu(CP_SQE_CNTL), 0);
+}
+
+// Decode the actual PM4, keeping GMEM separate until the store event.
+#[cfg(not(feature = "rpm_gpu_write_probe"))]
+fn resolve_pages() -> [[u32; 1024]; 2] {
+    let mut m = vec![0; adreno_vm::BYTES / 8];
+    adreno_vm::prepare(BASE, &mut m).unwrap();
+    assert!(stage_profile(&mut m, true));
+    let words: Vec<_> = m[2048..6144]
+        .iter()
+        .flat_map(|&v| [v as u32, (v >> 32) as u32])
+        .collect();
+    let mut page = emulate_tile();
+    let mut gmem = [0; 512];
+    let mut regs = BTreeMap::new();
+    let mut i = 323;
+    let mut marker = 0;
+    let mut stores = 0;
+    let pages = [399, 599].map(|end| {
+        let mut clears = 0;
+        while i < end {
+            let h = words[i];
+            i += 1;
+            let (op, n) = match h >> 28 {
+                4 => ((h >> 8) & 0x3ffff, (h & 127) as usize),
+                7 => ((h >> 16) & 127, (h & 32767) as usize),
+                _ => panic!(),
+            };
+            let p = &words[i..i + n];
+            i += n;
+            match op {
+                0x26 | 0x13 => assert_eq!(n, 0),
+                0x65 => marker = p[0],
+                0x8601 | 0x8e05 | 0xae01 | 0xb601 | 0xbe05 | 0x80a1 | 0x8800 | 0x8e07 | 0x88d0
+                | 0x88d1 | 0x88df | 0x88e3 => {
+                    for (j, &v) in p.iter().enumerate() {
+                        regs.insert(op + j as u32, v);
+                    }
+                }
+                0x46 if p == [0x1e] => {
+                    for r in [0x80a1, 0x8800, 0x88d3] {
+                        assert_eq!(regs[&r], 0x101);
+                    }
+                    assert_eq!(regs[&0x88d6], 0);
+                    assert_eq!(regs[&0x88d7], 0x1800);
+                    let (lo, hi) = (regs[&0x88d1], regs[&0x88d2]);
+                    match regs[&0x88e3] {
+                        0xf2 => {
+                            assert_eq!(marker, 4);
+                            clears += 1;
+                            assert!(hi >> 16 < 16 && hi & 65535 < 32);
+                            for y in lo >> 16..=hi >> 16 {
+                                for x in lo & 65535..=hi & 65535 {
+                                    gmem[(32 * y + x) as usize] = regs[&0x88df];
+                                }
+                            }
+                        }
+                        0 => {
+                            assert_eq!(marker, 6);
+                            assert_eq!((lo, hi), (0, 0xf001f));
+                            assert_eq!(
+                                (regs[&0x88d8], regs[&0x88d9], regs[&0x88da], regs[&0x88db]),
+                                (0x40020700, 0, 2, 32)
+                            );
+                            page[448..960].copy_from_slice(&gmem);
+                            stores += 1;
+                        }
+                        _ => panic!(),
+                    }
+                }
+                0x46 => {
+                    let slot = match p[0] {
+                        0x1a => 384,
+                        4 => 400,
+                        _ => panic!(),
+                    };
+                    assert_eq!(p, [p[0], 0x40020000 + slot * 4, 0, end as u32]);
+                    page[slot as usize] = p[3];
+                }
+                0x73 => {
+                    assert_eq!(p, [0, 0x40020680, 0, 0x40020808, 0]);
+                    page[416] = page[514];
+                }
+                0x62 => {
+                    assert_eq!(p, [0x40020000, 0]);
+                    assert_eq!(i, end);
+                    page[0] = i as u32;
+                }
+                _ => panic!("unexpected packet {op:x}"),
+            }
+        }
+        assert_eq!(clears, if end == 399 { 1 } else { 15 });
+        assert_eq!(i, end);
+        resolve::check(&page, end as u32).unwrap();
+        page
+    });
+    assert_eq!(stores, 2);
+    assert!(words[i..].iter().all(|&v| v == 0));
+    pages
+}
+
+#[cfg(not(feature = "rpm_gpu_write_probe"))]
+#[test]
+fn gmem_resolve_all_words_and_publications() {
+    let pages = resolve_pages();
+    for p in pages {
+        for i in 0..1024 {
+            let mut bad = p;
+            bad[i] ^= 1;
+            assert!(resolve::check(&bad, p[0]).is_err());
+        }
+    }
+    for corrupt in [None, Some(0), Some(1)] {
+        let d = Model::new(0);
+        d.run().unwrap();
+        transfer(
+            &d,
+            BASE,
+            |p| {
+                if d.shadow.get() == 12 {
+                    p[0] = 12;
+                } else {
+                    *p = emulate_tile()
+                }
+            },
+            &mut [0; 256],
+        )
+        .unwrap();
+        let mut shown = vec![];
+        let r = resolve::draw(
+            &d,
+            BASE,
+            |p| {
+                let index = usize::from(d.shadow.get() == 599);
+                *p = pages[index];
+                if corrupt == Some(index) {
+                    p[959] ^= 1;
+                }
+            },
+            |x, p| shown.push((x, p[34])),
+            |_| {},
+        );
+        assert_eq!(r.is_ok(), corrupt.is_none());
+        assert_eq!(d.shadow.get(), if corrupt == Some(0) { 399 } else { 599 });
+        if corrupt.is_some() {
+            assert!(shown.is_empty());
+        } else {
+            assert_eq!(shown, [(800, 0xff62d6ff), (920, 0xff40e0b0)]);
+        }
+    }
 }

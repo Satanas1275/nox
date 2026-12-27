@@ -1,4 +1,4 @@
-//! Single A610 CP bootstrap. No user packets, rendering, ZAP or mode switch.
+//! Single A610 CP bootstrap. No user packets, ZAP or mode switch.
 //! Once published, ring and SMMU mappings stay pinned until reboot.
 use super::{adreno_hw_plan::*, adreno_vm as vm};
 const STATUS: u32 = 0x210;
@@ -18,6 +18,10 @@ pub const LEN: u32 = 12;
 
 #[path = "adreno_a2d.rs"]
 pub mod a2d;
+#[path = "adreno_resolve.rs"]
+pub mod resolve;
+#[cfg(all(feature = "rpm_gpu_resolve_probe", feature = "rpm_gpu_write_probe"))]
+compile_error!("resolve and write probes require different memory permissions");
 #[path = "adreno_tile.rs"]
 mod tile;
 // Second publication appends one tile and another WHERE_AM_I.
@@ -40,6 +44,10 @@ pub const PACKET: [u32; LEN as usize] = [
 ];
 
 pub fn stage(memory: &mut [u64]) -> bool {
+    stage_profile(memory, cfg!(feature = "rpm_gpu_resolve_probe"))
+}
+
+pub(crate) fn stage_profile(memory: &mut [u64], use_resolve: bool) -> bool {
     if memory.len() != vm::BYTES / 8 || memory[1536..2048].iter().any(|&v| v != 0) {
         return false;
     }
@@ -48,7 +56,12 @@ pub fn stage(memory: &mut [u64]) -> bool {
         return false;
     }
     let mut blits = [0; a2d::WORDS];
-    if a2d::encode(&mut blits).is_err() {
+    let result = if use_resolve {
+        resolve::encode(&mut blits)
+    } else {
+        a2d::encode(&mut blits)
+    };
+    if result.is_err() {
         return false;
     }
     let ring = &mut memory[2048..6144];
@@ -81,6 +94,7 @@ pub enum Error {
     UnexpectedShadow(u32),
     ResultWord(usize, u32),
     Aligned(usize, usize),
+    Resolve(usize, u32, u32),
     Blit(u32, usize, u32, u32, [u32; 6]),
 }
 
@@ -100,6 +114,17 @@ const MEMORY_MODES: [(u32, u32); 5] = [
 ];
 
 pub trait Device {
+    fn report_gmem(&self, _delta: [u32; 3]) {}
+    fn report_resolve(
+        &self,
+        _target: u32,
+        _resolve: u32,
+        _uche: u32,
+        _cp: u32,
+        _cpu: u32,
+        _matched: usize,
+    ) {
+    }
     fn report_modes(&self, _old: [u32; MEMORY_MODES.len()]) {}
     fn aligned_stats(&self, active: bool) -> (usize, usize, u32);
     fn report_samples(&self, _v: &[u32]) {}
@@ -285,7 +310,11 @@ pub fn run_profile(
         got => return Err(Error::Register(CLIENT_PF, got)),
     }
     if !cfg!(feature = "rpm_gpu_write_probe") {
-        log("V24 SM6225 memory modes");
+        log(if cfg!(feature = "rpm_gpu_resolve_probe") {
+            "V25 SM6225 memory modes"
+        } else {
+            "V24 SM6225 memory modes"
+        });
         let old = MEMORY_MODES.map(|(reg, _)| d.gpu(reg));
         d.report_modes(old);
         for ((reg, value), prior) in MEMORY_MODES.into_iter().zip(old) {
@@ -452,6 +481,21 @@ pub fn probe(base: u64) {
         unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
     }
     impl Device for Hardware {
+        fn report_gmem(&self, [busy, reads, writes]: [u32; 3]) {
+            fb_println!("CCU cycles={} GMEM reads={} writes={}", busy, reads, writes);
+        }
+        fn report_resolve(
+            &self,
+            target: u32,
+            resolve: u32,
+            uche: u32,
+            cp: u32,
+            cpu: u32,
+            matched: usize,
+        ) {
+            fb_println!("Resolve WPTR={} fences={} / {}", target, resolve, uche);
+            fb_println!("CP={:#x} CPU={:#x} match={}/512", cp, cpu, matched);
+        }
         fn report_modes(&self, old: [u32; MEMORY_MODES.len()]) {
             self.1.set(old);
             fb_println!("NC before {:x?}", old);
@@ -611,37 +655,70 @@ pub fn probe(base: u64) {
                     super::fb_console::show_cp_tile(&pixels, 680);
                     fb_println!("[DONE] CP tile 256 pixels verified polls={}", polls);
                     fb_println!("Marker and guards OK. CPU display copy");
-                    let show = |target, p: &[u32]| {
-                        super::fb_console::show_cp_tile(
-                            p,
-                            if target == a2d::END { 920 } else { 800 },
-                        );
-                        fb_println!("[DONE] A2D verified WPTR={} fence OK", target);
-                    };
-                    if cfg!(feature = "rpm_gpu_write_probe") {
-                        fb_println!("[ .. ] V20 RO write probe page 0x40040000");
-                        fb_println!("Expected SMMU stop. No retry");
+                    if cfg!(feature = "rpm_gpu_resolve_probe") {
+                        fb_println!("[ .. ] V25 GMEM RESOLVE");
+                        match resolve::draw(
+                            &d,
+                            base,
+                            snapshot,
+                            |x, p| super::fb_console::show_cp_tile(p, x as usize),
+                            |s| fb_println!("[ .. ] {}", s),
+                        ) {
+                            Ok(()) => fb_println!("[DONE] GMEM O X verified. CPU display copy"),
+                            Err(Error::Resolve(i, w, v)) => {
+                                fb_println!("[STOP] GMEM word {} want {:#x} got {:#x}", i, w, v)
+                            }
+                            Err(e) => fb_println!("[STOP] GMEM {:?}", e),
+                        }
                     } else {
-                        fb_println!("[ .. ] V24 SYSMEM SCALE");
-                    }
-                    if !a2d::setup_counters(&d) {
-                        fb_println!("[WARN] RB CCU or UCHE counters unconfirmed");
-                    }
-                    let draw = a2d::draw(&d, base, snapshot, show, |s| fb_println!("[ .. ] {}", s));
-                    if !cfg!(feature = "rpm_gpu_write_probe") {
-                        fb_println!("NC RB TP SP UCHE E12 old {:x?}", d.1.get());
-                        if live(&d, base).is_ok() && d.gpu(STATUS) & !1 == 0 {
-                            fb_println!("NC final {:x?}", MEMORY_MODES.map(|(reg, _)| d.gpu(reg)));
+                        let show = |target, p: &[u32]| {
+                            super::fb_console::show_cp_tile(
+                                p,
+                                if target == a2d::END { 920 } else { 800 },
+                            );
+                            fb_println!("[DONE] A2D verified WPTR={} fence OK", target);
+                        };
+                        if cfg!(feature = "rpm_gpu_write_probe") {
+                            fb_println!("[ .. ] V20 RO write probe page 0x40040000");
+                            fb_println!("Expected SMMU stop. No retry");
+                        } else {
+                            fb_println!("[ .. ] V24 SYSMEM SCALE");
                         }
-                    }
-                    match draw {
-                        Ok(()) => fb_println!("[DONE] A2D O and X verified. CPU display copy"),
-                        Err(Error::Blit(t, i, w, v, [nz, matched, fence, center, last, seed])) => {
-                            fb_println!("A2D nonzero={} match={} fence={}", nz, matched, fence);
-                            fb_println!("Seed={} center={:#x} last={:#x}", seed, center, last);
-                            fb_println!("[STOP] A2D {} word {} want {:#x} got {:#x}", t, i, w, v)
+                        if !a2d::setup_counters(&d) {
+                            fb_println!("[WARN] RB CCU or UCHE counters unconfirmed");
                         }
-                        Err(e) => fb_println!("[STOP] A2D {:?}", e),
+                        let draw =
+                            a2d::draw(&d, base, snapshot, show, |s| fb_println!("[ .. ] {}", s));
+                        if !cfg!(feature = "rpm_gpu_write_probe") {
+                            fb_println!("NC RB TP SP UCHE E12 old {:x?}", d.1.get());
+                            if live(&d, base).is_ok() && d.gpu(STATUS) & !1 == 0 {
+                                fb_println!(
+                                    "NC final {:x?}",
+                                    MEMORY_MODES.map(|(reg, _)| d.gpu(reg))
+                                );
+                            }
+                        }
+                        match draw {
+                            Ok(()) => fb_println!("[DONE] A2D O and X verified. CPU display copy"),
+                            Err(Error::Blit(
+                                t,
+                                i,
+                                w,
+                                v,
+                                [nz, matched, fence, center, last, seed],
+                            )) => {
+                                fb_println!("A2D nonzero={} match={} fence={}", nz, matched, fence);
+                                fb_println!("Seed={} center={:#x} last={:#x}", seed, center, last);
+                                fb_println!(
+                                    "[STOP] A2D {} word {} want {:#x} got {:#x}",
+                                    t,
+                                    i,
+                                    w,
+                                    v
+                                )
+                            }
+                            Err(e) => fb_println!("[STOP] A2D {:?}", e),
+                        }
                     }
                 }
                 Err(Error::ResultWord(i, v)) => {

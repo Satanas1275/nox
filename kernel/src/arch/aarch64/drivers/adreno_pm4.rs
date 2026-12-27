@@ -106,6 +106,19 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
 
+    pub fn bin_marker(&mut self, resolve: bool) -> Result<(), EncodeError> {
+        self.packet7(0x65, &[if resolve { 6 } else { 4 }])
+    }
+
+    pub fn ccu_resolve(&mut self) -> Result<(), EncodeError> {
+        self.packet7(0x46, &[0x1e])
+    }
+
+    pub fn flush_resolve(&mut self, address: u64, value: u32) -> Result<(), EncodeError> {
+        validate_address(address, 1)?;
+        self.packet7(0x46, &[0x1a, address as u32, (address >> 32) as u32, value])
+    }
+
     // A6xx Gallium fd6_blitter.cc emit_setup / emit_blit_fini.
     pub fn prepare_blit(&mut self) -> Result<(), EncodeError> {
         self.packet7(0x46, &[0x31])?; // CACHE_INVALIDATE
