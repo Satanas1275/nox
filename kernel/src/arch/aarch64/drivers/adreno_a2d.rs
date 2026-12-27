@@ -15,7 +15,8 @@ const SEED: u32 = 0xa55ac33c;
 const PRIME: u32 = FINAL + 259 + 3;
 const UCHE_FENCE: u32 = FENCE + 64;
 const DRAIN: u32 = 7;
-pub const CLEAR: u32 = PRIME + 56 + 7 + 2 + 1 + DRAIN + 16 + 48 + 19 + 6 * 6 + 1;
+pub const CLEAR: u32 = PRIME + 56 + 7 + 2 + 1 + DRAIN + 16 + 48 + 19 + 3 + 6 * 6 + 1;
+const RENDER: u32 = CLEAR - (6 * 6 + 1 + 3);
 pub const OUTLINE: u32 = CLEAR + 36 + DRAIN;
 pub const END: u32 = OUTLINE + 13 * 13 + 10 + DRAIN;
 const REPLACE: u32 = 1 | (1 << 6) | (1 << 19);
@@ -47,6 +48,7 @@ fn finish(e: &mut Encoder, target: u32) -> Result<(), EncodeError> {
     e.wait_for_me()?;
     if target == CLEAR {
         e.snapshot_a2d(vm::RESULT + 416 * 4)?;
+        e.where_am_i(vm::RESULT)?;
         // Bracket four samples with known CP-written data. Freeze the
         // samples for later batches even when the blend surface changes.
         for (i, src) in [
@@ -210,6 +212,53 @@ pub fn draw(
             return Err(Error::Context);
         }
         let before = counters(d);
+        if target == CLEAR {
+            // Retire draws before testing CP_MEM_TO_MEM. The two event
+            // timestamps carry CLEAR even at the earlier shadow boundary.
+            publish(d, base, RENDER)?;
+            snapshot(&mut page);
+            live(d, base)?;
+            log("Render before CP samples");
+            d.report_fences(page[384], page[400]);
+            d.report_paths(
+                (768..832)
+                    .filter(|&i| page[i] == expected(i, CLEAR))
+                    .count(),
+                (832..896)
+                    .filter(|&i| page[i] == expected(i, CLEAR))
+                    .count(),
+                (512..768)
+                    .filter(|&i| page[i] == expected(i, CLEAR))
+                    .count(),
+                page[768],
+                page[832],
+            );
+            let aligned = d.aligned_stats(true);
+            if aligned.1 != 0 {
+                return Err(Error::Aligned(aligned.0, aligned.1));
+            }
+            // Guard words, the N, marker and future sample slots must be
+            // intact. Pixel mismatches are diagnostic until final readback.
+            for (i, &word) in page.iter().enumerate() {
+                if matches!(i,384|400|416..=427|512..=895) {
+                    continue;
+                }
+                let want = if i == 0 { RENDER } else { expected(i, PRIME) };
+                if word != want {
+                    return Err(Error::ResultWord(i, word));
+                }
+            }
+            live(d, base)?;
+            if d.shadow() != RENDER
+                || d.gpu(CP_RB_RPTR) != RENDER
+                || d.gpu(CP_RB_WPTR) != RENDER
+                || d.gpu(STATUS) & !1 != 0
+                || d.gpu(CP_SQE_CNTL) != 1
+            {
+                return Err(Error::Context);
+            }
+            log("CP readback only");
+        }
         publish(d, base, target)?;
         let after = counters(d);
         if target != PRIME {

@@ -759,7 +759,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v12.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v13.img
 ```
 
 Sur le téléphone, la v3 a confirmé ME_INIT et WHERE_AM_I au premier
@@ -838,27 +838,29 @@ La v12 ajoute un carré vert de 16 × 16 dans une page dédiée alignée à
 4 Kio, au pas de 256 octets. Les 48 mots de garde de chaque ligne doivent
 rester nuls. ALIGNED attend 256 correspondances et GUARDS attend zéro.
 
-Photographier depuis « A2D CLEAR ». Après les deux vidages, le processeur
+La v13 publie un premier WHERE_AM_I après les deux vidages et la capture des registres.
+Elle affiche les scores CPU et vérifie les gardes avant que le processeur
 de commandes recopie six mots. Les valeurs CP CONTROLS attendues sont
 0xffffffff et 0x4e4f5802. Si elles correspondent, comparer CP ALIGNED,
 SOLID, COPY et BLEND aux premiers pixels lus par le CPU. Ces échantillons
-sont pris avant les relectures CPU. Un écart peut aussi dépendre du délai.
+sont pris entre les deux séries de relectures CPU. Un écart peut aussi dépendre du délai.
 Les quatre surfaces, les témoins et les zones de garde sont contrôlés
 avant de poursuivre.
 
-| Pointeur attendu | Contrôle de la v12 |
+| Pointeur attendu | Contrôle de la v13 |
 |---|---|
 | 323 | N obtenu par transfert de valeurs explicites |
 | 585 | Surface témoin vérifiée en mémoire |
-| 778 | Quatre opérations 2D, douze registres et six lectures CP |
-| 821 | O carré obtenu par deux rectangles imbriqués |
-| 1007 | X formé de douze blocs de 2 × 2 pixels après effacement |
+| 741 | Quatre opérations 2D et douze registres, premier relevé CPU |
+| 781 | Six lectures CP puis vérification des deux pages |
+| 824 | O carré obtenu par deux rectangles imbriqués |
+| 1010 | X formé de douze blocs de 2 × 2 pixels après effacement |
 
-Photographier depuis « V12 aligned and CP readback » ou depuis « UCHE setup »
+Photographier depuis « V13 aligned and CP readback » ou depuis « UCHE setup »
 si l’arrêt survient plus tôt. Les lignes CCU indiquent les cycles actifs,
 les blocs couleur, les écritures GMEM et les demandes de lecture et
 d’écriture 2D. Les deux valeurs de FENCES doivent égaler le pointeur
-attendu à chaque étape A2D. La ligne RB donne les variations
+attendu à chaque étape A2D sauf au relevé intermédiaire à 741, où les deux marqueurs du lot portent déjà la valeur 781. La ligne RB donne les variations
 des compteurs de cycles 2D, pixels valides et transactions en entrée et
 en sortie. Les interpréter avec prudence, surtout en cas de WARN.
 Au premier remplissage, SEED=256 indique que la surface relue conserve
@@ -867,7 +869,7 @@ valeurs ont été remplacées par zéro. En cas d’écart, NONZERO indique comb
 MATCH combien sont exacts et FENCE la valeur du marqueur. La sonde
 effectue au plus 100 relectures par étape sans republier les commandes.
 
-Les trois dernières étapes utilisent CP_BLIT. Les remplissages utilisent
+Les lots de dessin à 741, 824 et 1010 utilisent CP_BLIT. Les remplissages utilisent
 des coordonnées et une couleur. La copie utilise le N comme texture. La console agrandit
 la surface relue uniquement après vérification de toute la page. Pour le
 diagnostic, le mot 384 reçoit la confirmation de vidage du cache couleur,
@@ -889,19 +891,19 @@ Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
 et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
 d’attribuer la faute avec certitude aux permissions d’exécution.
 
-Conserver le profil strict pour ce test. Si la v12 atteint le vingtième
+Conserver le profil strict pour ce test. Si la v13 atteint le vingtième
 contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v11.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v12.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.
 Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
 paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
-arrêt de la v12, conserver le relevé pour diagnostic.
+arrêt de la v13, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.

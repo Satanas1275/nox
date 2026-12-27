@@ -881,6 +881,12 @@ This is an early kernel, **not a complete operating system yet**.
   are frozen at 778 and retained through 821 and 1007. They measure
   CP reads, not internal CCU contents. The CPU independently checks
   both pages. No framebuffer access is granted. Pending hardware test.
+- Submit v13 splits the first render and sample submissions. At 741 the CPU
+  reports both surfaces before CP_MEM_TO_MEM and checks all guard words.
+  The two event timestamps for this batch are 781. At 781 both pages and
+  six samples must pass before issuing O at 824 and X at 1010. The boot
+  framebuffer still receives verified tiles through a CPU copy. See
+  [the boot guide](SDCARD-BOOT.md#premier-envoi-de-commandes-adreno).
 - `NOX_SCM_PROBE=1 ./build.sh sm6225 release` builds a separate query-only
   TrustZone inventory. It uses the fixed SMC64 convention probe, asks whether
   PAS authentication/reset, PAS support queries and the GPU SMMU aperture

@@ -525,17 +525,17 @@ pub fn probe(base: u64) {
             };
             match transfer(&d, base, snapshot, &mut pixels) {
                 Ok(polls) => {
-                    super::fb_console::show_cp_tile(&pixels, 640);
+                    super::fb_console::show_cp_tile(&pixels, 680);
                     fb_println!("[DONE] CP tile 256 pixels verified polls={}", polls);
                     fb_println!("Marker and guards OK. CPU display copy");
                     let show = |target, p: &[u32]| {
                         super::fb_console::show_cp_tile(
                             p,
-                            if target == a2d::END { 912 } else { 776 },
+                            if target == a2d::END { 920 } else { 800 },
                         );
                         fb_println!("[DONE] A2D verified WPTR={} fence OK", target);
                     };
-                    fb_println!("[ .. ] V12 aligned and CP readback");
+                    fb_println!("[ .. ] V13 aligned and CP readback");
                     if !a2d::setup_counters(&d) {
                         fb_println!("[WARN] RB or CCU counters unconfirmed");
                     }
