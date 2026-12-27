@@ -17,10 +17,10 @@ const UCHE_FENCE: u32 = FENCE + 64;
 const DRAIN: u32 = 7;
 // Each isolated draw retires through two timestamp writes and WHERE_AM_I.
 const RETIRE: u32 = 10 + DRAIN;
-const FILL: u32 = PRIME + 60 + RETIRE;
+const FILL: u32 = PRIME + 56 + RETIRE;
 const STRIP: u32 = FILL + 18 + RETIRE;
-const COPY_DONE: u32 = STRIP + 27 + RETIRE;
-pub const CLEAR: u32 = COPY_DONE + 23 + RETIRE + 16 + 3 + 6 * 6 + 1;
+const COPY_DONE: u32 = STRIP + 23 + RETIRE;
+pub const CLEAR: u32 = COPY_DONE + 23 + RETIRE + 24 + 3 + 6 * 6 + 1;
 const RENDER: u32 = CLEAR - (6 * 6 + 1 + 3);
 pub const OUTLINE: u32 = CLEAR + 36 + DRAIN;
 pub const END: u32 = OUTLINE + 13 * 13 + 10 + DRAIN;
@@ -108,10 +108,8 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     // Independent aligned control. 16 active words, then 48 guard
     // words on every row. Use the same solid state as the small strip.
     e.write_registers(0x8c17, &[0x30, ALIGNED, 0, 4])?;
-    e.write_registers(0x8405, &[0, 0x000f000f])?;
-    e.write_registers(0x8c2c, &GREEN.to_le_bytes().map(u32::from))?;
-    e.wait_for_idle()?;
-    e.blit_fill_tile()?;
+    // The five-word FILL on Topaz v17 timed out without producing pixels.
+    rect(&mut e, 0, 0, 16, GREEN)?;
     finish(&mut e, FILL)?;
     // Two disjoint 16x4 controls. Keep the final 512 bytes as guards
     // and marker. All addresses are within the existing result page.
@@ -133,7 +131,7 @@ pub fn encode(buf: &mut [u32; WORDS]) -> Result<(), EncodeError> {
     )?;
     e.write_registers(0x8c18, &[DST + 1280, 0])?;
     e.wait_for_idle()?;
-    e.blit_copy_strip()?;
+    e.blit_scale()?;
     finish(&mut e, COPY_DONE)?;
 
     // Pixel operation BLENDING, source ONE and destination ZERO for
@@ -172,6 +170,8 @@ pub fn expected(i: usize, target: u32) -> u32 {
         // Preserve the first clear snapshot across both later batches.
         416..=421 if target >= CLEAR => [0x30, DST, 0, 1, 0, 0x000f000f][i - 416],
         422..=427 if target >= CLEAR => [0xf03088, REPLACE, 0x2b, 0x17, 0x29, 0xff][i - 422],
+        428 if target >= CLEAR => 0x08600001, // RB_CCU_CNTL
+        429 if target >= CLEAR => 0xf180,     // SP_A2D_OUTPUT_INFO
         448..=453 if target >= CLEAR => [
             tile::pixel(0, 0),
             GREEN,
@@ -210,9 +210,9 @@ pub fn draw(
     let mut page = [0; 1024];
     for (prev, target, label) in [
         (FINAL, PRIME, "Prime A2D destination"),
-        (PRIME, FILL, "FILL aligned"),
+        (PRIME, FILL, "SCALE aligned"),
         (FILL, STRIP, "SCALE solid"),
-        (STRIP, COPY_DONE, "COPY strip"),
+        (STRIP, COPY_DONE, "SCALE texture strip"),
         (COPY_DONE, CLEAR, "SCALE blend"),
         (CLEAR, OUTLINE, "A2D nested rectangles"),
         (OUTLINE, END, "A2D X blocks"),
@@ -305,7 +305,7 @@ pub fn draw(
             // Guard words, the N, marker and future sample slots must be
             // intact. Pixel mismatches are diagnostic until final readback.
             for (i, &word) in page.iter().enumerate() {
-                if matches!(i,384|400|416..=427|512..=895) {
+                if matches!(i,384|400|416..=429|512..=895) {
                     continue;
                 }
                 let want = if i == 0 { RENDER } else { expected(i, PRIME) };
@@ -338,7 +338,7 @@ pub fn draw(
                 || page.iter().enumerate().any(|(i, &v)| {
                     !matches!(i, 384 | 400)
                         && !(target == CLEAR
-                            && ((416..428).contains(&i)
+                            && ((416..430).contains(&i)
                                 || (448..454).contains(&i)
                                 || (768..896).contains(&i)))
                         && !(512..768).contains(&i)
@@ -346,7 +346,7 @@ pub fn draw(
                 })
                 || (page[384] == expected(384, target)
                     && page[400] == expected(400, target)
-                    && (416..428)
+                    && (416..430)
                         .chain(448..454)
                         .chain(768..896)
                         .all(|i| page[i] == expected(i, target))
@@ -357,7 +357,7 @@ pub fn draw(
             d.delay();
         }
         if target == CLEAR {
-            d.report_dest(&page[416..428]);
+            d.report_dest(&page[416..430]);
             d.report_samples(&page[448..454]);
             log(classify_samples(&page));
             let count = |start: usize, size: usize| {

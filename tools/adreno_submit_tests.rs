@@ -110,10 +110,10 @@ impl Device for Model {
                     0 => 12,
                     12 => 323,
                     323 => 585,
-                    585 => 662,
-                    662 => 697,
-                    697 => 741,
-                    741 => 797,
+                    585 => 658,
+                    658 => 693,
+                    693 => 733,
+                    733 => 797,
                     797 => 837,
                     837 => 880,
                     880 => 1066,
@@ -476,11 +476,11 @@ fn blit_pages() -> [[u32; 1024]; 3] {
             };
             let p = &words[i..i + n];
             i += n;
-            let stamp = if batch == 0 && i <= 741 {
+            let stamp = if batch == 0 && i <= 733 {
                 match i {
-                    ..=662 => 662,
-                    663..=697 => 697,
-                    _ => 741,
+                    ..=658 => 658,
+                    659..=693 => 693,
+                    _ => 733,
                 }
             } else {
                 end as u32
@@ -520,6 +520,8 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                         0x8405 => (420, 2),
                         0x8c00 => (422, 2),
                         0x8c2c => (424, 4),
+                        0x8e07 => (428, 1),
+                        0xacc0 => (429, 1),
                         _ => panic!(),
                     };
                     assert_eq!(
@@ -536,8 +538,8 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                 }
                 0x62 => {
                     assert_eq!(p, [0x40020000, 0]);
-                    if i <= 741 {
-                        assert_eq!(i, [662, 697, 741][draws]);
+                    if i <= 733 {
+                        assert_eq!(i, [658, 693, 733][draws]);
                         assert_eq!(page[400], i as u32);
                     } else if i == 797 {
                         assert_eq!((batch, samples), (0, 0));
@@ -553,7 +555,7 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                         assert_eq!((batch, draws), (0, 0));
                         assert_eq!(regs[&0x8400], 0xf03088);
                         assert_eq!(regs[&0x8c00], 0xf03088);
-                        assert_eq!(p, [0, 0, 0xf000f, 0, 0xf000f]);
+                        assert_eq!(p, [3]);
                         assert_eq!(regs[&0x8c19], 0);
                         assert_eq!(regs[&0x8c1a], 4);
                         assert_eq!(regs[&0x8405], 0);
@@ -567,11 +569,7 @@ fn blit_pages() -> [[u32; 1024]; 3] {
                         continue;
                     }
                     draws += 1;
-                    if draws == 2 {
-                        assert_eq!(p, [1, 0, 0x3000f, 0, 0x3000f]);
-                    } else {
-                        assert_eq!(p, [3]);
-                    }
+                    assert_eq!(p, [3]);
                     assert_eq!(regs[&0x8e01], 1);
                     assert_eq!(regs[&0x8e04], 0x04100000);
                     for r in [0x8601, 0x8e05, 0xae01, 0xb601, 0xbe05] {
@@ -658,6 +656,8 @@ fn submit_a2d_validates_every_batch() {
         Some((1, 767)),
         Some((1, 768)),
         Some((0, 832)),
+        Some((0, 428)),
+        Some((0, 429)),
         Some((0, 895)),
         Some((0, 896)),
         Some((0, 427)),
@@ -798,7 +798,7 @@ fn submit_a2d_fence_before_pixels() {
 }
 
 fn checkpoint(p: &mut [u32; 1024], target: u32) -> bool {
-    if !matches!(target, 662 | 697 | 741) {
+    if !matches!(target, 658 | 693 | 733) {
         return false;
     }
     *p = prime_page();
@@ -879,6 +879,7 @@ fn submit_a2d_seed_distinguishes_untouched_surface() {
                     p[448..454].copy_from_slice(&[
                         0xffffffff, 0xff40e0b0, 0xff62d6ff, 0xffffffff, 0xff29172b, 0x4e4f5802,
                     ]);
+                    p[428..430].copy_from_slice(&[0x08600001, 0xf180]);
                     p[416..428].copy_from_slice(&[
                         0x30, 0x40020800, 0, 1, 0, 0xf000f, 0xf03088, 0x80041, 0x2b, 0x17, 0x29,
                         0xff,
@@ -1015,12 +1016,12 @@ fn v13_unchanged_pixels_and_control_failures() {
 #[test]
 fn isolated_blits_stop_on_wrong_fence_or_premature_write() {
     for (target, slot) in [
-        (662, 768),
-        (697, 832),
-        (741, 512),
-        (662, 384),
-        (697, 400),
-        (741, 448),
+        (658, 768),
+        (693, 832),
+        (733, 512),
+        (658, 384),
+        (693, 400),
+        (733, 448),
     ] {
         let d = Model::new(0);
         d.run().unwrap();

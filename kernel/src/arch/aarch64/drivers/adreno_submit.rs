@@ -453,6 +453,7 @@ pub fn probe(base: u64) {
             fb_println!("Solid first={:#x} copy first={:#x}", a, b);
         }
         fn report_dest(&self, r: &[u32]) {
+            fb_println!("CCU ctrl={:#x} SP output={:#x}", r[12], r[13]);
             fb_println!("BLT={:#x} pixel={:#x}", r[6], r[7]);
             fb_println!("Clear RGBA={:x} {:x} {:x} {:x}", r[8], r[9], r[10], r[11]);
             fb_println!("A2D info={:#x} base={:#x}/{:#x}", r[0], r[2], r[1]);
@@ -557,7 +558,7 @@ pub fn probe(base: u64) {
                         );
                         fb_println!("[DONE] A2D verified WPTR={} fence OK", target);
                     };
-                    fb_println!("[ .. ] V17 isolated blits");
+                    fb_println!("[ .. ] V18 isolated SCALE");
                     if !a2d::setup_counters(&d) {
                         fb_println!("[WARN] RB CCU or UCHE counters unconfirmed");
                     }

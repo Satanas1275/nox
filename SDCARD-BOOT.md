@@ -759,7 +759,7 @@ Depuis le dossier `nox`, construire avec `./tools/build_submit.sh` puis
 démarrer sans flash.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-submit-v17.img
+fastboot boot build-output/nox-boot-rpm-adreno-submit-v18.img
 ```
 
 Sur le téléphone, la v3 a confirmé ME_INIT et WHERE_AM_I au premier
@@ -875,19 +875,25 @@ Chaque étape mesure ses propres compteurs. Le premier écart de garde ou
 de marqueur arrête les envois. Les scores de pixels sont diagnostiques
 jusqu’au contrôle complet des deux pages.
 
-| Pointeur attendu | Contrôle de la v17 |
+La v17 expire au premier FILL avec WPTR 662 et SHADOW 585, sans pixel
+compté. COPY n’a pas été soumis. La v18 conserve les vidages séparés et
+utilise SCALE pour les quatre opérations. Après le mélange, vérifier les
+registres CCU CTRL (0x08600001) et SP OUTPUT (0xf180) aux mots 428 et 429.
+Un écart de relecture bloque les lots suivants.
+
+| Pointeur attendu | Contrôle de la v18 |
 |---|---|
 | 323 | N obtenu par transfert de valeurs explicites |
 | 585 | Surface témoin vérifiée en mémoire |
-| 662 | FILL aligné, contrôle des gardes |
-| 697 | SCALE sur la bande unie |
-| 741 | COPY sur la seconde bande |
+| 658 | SCALE aligné, contrôle des gardes |
+| 693 | SCALE sur la bande unie |
+| 733 | SCALE texture sur la seconde bande |
 | 797 | SCALE avec mélange et capture des registres |
 | 837 | Six lectures CP puis vérification des deux pages |
 | 880 | O carré obtenu par deux rectangles imbriqués |
 | 1066 | X formé de douze blocs de 2 × 2 pixels après effacement |
 
-Photographier depuis « V17 isolated blits » ou depuis « UCHE setup »
+Photographier depuis « V18 isolated SCALE » ou depuis « UCHE setup »
 si l’arrêt survient plus tôt. Les lignes CCU indiquent les cycles actifs,
 les blocs couleur, les écritures GMEM et les demandes de lecture et
 d’écriture 2D. Les deux valeurs de FENCES doivent égaler le pointeur
@@ -900,7 +906,7 @@ valeurs ont été remplacées par zéro. En cas d’écart, NONZERO indique comb
 MATCH combien sont exacts et FENCE la valeur du marqueur. La sonde
 effectue au plus 100 relectures par étape sans republier les commandes.
 
-Les lots de dessin à 662, 697, 741, 797, 880 et 1066 utilisent CP_BLIT. Les remplissages utilisent
+Les lots de dessin à 658, 693, 733, 797, 880 et 1066 utilisent CP_BLIT. Les remplissages utilisent
 des coordonnées et une couleur. La copie utilise le N comme texture. La console agrandit
 la surface relue uniquement après vérification de toute la page. Pour le
 diagnostic, le mot 384 reçoit la confirmation de vidage du cache couleur,
@@ -922,19 +928,19 @@ Si la faute revient, relever « Fault VA », « TF », « CPU L3 slot »
 et les registres bruts. TF et AFF avec PF à zéro ne permettent pas
 d’attribuer la faute avec certitude aux permissions d’exécution.
 
-Conserver le profil strict pour ce test. Si la v17 atteint le vingtième
+Conserver le profil strict pour ce test. Si la v18 atteint le vingtième
 contrôle avec TWO nul et ONE exact, une
 variante expérimentale permet de tester cette hypothèse sur un démarrage
 distinct. Construire avec `./tools/build_submit.sh roq` depuis `nox`.
 
 ```bash
-fastboot boot build-output/nox-boot-rpm-adreno-roq-v16.img
+fastboot boot build-output/nox-boot-rpm-adreno-roq-v17.img
 ```
 
 Cette variante peut démarrer le SQE avec une taille de file non confirmée.
 Elle peut figer le téléphone. Elle exige vingt lectures identiques de la
 paire `0/0x40201b16` pour poursuivre avec l’avertissement. En cas d’autre
-arrêt de la v17, conserver le relevé pour diagnostic.
+arrêt de la v18, conserver le relevé pour diagnostic.
 
 Une autre variante indépendante, `NOX_SCM_PROBE=1 ./build.sh sm6225 release`,
 interroge uniquement les capacités TrustZone nécessaires au futur chemin Adreno.
