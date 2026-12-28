@@ -165,7 +165,7 @@ fn append_locked(io: &mut impl Port) -> Result<(), &'static str> {
 }
 
 #[cfg(not(test))]
-pub fn publish() -> &'static str {
+pub fn publish() -> Result<(), &'static str> {
     use crate::arch::aarch64::registers::mmio;
     struct Hardware;
     impl Port for Hardware {
@@ -179,10 +179,7 @@ pub fn publish() -> &'static str {
             unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) }
         }
     }
-    match create(&mut Hardware) {
-        Ok(()) => "SMP2P publie",
-        Err(e) => e,
-    }
+    create(&mut Hardware)
 }
 
 #[cfg(test)]

@@ -10,6 +10,8 @@ pub mod topaz_clients;
 pub mod topaz_camera;
 #[cfg(feature = "rpm_gpu_desktop_probe")]
 pub mod topaz_adsp;
+#[cfg(feature = "rpm_gpu_desktop_probe")]
+pub mod topaz_audio_power;
 
 pub mod uart;
 pub mod gpio;

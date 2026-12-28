@@ -146,7 +146,7 @@ struct RequestOutcome {
     polls: u32,
 }
 
-struct Session {
+pub(super) struct Session {
     initial: Snapshot,
     handshake: Handshake,
     tx_head: u32,
@@ -533,6 +533,14 @@ pub(super) fn run_requests<I: Io, const N: usize>(
     first_message_id: u32,
     requests: [Request; N],
 ) -> Result<SequenceReport<N>, SequenceError> {
+    open_and_run(io, first_message_id, requests).map(|(report, _)| report)
+}
+
+pub(super) fn open_and_run<I: Io, const N: usize>(
+    io: &mut I,
+    first_message_id: u32,
+    requests: [Request; N],
+) -> Result<(SequenceReport<N>, Session), SequenceError> {
     let mut session = Session::new(io).map_err(|source| SequenceError {
         request_index: 0,
         message_id: first_message_id,
@@ -575,17 +583,44 @@ pub(super) fn run_requests<I: Io, const N: usize>(
         response_fifo_bytes[index] = outcome.completion.rx_fifo_byte_len;
     }
 
-    Ok(SequenceReport {
-        initial: session.initial,
-        remote_channel_id,
-        message_ids,
-        version_polls,
-        open_polls,
-        request_polls,
-        tx_frames: session.tx_frames,
-        rx_frames: session.rx_frames,
-        final_tx_head: session.tx_head,
-        final_rx_tail: session.rx_tail,
-        response_fifo_bytes,
-    })
+    Ok((
+        SequenceReport {
+            initial: session.initial,
+            remote_channel_id,
+            message_ids,
+            version_polls,
+            open_polls,
+            request_polls,
+            tx_frames: session.tx_frames,
+            rx_frames: session.rx_frames,
+            final_tx_head: session.tx_head,
+            final_rx_tail: session.rx_tail,
+            response_fifo_bytes,
+        },
+        session,
+    ))
+}
+
+// Consume the saved channel even on error. Never reopen or replay the GPU votes.
+#[cfg(any(test, feature = "rpm_gpu_desktop_probe"))]
+impl Session {
+    pub(super) fn audio_pulse<I: Io>(mut self, io: &mut I) -> Result<(), u32> {
+        let now = rpm_msg_ram_plan::decode(|a| io.read32(a)).map_err(|_| 0u32)?;
+        let old = self.initial;
+        if (now.tx.offset, now.tx.size, now.rx.offset, now.rx.size)
+            != (old.tx.offset, old.tx.size, old.rx.offset, old.rx.size)
+            || now.tx.head != self.tx_head
+            || now.tx.tail != self.tx_head
+            || now.rx.tail != self.rx_tail
+            || now.rx.head != self.rx_tail
+            || now.tx.offset + 8 + now.tx.size > now.rx.offset
+        {
+            return Err(0);
+        }
+        for (i, vote) in super::topaz_audio_power::pulse().into_iter().enumerate() {
+            let id = 8 + i as u32;
+            self.transact(io, id, vote).map_err(|_| id)?;
+        }
+        Ok(())
+    }
 }

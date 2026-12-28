@@ -1,6 +1,6 @@
 //! SM6225 uses the SM6115 rpmpd and RPMCC bindings. The ADSP proxy
 //! domains are transient votes for PAS startup, not steady-state settings.
-//! Keep this plan offline until handover and shutdown are wired up.
+//! Desktop tests these votes transiently before any ADSP firmware launch.
 use super::rpm_gpu_path_plan::{
     RPMPD_KEY_ENABLE, RPMPD_KEY_LEVEL, Request,
     State::{Active, Sleep},
@@ -51,4 +51,19 @@ pub fn startup() -> [Request; 15] {
     list[10..13].copy_from_slice(&domain(LPI_MX));
     list[14].state = Sleep;
     list
+}
+
+/// qcom_pas_pds_disable drops the performance votes before power-off.
+/// Keep the critical shared XO running. No ADSP reset or firmware load here.
+pub fn pulse() -> [Request; 14] {
+    let list = startup();
+    let mut votes = [list[7]; 14];
+    votes[..8].copy_from_slice(&list[7..]);
+    for (dst, src) in votes[8..].iter_mut().zip([8, 9, 7, 11, 12, 10]) {
+        *dst = Request {
+            value: U32(0),
+            ..list[src]
+        };
+    }
+    votes
 }

@@ -230,3 +230,21 @@ Un échec après publication ne provoque aucun retour arrière sur un
 emplacement déjà visible. Le test modifie la RAM partagée, sans écriture
 sur le stockage. Les tests hôte couvrent aussi verrou occupé, absence de
 place, mauvais PID, corruption à la relecture et double publication.
+
+### V50 — Test ponctuel des demandes RPM du DSP
+
+V49 sur Topaz confirme OUT OUI et 179768 octets libres après publication.
+Dans Musique, ouvrir Diagnostic audio, initialiser SMP2P puis toucher
+Tester alim. DSP. Le dernier bouton ne fonctionne qu’après une création
+locale réussie et une nouvelle lecture conforme au relevé V49.
+
+NOX conserve le canal RPM utilisé au démarrage pour les sept demandes GPU.
+Il vérifie à nouveau les deux FIFO avant de poursuivre sur ce canal.
+Les messages 8–10 et 11–13 demandent respectivement LPI_CX et LPI_MX.
+14–15 maintiennent XO actif et en veille. Cette horloge partagée reste
+demandée jusqu’au redémarrage, avec une possible surconsommation.
+16–18 et 19–21 retirent les niveaux puis les activations des domaines.
+Une erreur arrête la séquence sans réessai. Relever le numéro puis
+redémarrer car des demandes peuvent rester actives. Les 14 réponses
+confirment uniquement le traitement par RPM. Aucun lancement PAS du
+DSP ni routage de sortie audio dans cette version.

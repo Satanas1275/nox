@@ -495,3 +495,15 @@ fn outbound_item_round_trips_through_private_partition() {
         assert_eq!(edge.free, 4096 - 392);
     }
 }
+
+#[cfg(all(not(test), feature = "rpm_gpu_desktop_probe"))]
+pub fn cold_adsp() -> bool {
+    use super::super::registers::mmio::read32;
+    let Ok(Some(edge)) = link(read32, 2) else {
+        return false;
+    };
+    edge.items == 3
+        && edge.smp_in.is_none()
+        && edge.smp_out.is_some()
+        && edge.bytes == [32, 16384, 0]
+}

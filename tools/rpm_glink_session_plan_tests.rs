@@ -698,6 +698,37 @@ mod tests {
     }
 
     #[test]
+    fn desktop_audio_resumes_once_and_stops_on_lost_ack_or_stale_fifo() {
+        use super::rpm_glink_session_plan::open_and_run;
+        use super::rpm_gpu_path_plan::Value;
+        let votes = super::topaz_audio_power::pulse();
+        assert_eq!(votes[..8], super::topaz_audio_power::startup()[7..]);
+        for (off, on) in votes[8..].iter().zip([1, 2, 0, 4, 5, 3]) {
+            assert_eq!(*off, Request { value: Value::U32(0), ..votes[on] });
+        }
+        for last in 6..=21 {
+            let mut fake = Fake::new(512);
+            physical_open(&mut fake);
+            for msg in 1..=last.max(7) {
+                fake.respond(4 + msg, &rx_data(2, &rpm_ack(msg)));
+            }
+            let (_, channel) = open_and_run(&mut fake, 1, gpu_lowest_opp_rpm_requests()).unwrap();
+            assert_eq!(fake.doorbells, 11);
+            if last == 6 {
+                fake.put(TX_OFFSET + 4, 0);
+                assert_eq!(channel.audio_pulse(&mut fake), Err(0));
+                assert_eq!(fake.doorbells, 11);
+            } else if last == 21 {
+                assert_eq!(channel.audio_pulse(&mut fake), Ok(()));
+                assert_eq!(fake.doorbells, 25);
+            } else {
+                assert_eq!(channel.audio_pulse(&mut fake), Err(last + 1));
+                assert_eq!(fake.doorbells, last + 5);
+            }
+        }
+    }
+
+    #[test]
     fn adsp_power_shares_gpu_session_and_stops_at_each_missing_ack() {
         use super::rpm_gpu_path_plan::{State, Value};
         let votes = super::topaz_audio_power::startup();

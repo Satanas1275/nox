@@ -831,7 +831,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 "Qualcomm   /   SM6225",
                 "Adreno 610   /   A2D",
                 "1080 x 2400",
-                "Session RAM   /   V49",
+                "Session RAM   /   V50",
                 if d.direct {
                     "Rendu direct"
                 } else {
@@ -897,21 +897,38 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 }
             }
             c.tile(60, 1890, 960, 360, CARD);
-            center(
-                c,
-                540,
-                1920,
-                38,
-                if d.audio.is_some() { MINT } else { MUTE },
-                CARD,
-                match d.audio {
-                    Some((true, true, _, _, _, false)) => {
-                        d.audio_status.unwrap_or("Initialiser SMP2P  >")
-                    }
-                    Some((_, _, _, _, _, true)) => d.audio_status.unwrap_or("SMP2P present"),
-                    _ => "Sortie haut-parleur indisponible",
-                },
-            );
+            if let Some(result) = d.power_result {
+                match result {
+                    Ok(()) => center(c, 540, 1920, 36, MINT, CARD, "RPM 14/14 OK   LPI libere"),
+                    Err(0) => center(c, 540, 1920, 36, WHITE, CARD, "RPM canal indisponible"),
+                    Err(id) => label!(
+                        c,
+                        100,
+                        1920,
+                        34,
+                        WHITE,
+                        CARD,
+                        "RPM stop #{}   Redemarrer",
+                        id
+                    ),
+                }
+            } else {
+                center(
+                    c,
+                    540,
+                    1920,
+                    38,
+                    if d.audio.is_some() { MINT } else { MUTE },
+                    CARD,
+                    match d.audio {
+                        Some((true, true, _, _, _, false)) => {
+                            d.audio_status.unwrap_or("Initialiser SMP2P  >")
+                        }
+                        Some((_, _, _, _, _, true)) => d.audio_status.unwrap_or("SMP2P present"),
+                        _ => "Sortie haut-parleur indisponible",
+                    },
+                );
+            }
             if let Some((ram, firmware, free, desc, state, out)) = d.audio {
                 label!(
                     c,

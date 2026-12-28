@@ -10,14 +10,17 @@ use super::super::timer;
 #[cfg(feature = "rpm_vddcx_enable_probe")]
 use super::rpm_glink_session_plan::TransactionReport;
 use super::rpm_glink_session_plan::{self, Io, Report, SessionError};
-#[cfg(any(feature = "rpm_vddcx_low_svs_probe", feature = "rpm_gpu_bus_vote_probe"))]
+#[cfg(any(
+    feature = "rpm_vddcx_low_svs_probe",
+    feature = "rpm_gpu_bus_vote_probe"
+))]
 use super::rpm_glink_session_plan::{SequenceError, SequenceReport};
+#[cfg(feature = "rpm_gpu_bus_vote_probe")]
+use super::rpm_gpu_path_plan::gpu_lowest_opp_rpm_requests;
 #[cfg(feature = "rpm_vddcx_enable_probe")]
 use super::rpm_gpu_path_plan::vddcx_enable;
 #[cfg(feature = "rpm_vddcx_low_svs_probe")]
 use super::rpm_gpu_path_plan::vddcx_low_svs_rpm_requests;
-#[cfg(feature = "rpm_gpu_bus_vote_probe")]
-use super::rpm_gpu_path_plan::gpu_lowest_opp_rpm_requests;
 use super::rpm_msg_ram::MESSAGE_RAM_BASE;
 
 pub const APCS_GLOBAL_BASE: u64 = 0x0f11_1000;
@@ -67,11 +70,7 @@ pub fn vddcx_enable_only() -> Result<TransactionReport, SessionError> {
 /// step. No bus vote, GPUCC access, firmware operation or retry is possible.
 #[cfg(feature = "rpm_vddcx_low_svs_probe")]
 pub fn vddcx_low_svs_sequence() -> Result<SequenceReport<3>, SequenceError> {
-    rpm_glink_session_plan::run_three_requests(
-        &mut Hardware,
-        1,
-        vddcx_low_svs_rpm_requests(),
-    )
+    rpm_glink_session_plan::run_three_requests(&mut Hardware, 1, vddcx_low_svs_rpm_requests())
 }
 
 /// Send the three VDDCX votes, zero average-only EBI active/sleep votes, then
@@ -80,9 +79,22 @@ pub fn vddcx_low_svs_sequence() -> Result<SequenceReport<3>, SequenceError> {
 /// is part of this probe. The fixed BIMC contribution assumes no other Nox client.
 #[cfg(feature = "rpm_gpu_bus_vote_probe")]
 pub fn gpu_lowest_opp_bus_sequence() -> Result<SequenceReport<7>, SequenceError> {
-    rpm_glink_session_plan::run_seven_requests(
-        &mut Hardware,
-        1,
-        gpu_lowest_opp_rpm_requests(),
-    )
+    #[cfg(feature = "rpm_gpu_desktop_probe")]
+    {
+        let (report, session) =
+            rpm_glink_session_plan::open_and_run(&mut Hardware, 1, gpu_lowest_opp_rpm_requests())?;
+        *AUDIO_SESSION.lock() = Some(session);
+        return Ok(report);
+    }
+    #[cfg(not(feature = "rpm_gpu_desktop_probe"))]
+    rpm_glink_session_plan::run_seven_requests(&mut Hardware, 1, gpu_lowest_opp_rpm_requests())
+}
+
+#[cfg(feature = "rpm_gpu_desktop_probe")]
+static AUDIO_SESSION: spin::Mutex<Option<rpm_glink_session_plan::Session>> = spin::Mutex::new(None);
+
+#[cfg(feature = "rpm_gpu_desktop_probe")]
+pub fn audio_pulse() -> Result<(), u32> {
+    let session = AUDIO_SESSION.lock().take().ok_or(0u32)?;
+    session.audio_pulse(&mut Hardware)
 }
