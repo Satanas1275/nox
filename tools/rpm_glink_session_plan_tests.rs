@@ -713,9 +713,13 @@ mod tests {
                 fake.respond(4 + msg, &rx_data(2, &rpm_ack(msg)));
             }
             let (_, channel) = open_and_run(&mut fake, 1, gpu_lowest_opp_rpm_requests()).unwrap();
+            let before = fake.writes.len();
+            assert_eq!(channel.audio_check(|a|fake.get(a)),Ok(784));
+            assert_eq!(fake.writes.len(),before);
             assert_eq!(fake.doorbells, 11);
             if last == 6 {
                 fake.put(TX_OFFSET + 4, 0);
+                assert_eq!(channel.audio_check(|a|fake.get(a)),Err(0));
                 assert_eq!(channel.audio_pulse(&mut fake), Err(0));
                 assert_eq!(fake.doorbells, 11);
             } else if last == 21 {

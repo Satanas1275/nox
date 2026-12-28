@@ -1,6 +1,6 @@
 //! SM6225 uses the SM6115 rpmpd and RPMCC bindings. The ADSP proxy
 //! domains are transient votes for PAS startup, not steady-state settings.
-//! Desktop tests these votes transiently before any ADSP firmware launch.
+//! V51 desktop encodes these requests locally only. V50 reset on hardware.
 use super::rpm_gpu_path_plan::{
     RPMPD_KEY_ENABLE, RPMPD_KEY_LEVEL, Request,
     State::{Active, Sleep},

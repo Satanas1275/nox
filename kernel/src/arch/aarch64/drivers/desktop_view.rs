@@ -831,7 +831,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 "Qualcomm   /   SM6225",
                 "Adreno 610   /   A2D",
                 "1080 x 2400",
-                "Session RAM   /   V50",
+                "Session RAM   /   V51",
                 if d.direct {
                     "Rendu direct"
                 } else {
@@ -897,20 +897,20 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 }
             }
             c.tile(60, 1890, 960, 360, CARD);
-            if let Some(result) = d.power_result {
+            if let Some(result) = d.check_result {
                 match result {
-                    Ok(()) => center(c, 540, 1920, 36, MINT, CARD, "RPM 14/14 OK   LPI libere"),
-                    Err(0) => center(c, 540, 1920, 36, WHITE, CARD, "RPM canal indisponible"),
-                    Err(id) => label!(
+                    Ok(bytes) => label!(
                         c,
                         100,
                         1920,
                         34,
-                        WHITE,
+                        MINT,
                         CARD,
-                        "RPM stop #{}   Redemarrer",
-                        id
+                        "RPM {} octets   Aucun envoi",
+                        bytes
                     ),
+                    Err(0) => center(c, 540, 1920, 36, WHITE, CARD, "RPM canal indisponible"),
+                    Err(id) => label!(c, 100, 1920, 34, WHITE, CARD, "Trame #{} invalide", id),
                 }
             } else {
                 center(

@@ -185,8 +185,8 @@ struct Desk {
     watch: WatchState,
     music: music::Player,
     category: usize,
-    power_ready: bool,
-    power_result: Option<Result<(), u32>>,
+    check_ready: bool,
+    check_result: Option<Result<u32, u32>>,
     audio_status: Option<&'static str>,
     audio: Option<(bool, bool, u32, Option<[u32; 4]>, Option<u32>, bool)>,
     links: Option<[Option<[u32; 3]>; 3]>,
@@ -562,17 +562,18 @@ impl Desk {
                     use crate::arch::aarch64::drivers::topaz;
                     if y < 1980 && matches!(self.audio, Some((true, true, _, _, _, false))) {
                         let result = topaz::smp2p::publish();
-                        self.power_ready = result.is_ok();
-                        self.audio_status = Some(result.err().unwrap_or("Tester alim. DSP  >"));
-                    } else if y < 1980 && self.power_ready && self.power_result.is_none() {
-                        self.power_ready = false;
+                        self.check_ready = result.is_ok();
+                        self.audio_status =
+                            Some(result.err().unwrap_or("Verifier RPM sans envoi >"));
+                    } else if y < 1980 && self.check_ready && self.check_result.is_none() {
+                        self.check_ready = false;
                         if matches!(
                             topaz::audio_probe(),
                             (true, true, 179768, Some([0, 0, 0, 0]), None, true)
                         ) && topaz::cold_adsp()
                         {
-                            self.power_result =
-                                Some(crate::arch::aarch64::drivers::rpm_glink::audio_pulse());
+                            self.check_result =
+                                Some(crate::arch::aarch64::drivers::rpm_glink::audio_check());
                         } else {
                             self.audio_status = Some("Etat DSP inattendu");
                         }
@@ -881,7 +882,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         fb_println,
         input::focaltech::MAX_CONTACTS,
     };
-    fb_println!("[ .. ] V50 desktop");
+    fb_println!("[ .. ] V51 desktop");
     if let Err(e) = touch::initialize() {
         fb_println!("[STOP] FT {:?}", e);
         return;

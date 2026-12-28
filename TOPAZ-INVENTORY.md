@@ -231,20 +231,24 @@ emplacement déjà visible. Le test modifie la RAM partagée, sans écriture
 sur le stockage. Les tests hôte couvrent aussi verrou occupé, absence de
 place, mauvais PID, corruption à la relecture et double publication.
 
-### V50 — Test ponctuel des demandes RPM du DSP
+### V50 — Incident sur Topaz, ne pas relancer ce test
 
 V49 sur Topaz confirme OUT OUI et 179768 octets libres après publication.
-Dans Musique, ouvrir Diagnostic audio, initialiser SMP2P puis toucher
-Tester alim. DSP. Le dernier bouton ne fonctionne qu’après une création
-locale réussie et une nouvelle lecture conforme au relevé V49.
+Sur V50, le téléphone a redémarré au toucher de « Tester alim. DSP ».
+Fastboot ne fournit pas la cause du redémarrage. Le dernier message
+transmis ou confirmé reste inconnu. Les messages 8–10 et 11–13 visaient
+respectivement LPI_CX et LPI_MX, 14–15 XO et 16–21 le retrait des votes
+LPI. La simulation des réponses RPM ne valide pas les effets matériels
+de ces demandes. La V50 ne lançait pas le firmware ADSP.
 
-NOX conserve le canal RPM utilisé au démarrage pour les sept demandes GPU.
-Il vérifie à nouveau les deux FIFO avant de poursuivre sur ce canal.
-Les messages 8–10 et 11–13 demandent respectivement LPI_CX et LPI_MX.
-14–15 maintiennent XO actif et en veille. Cette horloge partagée reste
-demandée jusqu’au redémarrage, avec une possible surconsommation.
-16–18 et 19–21 retirent les niveaux puis les activations des domaines.
-Une erreur arrête la séquence sans réessai. Relever le numéro puis
-redémarrer car des demandes peuvent rester actives. Les 14 réponses
-confirment uniquement le traitement par RPM. Aucun lancement PAS du
-DSP ni routage de sortie audio dans cette version.
+### V51 — Contrôle RPM sans émission
+
+Musique → Diagnostic audio → Initialiser SMP2P → Vérifier RPM sans envoi.
+La première action de publication reste celle de V49 et écrit l’entrée
+SMEM puis signale APCS 10. Le contrôle RPM suivant dispose uniquement
+d’une fonction de lecture du canal déjà ouvert au démarrage pour le GPU.
+Il vérifie les index avant et après préparation locale des 14 trames
+(784 octets). Aucun message audio n’est placé dans la FIFO RPM et
+aucune réponse matérielle n’est attendue. Le code de transmission V50
+est limité aux tests hôte. Une réussite ne permet pas de déduire quelle
+étape de la V50 a causé le redémarrage.

@@ -601,11 +601,11 @@ pub(super) fn open_and_run<I: Io, const N: usize>(
     ))
 }
 
-// Consume the saved channel even on error. Never reopen or replay the GPU votes.
+// V51 only receives a read callback. No live audio transaction is compiled.
 #[cfg(any(test, feature = "rpm_gpu_desktop_probe"))]
 impl Session {
-    pub(super) fn audio_pulse<I: Io>(mut self, io: &mut I) -> Result<(), u32> {
-        let now = rpm_msg_ram_plan::decode(|a| io.read32(a)).map_err(|_| 0u32)?;
+    fn check_channel(&self, read: impl FnMut(u64) -> u32) -> Result<(), u32> {
+        let now = rpm_msg_ram_plan::decode(read).map_err(|_| 0u32)?;
         let old = self.initial;
         if (now.tx.offset, now.tx.size, now.rx.offset, now.rx.size)
             != (old.tx.offset, old.tx.size, old.rx.offset, old.rx.size)
@@ -617,6 +617,36 @@ impl Session {
         {
             return Err(0);
         }
+        Ok(())
+    }
+
+    pub(super) fn audio_check(&self, mut read: impl FnMut(u64) -> u32) -> Result<u32, u32> {
+        self.check_channel(&mut read)?;
+        let mut bytes = 0;
+        for (i, vote) in super::topaz_audio_power::pulse().into_iter().enumerate() {
+            let id = 8 + i as u32;
+            let pending =
+                rpm_pipeline_plan::prepare_request(&self.handshake, id, vote).map_err(|_| id)?;
+            let frame = core::hint::black_box(pending.tx_frame().as_words());
+            let len = frame.len() as u32 * 4;
+            if len != 56
+                || frame[2] != 40
+                || frame[6] != id
+                || frame[12] != 4
+                || vote.value != super::rpm_gpu_path_plan::Value::U32(frame[13])
+            {
+                return Err(id);
+            }
+            bytes += len;
+        }
+        self.check_channel(read)?;
+        Ok(bytes)
+    }
+
+    // The failed V50 sequence is retained only for host regression tests.
+    #[cfg(test)]
+    pub(super) fn audio_pulse<I: Io>(mut self, io: &mut I) -> Result<(), u32> {
+        self.check_channel(|a| io.read32(a))?;
         for (i, vote) in super::topaz_audio_power::pulse().into_iter().enumerate() {
             let id = 8 + i as u32;
             self.transact(io, id, vote).map_err(|_| id)?;
