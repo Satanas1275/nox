@@ -99,3 +99,9 @@ pub fn audio_check() -> Result<(u32, u32, u32), u32> {
     let session = saved.as_ref().ok_or(0u32)?;
     session.audio_check(|offset| read32(MESSAGE_RAM_BASE + offset))
 }
+
+#[cfg(feature = "rpm_gpu_desktop_probe")]
+pub fn enable_xo_once() -> Result<(), u32> {
+    let session = AUDIO_SESSION.lock().take().ok_or(0u32)?;
+    session.enable_xo(&mut Hardware)
+}

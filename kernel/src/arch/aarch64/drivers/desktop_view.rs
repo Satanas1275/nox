@@ -831,7 +831,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 "Qualcomm   /   SM6225",
                 "Adreno 610   /   A2D",
                 "1080 x 2400",
-                "Session RAM   /   V53",
+                "Session RAM   /   V54",
                 if d.direct {
                     "Rendu direct"
                 } else {
@@ -897,7 +897,15 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 }
             }
             c.tile(60, 1890, 960, 360, CARD);
-            if let Some(result) = d.check_result {
+            if let Some(result) = d.xo_result {
+                match result {
+                    Ok(()) => center(c, 540, 1920, 36, MINT, CARD, "XO ACK 2/2   /   DSP non lance"),
+                    Err(0) => center(c, 540, 1920, 36, WHITE, CARD, "XO bloque avant envoi"),
+                    Err(id) => label!(c, 100, 1920, 34, WHITE, CARD, "XO arret #{}   /   ACK non valide", id),
+                }
+            } else if d.check_result == Some(Ok((112, 7, 7))) {
+                center(c, 540, 1920, 34, MINT, CARD, "GPU OK   /   Activer XO seul  >");
+            } else if let Some(result) = d.check_result {
                 match result {
                     Ok((bytes, sent, replies)) => label!(
                         c,

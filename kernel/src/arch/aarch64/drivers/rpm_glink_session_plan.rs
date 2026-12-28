@@ -601,7 +601,7 @@ pub(super) fn open_and_run<I: Io, const N: usize>(
     ))
 }
 
-// V51 only receives a read callback. No live audio transaction is compiled.
+// The read-only check and the explicit one-shot XO transaction are separate.
 #[cfg(any(test, feature = "rpm_gpu_desktop_probe"))]
 impl Session {
     fn check_channel(&self, read: impl FnMut(u64) -> u32) -> Result<(), u32> {
@@ -626,7 +626,7 @@ impl Session {
     ) -> Result<(u32, u32, u32), u32> {
         self.check_channel(&mut read)?;
         let mut bytes = 0;
-        for (i, vote) in super::topaz_audio_power::pulse().into_iter().enumerate() {
+        for (i, vote) in super::topaz_audio_power::xo_enable().into_iter().enumerate() {
             let id = 8 + i as u32;
             let pending =
                 rpm_pipeline_plan::prepare_request(&self.handshake, id, vote).map_err(|_| id)?;
@@ -680,6 +680,20 @@ impl Session {
         }
         self.check_channel(read)?;
         Ok((bytes, sent, replies))
+    }
+
+    // Consume this session even on timeout. A late reply must never be
+    // mistaken for confirmation of a second attempt.
+    pub(super) fn enable_xo<I: Io>(mut self, io: &mut I) -> Result<(), u32> {
+        if self.audio_check(|a| io.read32(a))? != (112, 7, 7) {
+            return Err(0);
+        }
+        for (i, vote) in super::topaz_audio_power::xo_enable().into_iter().enumerate() {
+            let id = 8 + i as u32;
+            self.check_channel(|a| io.read32(a)).map_err(|_| id)?;
+            self.transact(io, id, vote).map_err(|_| id)?;
+        }
+        Ok(())
     }
 
     // The failed V50 sequence is retained only for host regression tests.

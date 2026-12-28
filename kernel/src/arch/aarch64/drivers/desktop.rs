@@ -185,6 +185,8 @@ struct Desk {
     watch: WatchState,
     music: music::Player,
     category: usize,
+    xo_result: Option<Result<(), u32>>,
+    xo_after: u64,
     check_ready: bool,
     check_result: Option<Result<(u32, u32, u32), u32>>,
     audio_status: Option<&'static str>,
@@ -572,11 +574,23 @@ impl Desk {
                             (true, true, 179768, Some([0, 0, 0, 0]), None, true)
                         ) && topaz::cold_adsp()
                         {
+                            self.xo_after = self.ms + 1200;
                             self.check_result =
                                 Some(crate::arch::aarch64::drivers::rpm_glink::audio_check());
                         } else {
                             self.audio_status = Some("Etat DSP inattendu");
                         }
+                    } else if y < 1980 && self.check_result == Some(Ok((112, 7, 7)))
+                        && self.xo_result.is_none() && self.ms >= self.xo_after
+                    {
+                        self.xo_result = Some(if matches!(
+                            topaz::audio_probe(),
+                            (true, true, 179768, Some([0, 0, 0, 0]), None, true)
+                        ) && topaz::cold_adsp() {
+                            crate::arch::aarch64::drivers::rpm_glink::enable_xo_once()
+                        } else {
+                            Err(0)
+                        });
                     }
                     self.audio = Some(topaz::audio_probe());
                 }
@@ -882,7 +896,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         fb_println,
         input::focaltech::MAX_CONTACTS,
     };
-    fb_println!("[ .. ] V53 desktop");
+    fb_println!("[ .. ] V54 desktop");
     if let Err(e) = touch::initialize() {
         fb_println!("[STOP] FT {:?}", e);
         return;

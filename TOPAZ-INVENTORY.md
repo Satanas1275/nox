@@ -294,3 +294,30 @@ XO, leur identifiant Linux et leur code retour. Ces ressources peuvent
 être partagées. Le journal ne prouve pas à lui seul quel pilote a voté.
 Sur l’hôte, `build-output/audio-trace < journal-linux.txt` associe chaque
 vote identique aux numéros de messages V50, sans les rejouer.
+
+### V54 — Horloge XO seule
+
+Résultat V53 sur Topaz ⋅ GPU TX 7/7 ACK 7/7 RAM 784 o. Ces sept
+réponses concernent le GPU. La cause du redémarrage V50 reste inconnue.
+
+Correction des hypothèses V48–V53. Le DTB sm6225-xiaomi-topaz.dtb déclare
+deux domaines LPI sur remoteproc@a400000. Dans le Linux local,
+drivers/remoteproc/qcom_q6v5_pas.c associe qcom,sm6115-adsp-pas à
+adsp_resource_init, sans proxy_pd_names. qcom_pas_pds_attach renvoie
+donc zéro. Ce pilote PAS ne demande directement aucun vote de domaine
+pour cet ADSP. Les autres consommateurs Linux peuvent en faire.
+
+Le script python3 tools/linux_xo_check.py vérifie ce chemin dans les
+sources voisines et le DTB de staging. Il exécute clk_smd_rpm_prepare
+sur PC avec un pair actif seul et un RPM simulé. Le résultat suppose
+un premier utilisateur de XO. Aucun journal matériel Linux enregistré.
+
+Après publication SMP2P et vérification RPM, une pression distincte
+après 1,2 s sur Activer XO seul utilise la session GPU une seule fois.
+Les 112 octets correspondent aux messages 8 et 9, clk0[0] Enab=1
+actif puis sommeil. Un ACK exact est exigé avant de continuer. Aucun
+retrait de vote pendant cette session. Un échec arrête la séquence
+sans nouvel essai. L'ancien plan V50 est exclu de la cible bare metal.
+Aucun lancement PAS ni écriture de mémoire firmware. XO ACK 2/2 indique
+l'acceptation des demandes par RPM. L'état physique de l'horloge,
+le démarrage ADSP et la sortie audio restent à vérifier.

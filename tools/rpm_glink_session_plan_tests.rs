@@ -698,6 +698,38 @@ mod tests {
     }
 
     #[test]
+    fn xo_only_requires_intact_history_and_two_exact_acks() {
+        use super::rpm_glink_session_plan::open_and_run;
+        use super::rpm_gpu_path_plan::{State, Value};
+        for scenario in 0..5 {
+            let mut fake = Fake::new(512);
+            physical_open(&mut fake);
+            for msg in 1..=7 {
+                fake.respond(4 + msg, &rx_data(2, &rpm_ack(msg)));
+            }
+            let (_, channel) = open_and_run(&mut fake, 1, gpu_lowest_opp_rpm_requests()).unwrap();
+            match scenario {
+                0 => fake.put(RX_OFFSET + 8 + 72 + 32, 99),
+                1 => fake.respond(12, &rx_data(2, &rpm_ack(7))),
+                2 => (),
+                _ => {
+                    fake.respond(12, &rx_data(2, &rpm_ack(8)));
+                    if scenario == 4 {
+                        fake.respond(13, &rx_data(2, &rpm_ack(9)));
+                    }
+                }
+            }
+            let expected = [Err(0), Err(8), Err(8), Err(9), Ok(())][scenario];
+            assert_eq!(channel.enable_xo(&mut fake), expected);
+            assert_eq!(fake.doorbells, [11,12,12,13,13][scenario]);
+        }
+        for (state, vote) in [State::Active, State::Sleep].into_iter().zip(super::topaz_audio_power::xo_enable()) {
+            assert_eq!(vote, Request { state, resource_type: 0x306b6c63, resource_id: 0,
+                key: 0x62616e45, value: Value::U32(1) });
+        }
+    }
+
+    #[test]
     fn desktop_audio_resumes_once_and_stops_on_lost_ack_or_stale_fifo() {
         use super::rpm_glink_session_plan::open_and_run;
         use super::rpm_gpu_path_plan::Value;
@@ -714,12 +746,12 @@ mod tests {
             }
             let (_, channel) = open_and_run(&mut fake, 1, gpu_lowest_opp_rpm_requests()).unwrap();
             let before = fake.writes.len();
-            assert_eq!(channel.audio_check(|a| fake.get(a)), Ok((784, 7, 7)));
+            assert_eq!(channel.audio_check(|a| fake.get(a)), Ok((112, 7, 7)));
             let corrupt = |a| {
                 let v=fake.get(a);
                 if a==TX_OFFSET+8+48 || a==RX_OFFSET+8+72+32 {v^1} else {v}
             };
-            assert_eq!(channel.audio_check(corrupt), Ok((784, 6, 6)));
+            assert_eq!(channel.audio_check(corrupt), Ok((112, 6, 6)));
             assert_eq!(fake.writes.len(),before);
             assert_eq!(fake.doorbells, 11);
             if last == 6 {
