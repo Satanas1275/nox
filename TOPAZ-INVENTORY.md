@@ -163,3 +163,17 @@ contient le morceau privé. Sous Linux, sélectionner le profil HiFi et le
 haut-parleur, puis lancer `python3 speaker_linux.py` avec pactl et paplay
 disponibles. Le script refuse une sortie ambiguë. Le test QEMU compare
 le flux entier du binaire ARM64 au rendu hôte, sans ouvrir de sortie audio.
+
+### V46 — Diagnostic du DSP audio
+
+Dans Musique → Diagnostic audio, relever les lignes ADSP, TX/RX et SMP2P.
+Des index GLINK tous à zéro ne permettent pas de conclure sur le démarrage.
+IN lit les bits de slave-kernel dans SMEM 443 du PID 2, ou affiche ? si
+la lecture est impossible. Les bits 0 à 3 indiquent respectivement erreur
+fatale, prêt, transfert de contrôle et confirmation d’arrêt. Ce sont des
+niveaux instantanés. OUT indique seulement la présence d’une allocation
+de taille compatible pour SMEM 429. Le diagnostic reste en lecture seule.
+
+Sur PC, tools/test_audio.sh simule les demandes LPI_CX, LPI_MX et XO
+après celles du GPU sur le même canal RPM. Le test vérifie l’arrêt si
+une confirmation manque. La V46 ne lance pas cette séquence sur le Redmi.

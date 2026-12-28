@@ -12,6 +12,8 @@ mod rpm_glink_transport_plan;
 mod rpm_msg_ram_plan;
 #[path = "../kernel/src/arch/aarch64/drivers/rpm_pipeline_plan.rs"]
 mod rpm_pipeline_plan;
+#[path = "../kernel/src/arch/aarch64/drivers/topaz_audio_power.rs"]
+mod topaz_audio_power;
 
 #[cfg(test)]
 mod tests {
@@ -34,7 +36,7 @@ mod tests {
     use super::rpm_msg_ram_plan::{FIFO_AP2R, FIFO_R2AP, MESSAGE_RAM_BYTES, TOC_MAGIC, TOC_OFFSET};
 
     const TX_OFFSET: u64 = 0x200;
-    const RX_OFFSET: u64 = 0x400;
+    const RX_OFFSET: u64 = 0x800;
 
     struct Fake {
         words: Vec<u32>,
@@ -693,6 +695,37 @@ mod tests {
         assert_eq!(fake.get(RX_OFFSET), 112);
         assert_eq!(fake.get(RX_OFFSET + 4), 136);
         assert_eq!(fake.waits, 2);
+    }
+
+    #[test]
+    fn adsp_power_shares_gpu_session_and_stops_at_each_missing_ack() {
+        use super::rpm_gpu_path_plan::{State, Value};
+        let votes = super::topaz_audio_power::startup();
+        assert_eq!(votes[..7], gpu_lowest_opp_rpm_requests());
+        for (start, kind) in [(7, 0x636c7772), (10, 0x6d6c7772)] {
+            let block = &votes[start..start + 3];
+            assert!(block.iter().all(|v| v.resource_type == kind && v.resource_id == 0));
+            assert_eq!(block[0].value, Value::U32(1));
+            assert_eq!(block[1].value, Value::U32(416));
+            assert_eq!(block[2].state, State::Sleep);
+        }
+        assert!(votes[13..].iter().all(|v| v.resource_type == 0x306b6c63 && v.key == 0x62616e45));
+        for count in 7..=15 {
+            let mut fake = Fake::new(256);
+            physical_open(&mut fake);
+            for msg in 1..=count {
+                fake.respond(4 + msg, &rx_data(2, &rpm_ack(msg)));
+            }
+            let result = super::rpm_glink_session_plan::run_requests(&mut fake, 1, votes);
+            if count == 15 {
+                assert_eq!(result.unwrap().message_ids[14], 15);
+            } else {
+                let err = result.unwrap_err();
+                assert_eq!(err.completed, count as usize);
+                assert_eq!(err.source, SessionError::RequestTimeout);
+                assert_eq!(fake.doorbells, 5 + count);
+            }
+        }
     }
 
     #[test]

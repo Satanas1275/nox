@@ -380,26 +380,44 @@ pub(super) struct Wake {
     first: Option<(u64, u16, u16)>,
 }
 impl Wake {
+    const MAX_TAP: u64 = 360;
+    const MAX_GAP: u64 = 650;
+    pub fn hz(&self, ms: u64) -> u64 {
+        if self.down.is_some()
+            || self
+                .first
+                .is_some_and(|(t, _, _)| ms.saturating_sub(t) <= Self::MAX_GAP)
+        {
+            90
+        } else {
+            60
+        }
+    }
     pub fn update(&mut self, ms: u64, points: &[Contact]) -> bool {
         match points {
             [] => {
                 self.ready = true;
-                if let Some((start, x, y)) = self.down.take()
-                    && ms - start <= 220
-                {
-                    if let Some((at, a, b)) = self.first.take()
-                        && (30..=350).contains(&(start - at))
-                        && x.abs_diff(a) <= 150
-                        && y.abs_diff(b) <= 150
+                if let Some((start, x, y)) = self.down.take() {
+                    if ms.saturating_sub(start) > Self::MAX_TAP {
+                        self.first = None;
+                    } else if let Some((at, a, b)) = self.first.take()
+                        && (25..=Self::MAX_GAP).contains(&start.saturating_sub(at))
+                        && x.abs_diff(a) <= 240
+                        && y.abs_diff(b) <= 240
                     {
+                        *self = Self::default();
                         return true;
+                    } else {
+                        self.first = Some((ms, x, y))
                     }
-                    self.first = Some((ms, x, y));
                 }
             }
             [p] if self.ready => {
                 let (start, x, y) = *self.down.get_or_insert((ms, p.x, p.y));
-                if ms - start > 220 || x.abs_diff(p.x) > 60 || y.abs_diff(p.y) > 60 {
+                if ms.saturating_sub(start) > Self::MAX_TAP
+                    || x.abs_diff(p.x) > 100
+                    || y.abs_diff(p.y) > 100
+                {
                     *self = Self::default()
                 }
             }
@@ -409,29 +427,51 @@ impl Wake {
     }
 }
 #[test]
-fn wake_needs_two_short_taps() {
-    let mut w = Wake::default();
+fn relaxed_double_tap() {
+    let p = Contact {
+        id: 0,
+        x: 500,
+        y: 500,
+    };
+    for gap in [12, 25, 90, 350, 480, 600, 650, 651, 900] {
+        let mut w = Wake::default();
+        assert_eq!(w.hz(0), 60);
+        assert!(!w.update(0, &[p]));
+        assert!(!w.update(40, &[]));
+        assert!(!w.update(100, &[p]));
+        assert!(!w.update(400, &[]));
+        assert_eq!(w.hz(410), 90);
+        assert!(!w.update(400 + gap, &[Contact { x: 680, ..p }]));
+        assert_eq!(w.update(700 + gap, &[]), (25..=650).contains(&gap));
+        assert_eq!(w.hz(700 + gap + 651), 60);
+    }
+}
+#[test]
+fn reject_hold_swipe_multitouch_and_distant_taps() {
     let p = Contact {
         id: 0,
         x: 500,
         y: 500,
     };
     for (t, points) in [
-        (0, &[p][..]),
-        (40, &[]),
-        (100, &[p]),
-        (160, &[]),
-        (600, &[p]),
-        (660, &[]),
-        (770, &[p]),
+        (180, &[p, p][..]),
+        (170, &[Contact { x: 720, ..p }]),
+        (560, &[p]),
     ] {
-        assert!(!w.update(t, points))
+        let mut w = Wake::default();
+        assert!(!w.update(0, &[]));
+        assert!(!w.update(100, &[p]));
+        assert!(!w.update(t, points));
+        assert!(!w.update(t + 30, &[]));
+        assert!(!w.update(t + 140, &[p]));
+        assert!(!w.update(t + 220, &[]));
     }
-    assert!(w.update(830, &[]));
-    assert!(!w.update(900, &[p, p]));
-    assert!(!w.update(920, &[]));
-    assert!(!w.update(940, &[p]));
-    assert!(!w.update(1300, &[]));
+    let mut w = Wake::default();
+    for x in [500, 950] {
+        assert!(!w.update(x, &[]));
+        assert!(!w.update(x + 50, &[Contact { x: x as u16, ..p }]));
+        assert!(!w.update(x + 130, &[]));
+    }
 }
 #[test]
 fn category_and_wake_setting() {

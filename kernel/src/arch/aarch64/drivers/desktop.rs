@@ -185,7 +185,7 @@ struct Desk {
     watch: WatchState,
     music: music::Player,
     category: usize,
-    audio: Option<(bool, Option<bool>, Option<[u32; 4]>)>,
+    audio: Option<(bool, Option<bool>, Option<[u32; 4]>, Option<u32>, bool)>,
     links: Option<[Option<[u32; 3]>; 3]>,
     gauge: Option<Gauge>,
     raw_soc: Option<u16>,
@@ -860,7 +860,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         fb_println,
         input::focaltech::MAX_CONTACTS,
     };
-    fb_println!("[ .. ] V45 desktop");
+    fb_println!("[ .. ] V46 desktop");
     if let Err(e) = touch::initialize() {
         fb_println!("[STOP] FT {:?}", e);
         return;
@@ -1045,7 +1045,8 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
             }
         }
         if desk.ui.blank && !blank_now {
-            while timer::current_ticks().wrapping_sub(tick) < freq / 30 {
+            let hz = if desk.ui.button_only { 30 } else { wake.hz(ms) };
+            while timer::current_ticks().wrapping_sub(tick) < freq / hz {
                 core::hint::spin_loop();
             }
             continue;

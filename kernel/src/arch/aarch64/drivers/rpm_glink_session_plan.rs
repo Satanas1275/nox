@@ -528,7 +528,7 @@ pub fn run_seven_requests<I: Io>(
     run_requests(io, first_message_id, requests)
 }
 
-fn run_requests<I: Io, const N: usize>(
+pub(super) fn run_requests<I: Io, const N: usize>(
     io: &mut I,
     first_message_id: u32,
     requests: [Request; N],

@@ -57,6 +57,8 @@ fn temperatures(read: impl Fn(u64) -> u32) -> Result<[Option<i16>; 16], Error> {
 #[derive(Default, Debug, PartialEq)]
 struct Link {
     desc: Option<u64>,
+    smp_in: Option<u64>,
+    smp_out: Option<u64>,
     items: u32,
     bytes: [u32; 3],
 }
@@ -116,6 +118,22 @@ fn link(read: impl Fn(u64) -> u32, pid: u16) -> Result<Option<Link>, Error> {
         pos += 16 + (padding >> 16) as u64 + size as u64;
         if pos > end {
             return Err(Error::Bounds);
+        }
+        // sm6225.dtsi: ADSP inbound 443, outbound 429. Use only a
+        // complete aligned header and 16 entries in the validated partition.
+        if pid == 2
+            && matches!(id >> 16, 443 | 429)
+            && size - tail >= 340
+            && (pos - size as u64) % 4 == 0
+        {
+            let slot = if id >> 16 == 443 {
+                &mut info.smp_in
+            } else {
+                &mut info.smp_out
+            };
+            if slot.replace(SMEM + base + pos - size as u64).is_some() {
+                return Err(Error::Duplicate);
+            }
         }
         if let Some(slot) = info.bytes.get_mut(((id >> 16).wrapping_sub(478)) as usize) {
             if *slot != 0 {
@@ -283,6 +301,8 @@ mod tests {
             Ok(Some(Link {
                 items: 1,
                 desc: Some(SMEM + 4144),
+                smp_in: None,
+                smp_out: None,
                 bytes: [32, 0, 0]
             }))
         );
@@ -363,7 +383,7 @@ pub fn glink_sizes() -> [Option<[u32; 3]>; 3] {
 }
 
 #[cfg(all(not(test), feature = "rpm_gpu_desktop_probe"))]
-pub fn audio_probe() -> (bool, Option<bool>, Option<[u32; 4]>) {
+pub fn audio_probe() -> (bool, Option<bool>, Option<[u32; 4]>, Option<u32>, bool) {
     use super::super::registers::mmio::read32;
     use super::{adreno_zap::AUDIO_RESERVED, qcom_scm::query, qcom_scm_plan::Query};
     let pas = if query(Query::PasIsSupportedAvailability).boolean_result() == Some(true) {
@@ -371,14 +391,61 @@ pub fn audio_probe() -> (bool, Option<bool>, Option<[u32; 4]>) {
     } else {
         None
     };
-    let desc = link(read32, 2)
-        .ok()
-        .flatten()
+    let edge = link(read32, 2).ok().flatten();
+    let desc = edge
+        .as_ref()
         .and_then(|l| l.desc)
         .map(|base| core::array::from_fn(|i| read32(base + 4 * i as u64)));
     (
         AUDIO_RESERVED.load(core::sync::atomic::Ordering::Acquire),
         pas,
         desc,
+        edge.as_ref()
+            .and_then(|l| l.smp_in)
+            .and_then(|base| slave_state(|i| read32(base + i))),
+        edge.is_some_and(|l| l.smp_out.is_some()),
     )
+}
+
+// SMP2P levels are diagnostics, not evidence of a new READY edge.
+fn slave_state(read: impl Fn(u64) -> u32) -> Option<u32> {
+    if read(0) != 0x504d5324 || !matches!(read(4) & 255, 1 | 2) || read(8) != 2 {
+        return None;
+    }
+    let counts = read(12);
+    if counts & 65535 != 16 || counts >> 16 > 16 {
+        return None;
+    }
+    let mut state = None;
+    for i in 0..(counts >> 16) as u64 {
+        let at = 20 + i * 20;
+        let mut name = [0u8; 16];
+        for (j, chunk) in name.chunks_exact_mut(4).enumerate() {
+            chunk.copy_from_slice(&read(at + j as u64 * 4).to_le_bytes())
+        }
+        if name.starts_with(b"slave-kernel\0") && state.replace(read(at + 16)).is_some() {
+            return None;
+        }
+    }
+    if counts != read(12) {
+        return None;
+    }
+    state
+}
+#[test]
+fn smp2p_adsp_snapshot() {
+    let mut b = [0u32; 85];
+    b[..4].copy_from_slice(&[0x504d5324, 0x102, 2, 0x10010]);
+    b[5..8].copy_from_slice(&[*b"slav", *b"e-ke", *b"rnel"].map(u32::from_le_bytes));
+    b[9] = 6;
+    let sample = |buf: &[u32]| slave_state(|i| buf[i as usize / 4]);
+    assert_eq!(sample(&b), Some(6));
+    b[2] = 2 << 16;
+    assert_eq!(sample(&b), None);
+    b[2] = 2;
+    b[3] = 0x110010;
+    assert_eq!(sample(&b), None);
+    b[3] = 0x20010;
+    b.copy_within(5..10, 10);
+    assert_eq!(sample(&b), None);
 }

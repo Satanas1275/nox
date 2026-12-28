@@ -784,7 +784,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
         p,
         Home | Second | Library | Category | Search | Quick | Recent
     ) {
-        c.text(60, 210, 29, MINT, BG, b"NOX    /    45");
+        c.text(60, 210, 29, MINT, BG, b"NOX    /    46");
         c.text(60, 296, 67, WHITE, BG, p.name().as_bytes());
     }
     match p {
@@ -831,7 +831,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 "Qualcomm   /   SM6225",
                 "Adreno 610   /   A2D",
                 "1080 x 2400",
-                "Session RAM   /   V45",
+                "Session RAM   /   V46",
                 if d.direct {
                     "Rendu direct"
                 } else {
@@ -906,11 +906,11 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 CARD,
                 "Sortie haut-parleur indisponible",
             );
-            if let Some((ram, pas, desc)) = d.audio {
+            if let Some((ram, pas, desc, state, out)) = d.audio {
                 label!(
                     c,
                     100,
-                    2020,
+                    1995,
                     34,
                     WHITE,
                     CARD,
@@ -926,7 +926,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                     label!(
                         c,
                         100,
-                        2120,
+                        2070,
                         32,
                         MINT,
                         CARD,
@@ -937,7 +937,23 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                         e
                     );
                 } else {
-                    center(c, 540, 2120, 32, MUTE, CARD, "GLINK indisponible");
+                    center(c, 540, 2070, 32, MUTE, CARD, "GLINK indisponible");
+                }
+                let tx = if out { "OUI" } else { "NON" };
+                if let Some(v) = state {
+                    label!(
+                        c,
+                        100,
+                        2150,
+                        32,
+                        MINT,
+                        CARD,
+                        "SMP2P IN {:#X}   OUT {}",
+                        v,
+                        tx
+                    );
+                } else {
+                    label!(c, 100, 2150, 32, MUTE, CARD, "SMP2P IN ?   OUT {}", tx);
                 }
             } else {
                 center(c, 540, 2070, 42, MINT, CARD, "Diagnostic audio   >");

@@ -2,6 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build-output
+rustc --edition=2024 --test tools/rpm_glink_session_plan_tests.rs -o build-output/audio-power-tests
+build-output/audio-power-tests --quiet
 rustc --edition=2024 --test tools/adsp_tests.rs -o build-output/adsp-tests
 build-output/adsp-tests --quiet
 rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/topaz.rs -o build-output/topaz-tests
