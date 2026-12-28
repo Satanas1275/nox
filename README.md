@@ -1144,7 +1144,7 @@ The default build creates a Topaz Android v4 header directly. Its only
 payload is the compressed NOX ARM64 kernel. Neither the build nor the
 temporary boot requires U-Boot. The installed boot chain stays intact.
 
-#### V42 desktop
+#### V43 desktop
 
 Build from this directory. The desktop and its host tests use Python Pillow
 with Inter SemiBold and Font Awesome 4 by Dave Gandy (OFL 1.1).
@@ -1154,10 +1154,10 @@ The atlas stores glyph bounds and rasterized control symbols. No font files are 
 
 ```bash
 ./tools/build_submit.sh desktop
-fastboot boot build-output/nox-boot-rpm-adreno-desktop-v42.img
+fastboot boot build-output/nox-boot-rpm-adreno-desktop-v43.img
 ```
 
-The V42 desktop continues from the V31 scanout. A 32 MiB pinned allocation
+The V43 desktop continues from the V31 scanout. A 32 MiB pinned allocation
 holds three 1088 × 2400 RGBA layers in aligned 10 MiB slots. The desktop
 maps the slots into CB0 at 0x42000000. Adreno fills static tiles and
 composes cached pages into the existing 1080 × 2400 scanout in two fields.
@@ -1186,8 +1186,8 @@ launcher pages and disappear when entering the library.
   simulated level from 0 to 16. The PMIC buttons use read-only polling.
 - Tests in the library can queue one or 50 local notifications, simulate
   media playback, test haptics, show notifications or clear demo state.
-  Scroll the six visible rows, tap one to dismiss or use Effacer to clear
-  all. Playback only changes UI state. There is no audio output.
+  Notifications cascade into place. Drag the list to unfold older
+  cards, tap a card to dismiss it or use Effacer to clear all in sequence. Playback only changes UI state. There is no audio output.
 - Settings → Vibrations controls the PM6125 GPIO8 motor. Only the v5 SPMI
   arbiter and EE0-owned SID0 peripheral 0xc7 are supported. The GPIO
   subtype selects legacy or LV/MV output encoding. Pulses are synchronous
@@ -1201,6 +1201,8 @@ launcher pages and disappear when entering the library.
   card to reopen it. Swipe up to remove its shortcut from Recents.
   Notes and timers remain in the current RAM session.
 - The two shades and launcher track the drag. Release early to cancel.
+  A bottom swipe while either shade is open only closes the shade, even
+  after a hold. If opened over Recents, the shade returns to Home.
   A side chevron changes colour when Back will trigger.
 - Swipe down from top left for notifications or top right for controls.
   Drag the vertical sun slider for brightness. Muted symbols represent

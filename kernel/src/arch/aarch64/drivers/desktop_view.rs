@@ -553,21 +553,153 @@ fn brightness(c: &mut impl Canvas, step: u8, old: Option<u8>, fault: bool) {
     c.card(608, 1202, 104, 104, BG);
     symbol(c, 660, 1254, 10, if fault { PINK } else { SUN }, BG);
 }
-// Integer keyframes, quantized to avoid redrawing settled cards.
-fn spring(ms: u64, delay: u64) -> usize {
-    let t = ms.saturating_sub(delay);
-    let k = [74, 52, 30, 12, 4, 0, 3, 7, 10, 12, 13, 12];
-    k[(t / 22).min(11) as usize]
+// Clip to the feed viewport so a card can scroll beneath the header.
+struct Notice<'a, C>(&'a mut C, usize, i32);
+impl<C: Canvas> Canvas for Notice<'_, C> {
+    fn pixel(&mut self, x: usize, y: usize, color: u32) {
+        let y = self.2 + y as i32;
+        if (480..2280).contains(&y) && self.1 + x < 1080 {
+            self.0.pixel(self.1 + x, y as usize, color);
+        }
+    }
+    fn rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: u32) {
+        let x = x + self.1;
+        let y = self.2 + y as i32;
+        let bottom = (y + h as i32).min(2280);
+        let start = y.max(480);
+        if bottom > start && x < 1080 {
+            self.0.rect(
+                x,
+                start as usize,
+                w.min(1080 - x),
+                (bottom - start) as usize,
+                color,
+            );
+        }
+    }
 }
-fn notifications(c: &mut impl Canvas, d: &Desk, old: &mut [usize; 6], reset: bool) {
-    if reset {
-        if *old != [0; 6] {
-            c.rect(60, 465, 960, 1790, BG);
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct Placement {
+    bit: usize,
+    x: usize,
+    y: i32,
+    inset: usize,
+}
+type Cards = [Option<Placement>; 12];
+fn placements(d: &Desk) -> Cards {
+    let mut list = [None; 12];
+    let mut n = 0;
+    let age = d.ms.saturating_sub(d.feed.opened);
+    let exit = d.feed.exit;
+    let mask = exit.map_or((d.ui.notices << 4) | d.alerts as u64, |e| e.mask);
+    let pos = exit.map_or(d.feed.pos, |e| e.pos);
+    for (i, bit) in (0..54)
+        .rev()
+        .filter(|b| mask & (1u64 << b) != 0)
+        .enumerate()
+    {
+        let mut y = 510 + i as i32 * feed::ROW - pos;
+        if y < 0 {
+            continue;
         }
-        *old = [usize::MAX; 6];
-        if d.count() == 0 {
-            c.text(60, 570, 42, MUTE, BG, b"Aucune notification");
+        if y > 2940 {
+            break;
         }
+        let mut x = 0;
+        if let Some(e) = exit {
+            let t = d.ms.saturating_sub(e.at);
+            if e.item.is_none() || e.item == Some(bit) {
+                let delay = if e.item.is_none() {
+                    i.saturating_sub(pos.max(0) as usize / 278).min(10) as u64 * 19
+                } else {
+                    0
+                };
+                let k = t.saturating_sub(delay).min(170) as usize;
+                x = 1080 * k * k / (170 * 170);
+            } else {
+                let target =
+                    510 + (i - usize::from(e.item.unwrap() > bit)) as i32 * feed::ROW - d.feed.pos;
+                let k = t.saturating_sub(65).min(300) as i32;
+                y = target + (i64::from(y - target) * i64::from(300 - k).pow(3) / 27000000) as i32;
+            }
+        } else if age < 650 && pos == 0 {
+            let delay = i as u64 * 36;
+            if age < delay {
+                continue;
+            }
+            y += feed::spring(age - delay);
+        }
+        let inset = ((y - 1900).clamp(0, 960) / 10) as usize;
+        y = feed::top(y);
+        if y + 198 <= 480 || x >= 1080 {
+            continue;
+        }
+        if n == list.len() {
+            break;
+        }
+        list[n] = Some(Placement { bit, x, y, inset });
+        n += 1;
+    }
+    list
+}
+pub(super) fn notice_at(d: &Desk, x: usize, y: usize) -> Option<usize> {
+    placements(d)
+        .iter()
+        .flatten()
+        .find(|p| {
+            p.inset < 10
+                && (60 + p.inset + p.x..1020 - p.inset + p.x).contains(&x)
+                && (p.y..p.y + 198).contains(&(y as i32))
+        })
+        .map(|p| p.bit)
+}
+fn notifications(c: &mut impl Canvas, d: &Desk, old: &mut Option<Cards>, reset: bool) {
+    let cards = placements(d);
+    if !reset && *old == Some(cards) {
+        return;
+    }
+    // Keep settled rows untouched when a lower card enters or leaves.
+    let mut dirty = 2280;
+    if let Some(prev) = old.as_ref() {
+        if reset || prev[0].is_none() {
+            dirty = 480
+        }
+        for (a, b) in prev.iter().zip(cards.iter()) {
+            if a != b {
+                for p in [a, b].into_iter().flatten() {
+                    dirty = dirty.min(p.y);
+                }
+            }
+        }
+        for p in cards.iter().rev().flatten() {
+            if p.y + 198 > dirty {
+                dirty = dirty.min(p.y);
+            }
+        }
+        dirty = dirty.max(480);
+        c.rect(60, dirty as usize, 1020, (2280 - dirty) as usize, BG);
+    } else {
+        dirty = 480;
+    }
+    *old = Some(cards);
+    c.rect(66, 405, 860, 68, BG);
+    if d.count() > 6 {
+        let first = d.feed.first().min(d.count() - 6);
+        label!(
+            c,
+            70,
+            409,
+            32,
+            MUTE,
+            BG,
+            "{} - {}   /   {}",
+            first + 1,
+            first + 6,
+            d.count()
+        );
+    }
+    if d.count() == 0 && cards[0].is_none() {
+        c.text(60, 570, 42, MUTE, BG, b"Aucune notification");
     }
     let usb = if d.charge.is_some_and(|v| v.online) {
         "Alimentation detectee"
@@ -580,59 +712,35 @@ fn notifications(c: &mut impl Canvas, d: &Desk, old: &mut [usize; 6], reset: boo
         ("Energie", "Batterie faible"),
         ("Minuteur", "Temps ecoule"),
     ];
-    for (row, bit) in d.events().skip(d.ui.offset).take(6).enumerate() {
-        let delay = row as u64 * 72;
-        if d.ms - d.entered < delay {
+    for &Placement { bit, x, y, inset } in cards.iter().rev().flatten() {
+        if y + 198 <= dirty {
             continue;
         }
-        let shift = spring(d.ms - d.entered, delay);
-        if old[row] == shift {
+        let c = &mut Notice(c, 60 + x + inset, y);
+        let bg = mix(CARD, BG, (inset * 3).min(255) as u32);
+        c.card(0, 0, 960 - 2 * inset, 198, bg);
+        if inset >= 10 {
             continue;
         }
-        let y = 498 + row * 278;
-        let top = y + shift;
-        if old[row] != usize::MAX {
-            // Only erase the exposed edge and curved corners. The new
-            // opaque card covers all the previous content in the middle.
-            let prev = y + old[row];
-            let h = prev.abs_diff(top);
-            let start = if top > prev { prev } else { top + 198 };
-            c.rect(60, start, 960, h, BG);
-            let corner = if top > prev { top } else { top + 198 - 86 };
-            for x in [60, 934] {
-                c.rect(x, corner, 86, 86, BG);
-            }
-        }
-        old[row] = shift;
-        c.card(60, top, 960, 198, CARD);
+        let (tint, ch, name) = if bit >= 4 {
+            (MINT, b'T', "Tests")
+        } else {
+            ([BLUE, MINT, SUN, PINK][bit], b"N+!T"[bit], items[bit].0)
+        };
+        c.card(40, 53, 90, 90, tint);
+        c.text(63, 68, 45, BG, tint, &[ch]);
+        c.text(166, 32, 35, MUTE, bg, name.as_bytes());
         if bit >= 4 {
-            c.card(100, top + 53, 90, 90, MINT);
-            c.text(127, top + 70, 39, BG, MINT, b"T");
-            c.text(226, top + 32, 35, MUTE, CARD, b"Tests");
-            label!(
-                c,
-                226,
-                top + 94,
-                40,
-                WHITE,
-                CARD,
-                "Notification  {}",
-                bit - 3
-            );
-            continue;
+            label!(c, 166, 94, 40, WHITE, bg, "Notification  {}", bit - 3);
+        } else {
+            c.text(166, 94, 40, WHITE, bg, items[bit].1.as_bytes());
         }
-        let tint = [BLUE, MINT, SUN, PINK][bit];
-        c.card(100, top + 53, 90, 90, tint);
-        c.text(123, top + 68, 45, BG, tint, &[b"N+!T"[bit]]);
-        c.text(226, top + 32, 35, MUTE, CARD, items[bit].0.as_bytes());
-        c.text(226, top + 94, 40, WHITE, CARD, items[bit].1.as_bytes());
     }
 }
-
 fn layout(c: &mut impl Canvas, d: &Desk) {
     let p = d.page;
     if !matches!(p, Home | Second | Library | Search | Quick | Recent) {
-        c.text(60, 210, 29, MINT, BG, b"NOX    /    42");
+        c.text(60, 210, 29, MINT, BG, b"NOX    /    43");
         c.text(60, 296, 67, WHITE, BG, p.name().as_bytes());
     }
     match p {
@@ -669,7 +777,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 "Qualcomm   /   SM6225",
                 "Adreno 610   /   A2D",
                 "1080 x 2400",
-                "Session RAM   /   V42",
+                "Session RAM   /   V43",
                 if d.direct {
                     "Rendu direct"
                 } else {
@@ -729,20 +837,6 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
         }
         Alerts => {
             c.text(772, 326, 36, MINT, BG, b"Effacer");
-            if d.count() > 6 {
-                label!(
-                    c,
-                    70,
-                    409,
-                    32,
-                    MUTE,
-                    BG,
-                    "{} - {}   /   {}",
-                    d.ui.offset + 1,
-                    d.ui.offset + 6,
-                    d.count()
-                );
-            }
         }
         Calc => {
             c.tile(60, 500, 960, 254, CARD);
@@ -799,12 +893,12 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
 
 #[derive(Default)]
 pub(super) struct Display {
-    state: (u64, u64, usize, u8, bool, bool, u64),
+    state: (u64, u64, u8, bool, bool, u64),
     page: Option<Page>,
     recent: [Option<Page>; 8],
     quick_mode: usize,
     position: (i32, i32, usize),
-    notifications: [usize; 6],
+    notifications: Option<Cards>,
 
     rows: [Option<Page>; 5],
     query: Option<(usize, usize)>,
@@ -823,11 +917,10 @@ pub(super) struct Display {
     running: Option<bool>,
 }
 impl Display {
-    fn state(d: &Desk) -> (u64, u64, usize, u8, bool, bool, u64) {
+    fn state(d: &Desk) -> (u64, u64, u8, bool, bool, u64) {
         (
             d.ui.rev,
-            d.ui.notices,
-            d.ui.offset,
+            if d.page == Alerts { 0 } else { d.ui.notices },
             d.ui.volume,
             d.ui.media,
             d.ui.playing,
@@ -1005,7 +1098,12 @@ impl Display {
             );
             self.pulse = Some(d.ms / 1000);
         }
-        let status = (d.alerts, d.gauge.map(|g| g.percent), d.charge, d.focus);
+        let status = (
+            d.count() as u8,
+            d.gauge.map(|g| g.percent),
+            d.charge,
+            d.focus,
+        );
         if d.page == Alerts {
             notifications(c, d, &mut self.notifications, self.status != Some(status));
         }
@@ -1391,4 +1489,41 @@ pub(super) fn volume_hud(c: &mut impl Canvas, n: u8) {
         c.card(84, 1093 - h, 30, h, BLUE);
     }
     symbol(c, 99, 1160, 11, WHITE, CARD);
+}
+#[test]
+fn cascade_scroll_and_dismiss() {
+    let mut d = Desk::new();
+    d.simulate(1);
+    d.open(Alerts);
+    assert_eq!(placements(&d).iter().flatten().count(), 1);
+    d.tick(110);
+    assert_eq!(placements(&d).iter().flatten().count(), 4);
+    d.tick(850);
+    let settled = placements(&d);
+    assert_eq!(settled[0].unwrap().y, 510);
+    assert!(settled[6].unwrap().y - settled[5].unwrap().y < 198);
+    d.feed.begin(850);
+    d.feed.drag(-130, 900, d.scroll_limit());
+    assert_eq!(placements(&d)[0].unwrap().y, 380);
+    d.feed.release(910);
+    d.tick(940);
+    assert!(d.feed.pos > 130);
+    d.feed.begin(940);
+    d.feed.drag(1800, 1020, d.scroll_limit());
+    d.feed.release(1020);
+    assert!(d.feed.pos < 0);
+    for t in (1030..1800).step_by(16) {
+        d.tick(t);
+    }
+    assert_eq!(d.feed.pos, 0);
+    d.tap(200, 580);
+    d.tick(1900);
+    assert!(placements(&d)[0].unwrap().x > 0);
+    d.tick(2260);
+    assert_eq!(placements(&d)[0].unwrap().bit, settled[1].unwrap().bit);
+    d.dismiss(None);
+    d.tick(2400);
+    assert!(placements(&d)[0].unwrap().x > placements(&d)[1].unwrap().x);
+    d.tick(2700);
+    assert!(placements(&d)[0].is_none());
 }

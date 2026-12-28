@@ -19,7 +19,7 @@ pub(super) struct Session {
     pub playing: bool,
     pub media: bool,
     pub notices: u64,
-    pub offset: usize,
+
     pub buzz: bool,
     pub icons: [Option<Page>; 32],
     pub drag: Option<(Page, usize, usize)>,
@@ -178,7 +178,7 @@ impl Desk {
                 } else {
                     (1 << 50) - 1
                 } & ((1 << 50) - 1);
-                self.ui.offset = 0;
+                self.feed = Default::default();
                 self.ui.buzz = true;
             }
             2 => {
@@ -189,7 +189,7 @@ impl Desk {
             4 => self.open(Alerts),
             5 => {
                 self.ui.notices = 0;
-                self.ui.offset = 0;
+                self.feed = Default::default();
                 self.ui.media = false;
                 self.ui.playing = false;
             }
@@ -332,6 +332,7 @@ mod tests {
         d.tap(300, 1100);
         assert!(d.ui.playing);
         d.open(Alerts);
+        d.tick(700);
         d.tap(400, 545);
         assert_eq!(d.count(), 50);
         let mut input = Input::default();
@@ -339,10 +340,10 @@ mod tests {
             input.update(&mut d, &[Contact { id: 0, x: 540, y }]);
         }
         input.update(&mut d, &[]);
-        assert_eq!(d.ui.offset, 2);
+        assert_eq!(d.feed.first(), 2);
         d.tap(820, 390);
         assert_eq!(d.count(), 0);
-        assert_eq!(d.ui.offset, 0);
+        assert_eq!(d.feed.first(), 0);
     }
     #[test]
     fn volume_independent_of_brightness() {

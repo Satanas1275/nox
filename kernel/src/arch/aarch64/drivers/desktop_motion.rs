@@ -28,11 +28,15 @@ impl Input {
         let (page, slide, pixels) = if a.y < 107 && dy > 12 {
             (if a.x < 540 { Alerts } else { Quick }, Slide::Down, dy)
         } else if a.y >= 2280 && dy < -20 && dx.abs() < 250 {
-            (
-                if self.recents(d, dy) { Recent } else { Home },
-                Slide::Lift,
-                -dy,
-            )
+            if matches!(d.page, Quick | Alerts) {
+                (d.under, Slide::Hide, -dy)
+            } else {
+                (
+                    if self.recents(d, dy) { Recent } else { Home },
+                    Slide::Lift,
+                    -dy,
+                )
+            }
         } else if !(66..=1014).contains(&a.x) || a.y < 107 || a.y >= 2280 {
             return None;
         } else if (d.page == Quick || (d.page == Alerts && d.count() <= 6))
@@ -266,4 +270,28 @@ fn drag_cancel_finish() {
     d.ms += 180;
     assert_eq!(m.sample(&d, &input).1, Alerts);
     assert!(m.idle());
+}
+#[test]
+fn panels_capture_bottom_drag_even_after_hold() {
+    for shade in [Alerts, Quick] {
+        for source in [Home, Notes, Recent] {
+            for (end, hold) in [(2200, 400), (1720, 0), (1720, 450)] {
+                let mut d = Desk::new();
+                d.open(source);
+                d.open(shade);
+                let mut input = Input::default();
+                let point = |y| Contact { id: 0, x: 540, y };
+                input.update(&mut d, &[point(2350)]);
+                d.tick(90);
+                input.update(&mut d, &[point(end)]);
+                d.tick(90 + hold);
+                let drag = input.preview(&d).unwrap();
+                assert_eq!(drag.slide, Slide::Hide);
+                let under = if source == Recent { Home } else { source };
+                assert_eq!(drag.page, under);
+                input.update(&mut d, &[]);
+                assert_eq!(d.page, if end == 2200 { shade } else { under });
+            }
+        }
+    }
 }

@@ -5,6 +5,8 @@ mod haptic;
 #[path = "desktop_session.rs"]
 mod session;
 use session::{DELAYS, Session};
+#[path = "desktop_feed.rs"]
+mod feed;
 #[path = "desktop_motion.rs"]
 mod motion;
 #[path = "desktop_recent.rs"]
@@ -147,6 +149,7 @@ impl WatchState {
 
 #[derive(Default, Clone, Copy)]
 struct Desk {
+    feed: feed::Feed,
     ui: Session,
     haptic: bool,
     motor: bool,
@@ -201,8 +204,12 @@ impl Desk {
         }
     }
     fn open(&mut self, p: Page) {
+        if p == Alerts {
+            self.feed = Default::default();
+            self.feed.opened = self.ms;
+        }
         if matches!(p, Quick | Alerts) && !matches!(self.page, Quick | Alerts) {
-            self.under = self.page;
+            self.under = if self.page == Recent { Home } else { self.page };
             self.under_origin = self.origin;
             self.under_parent = if self.parent == Quick {
                 Home
@@ -292,6 +299,10 @@ impl Desk {
             .unwrap_or(n.saturating_sub(1));
     }
     fn tick(&mut self, ms: u64) {
+        if self.page == Alerts {
+            self.feed
+                .advance(ms, ms.saturating_sub(self.ms), self.scroll_limit());
+        }
         self.animate_cards(ms.saturating_sub(self.ms));
         self.ms = ms;
         if self.deadline.is_some_and(|end| ms >= end) {
@@ -473,17 +484,10 @@ impl Desk {
             }
             Alerts => {
                 if (322..485).contains(&y) && x > 735 {
-                    self.alerts = 0;
-                    self.ui.notices = 0;
-                    self.ui.offset = 0;
-                } else if let Some(i) = grid(x, y, 60, 510, 960, 278, 1, 6) {
-                    if let Some(bit) = self.events().nth(i + self.ui.offset) {
-                        if bit < 4 {
-                            self.alerts &= !(1 << bit)
-                        } else {
-                            self.ui.notices &= !(1 << (bit - 4))
-                        }
-                        self.ui.offset = self.ui.offset.min(self.count().saturating_sub(6));
+                    self.dismiss(None)
+                } else if (60..1020).contains(&x) && (480..2280).contains(&y) {
+                    if let Some(bit) = view::notice_at(self, x, y) {
+                        self.dismiss(Some(bit))
                     }
                 }
             }
@@ -546,6 +550,9 @@ struct Input {
 impl Input {
     fn update(&mut self, d: &mut Desk, points: &[Contact]) -> Option<u8> {
         if points.is_empty() {
+            if self.track.is_some() {
+                d.feed.release(d.ms);
+            }
             d.deck.held = false;
             self.slider = Gesture::default();
             self.blocked = false;
@@ -569,9 +576,17 @@ impl Input {
                 return None;
             }
             if a.y >= 2280 && dy < -150 && dx.abs() < 250 {
-                d.open(if self.recents(d, dy) { Recent } else { Home });
+                if matches!(d.page, Alerts | Quick) {
+                    d.back()
+                } else {
+                    d.open(if self.recents(d, dy) { Recent } else { Home });
+                }
             } else if a.y < 107 && dy > 160 {
-                d.open(if a.x < 540 { Alerts } else { Quick });
+                let dest = if a.x < 540 { Alerts } else { Quick };
+                d.open(dest);
+                if dest == Alerts {
+                    d.feed.opened = self.down;
+                }
             } else if middle
                 && ((a.x < 66 && dx > 160) || (a.x > 1014 && dx < -160))
                 && dx.abs() > dy.abs() * 2
@@ -597,16 +612,12 @@ impl Input {
                 };
             } else if d.page == Alerts
                 && middle
-                && dy.abs() > 70
+                && d.count() > 6
+                && dy.abs() > 12
                 && dy.abs() > dx.abs()
-                && (d.count() > 6 || d.ui.offset > 0)
             {
-                let rows = (dy.unsigned_abs() as usize / 278).max(1);
-                d.ui.offset = if dy < 0 {
-                    (d.ui.offset + rows).min(d.count().saturating_sub(6))
-                } else {
-                    d.ui.offset.saturating_sub(rows)
-                };
+                // Position and velocity were sampled before release.
+                return None;
             } else if matches!(d.page, Quick | Alerts) && dy < -170 && -dy > dx.abs() {
                 d.back();
             } else if dx.abs() < 44 && dy.abs() < 44 {
@@ -620,6 +631,9 @@ impl Input {
         match points {
             [p] if self.track.is_none_or(|(a, _)| a.id == p.id) => {
                 if self.track.is_none() {
+                    if d.page == Alerts && (107..2280).contains(&p.y) {
+                        d.feed.begin(d.ms);
+                    }
                     self.down = d.ms;
                     self.moved = d.ms;
                     self.anchor = p.y;
@@ -660,6 +674,12 @@ impl Input {
                     d.ui.volume = (((1354 - p.y.clamp(890, 1354)) * 16 + 232) / 464) as u8;
                     return None;
                 }
+                if d.page == Alerts && d.count() > 6 && (107..2280).contains(&a.y) {
+                    let dy = p.y as i32 - a.y as i32;
+                    if dy.abs() > 12 && dy.abs() > i32::from(p.x.abs_diff(a.x)) {
+                        d.feed.drag(dy, d.ms, d.scroll_limit());
+                    }
+                }
                 if d.page == Recent && (66..=1014).contains(&a.x) && (107..2280).contains(&a.y) {
                     let dx = p.x as i32 - a.x as i32;
                     let dy = p.y as i32 - a.y as i32;
@@ -689,6 +709,7 @@ impl Input {
                 if d.ui.drag.take().is_some() {
                     d.invalidate();
                 }
+                d.feed.release(d.ms);
                 d.deck.held = false;
                 self.track = None;
                 self.blocked = true;
@@ -710,7 +731,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         fb_println,
         input::focaltech::MAX_CONTACTS,
     };
-    fb_println!("[ .. ] V42 desktop");
+    fb_println!("[ .. ] V43 desktop");
     if let Err(e) = touch::initialize() {
         fb_println!("[STOP] FT {:?}", e);
         return;
@@ -765,6 +786,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
             }
             Err(_) if failures < 3 => {
                 failures += 1;
+                desk.feed.release(ms);
                 // Require a fresh release before accepting another tap.
                 if desk.ui.drag.take().is_some() {
                     desk.invalidate();
@@ -928,6 +950,10 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         target.page = page;
         if page != desk.page {
             target.entered = 0;
+            if page == Alerts && input.track.is_some_and(|(a, _)| a.y < 107) {
+                target.feed = Default::default();
+                target.feed.opened = input.down;
+            }
             if page == Search && desk.page == Library {
                 target.qlen = 0;
                 target.scroll = 0;
@@ -1201,6 +1227,7 @@ mod tests {
         d.tick(300000);
         assert_eq!(d.alerts, 9);
         d.open(Alerts);
+        d.tick(d.ms + 700);
         d.tap(320, 610);
         assert_eq!(d.alerts, 1);
     }
@@ -1413,6 +1440,10 @@ mod tests {
             target.page = page;
             if d.page != page {
                 target.entered = 0;
+                if page == Alerts && i.track.is_some_and(|(a, _)| a.y < 107) {
+                    target.feed = Default::default();
+                    target.feed.opened = i.down;
+                }
             }
             let slot = slot as usize;
             let mut s = Screen(std::mem::take(&mut pages[slot]), 23);
