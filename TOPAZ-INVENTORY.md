@@ -321,3 +321,27 @@ sans nouvel essai. L'ancien plan V50 est exclu de la cible bare metal.
 Aucun lancement PAS ni écriture de mémoire firmware. XO ACK 2/2 indique
 l'acceptation des demandes par RPM. L'état physique de l'horloge,
 le démarrage ADSP et la sortie audio restent à vérifier.
+
+### V55 — Chargement puis démarrage ADSP à la demande
+
+V54 sur Topaz ⋅ XO ACK 2/2, DSP non lancé. V55 conserve ces deux
+demandes. Aucune opération PAS audio au démarrage du bureau.
+
+Dans Musique, après SMP2P, la vérification RPM et XO, attendre deux
+secondes entre les boutons. Charger DSP appelle INIT_IMAGE (#1) avec
+les 9580 octets MDT en RAM alignée et réservée, puis MEM_SETUP (#2)
+pour la région no-map de 35 Mio à 0x53800000. La copie des 35 segments
+ne commence qu'après les deux succès. Les octets de fin de chaque
+segment sont mis à zéro, les intervalles non décrits restent intacts.
+
+Démarrer DSP demande AUTH_AND_RESET (#5) une seule fois. La réservation
+DTB et la disposition SMEM initiale sont revérifiées avant chaque étape.
+L'absence de FIFO distante et d'entrée SMP2P entrante constitue un indice
+de démarrage à froid, sans garantie électrique sur l'état du DSP.
+Un blocage ou un redémarrage reste possible. Aucun arrêt PAS ni reprise
+sur erreur dans ce prototype. Utiliser uniquement en boot temporaire.
+
+Actualiser relit manuellement l'entrée slave-kernel de SMEM 443 et les
+pointeurs GLINK. Le bit 0 signale fatal, le bit 1 READY et le bit 2
+handover. Le diagnostic peut manquer un signal transitoire. Il n'ouvre
+aucun canal audio et ne configure ni le codec ni l'ampli.

@@ -831,7 +831,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 "Qualcomm   /   SM6225",
                 "Adreno 610   /   A2D",
                 "1080 x 2400",
-                "Session RAM   /   V54",
+                "Session RAM   /   V55",
                 if d.direct {
                     "Rendu direct"
                 } else {
@@ -897,9 +897,23 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 }
             }
             c.tile(60, 1890, 960, 360, CARD);
-            if let Some(result) = d.xo_result {
+            if let Some((id, scm, pas)) = d.dsp_error {
+                if id == 0 {
+                    center(c, 540, 1920, 34, WHITE, CARD, "DSP bloque avant appel PAS");
+                } else {
+                    label!(c, 100, 1920, 32, WHITE, CARD, "DSP #{} SCM {} PAS {:#X}", id, scm, pas as u32);
+                }
+            } else if d.dsp_started {
+                let state = d.audio.and_then(|a| a.4).unwrap_or(0);
+                let msg = if state & 1 != 0 { "DSP fatal" }
+                    else if state & 2 != 0 { "DSP READY" }
+                    else { "PAS OK / attente READY" };
+                label!(c, 100, 1920, 32, WHITE, CARD, "{}   /   Actualiser", msg);
+            } else if d.dsp_loaded {
+                center(c, 540, 1920, 34, MINT, CARD, "MDT charge   /   Demarrer DSP  >");
+            } else if let Some(result) = d.xo_result {
                 match result {
-                    Ok(()) => center(c, 540, 1920, 36, MINT, CARD, "XO ACK 2/2   /   DSP non lance"),
+                    Ok(()) => center(c, 540, 1920, 36, MINT, CARD, "XO ACK 2/2   /   Charger DSP  >"),
                     Err(0) => center(c, 540, 1920, 36, WHITE, CARD, "XO bloque avant envoi"),
                     Err(id) => label!(c, 100, 1920, 34, WHITE, CARD, "XO arret #{}   /   ACK non valide", id),
                 }

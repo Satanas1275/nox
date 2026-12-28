@@ -1,6 +1,6 @@
 //! Qualcomm SCM queries over the architectural AArch64 SMC64 convention.
 //!
-//! Only the separate ZAP profile can issue PAS calls for GPU 13.
+//! ZAP uses PAS 13. Desktop also supports explicit ADSP PAS 1.
 
 use super::qcom_scm_plan::{Call, Query, query_call};
 
@@ -118,4 +118,11 @@ pub(super) fn gpu_pas(
         status: response.status as u64,
         result: response.results[0],
     }
+}
+
+#[cfg(feature = "rpm_gpu_desktop_probe")]
+pub(super) fn adsp_pas(step: super::topaz_adsp::Step, pa: u64) -> (i64, u64) {
+    let (function_id, arginfo, args) = step.descriptor(pa);
+    let response = invoke(Call { function_id, arginfo, args });
+    (response.status, response.results[0])
 }

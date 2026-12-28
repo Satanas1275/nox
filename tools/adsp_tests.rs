@@ -43,3 +43,66 @@ fn real_adsp_segments() {
         }
     }
 }
+
+#[test]
+fn pas_order_fail_closed_and_preserve_holes() {
+    use topaz_adsp::*;
+    assert_eq!(
+        Step::Init.descriptor(0x70001000),
+        (0x42000201, 0x82, [1, 0x70001000, 0, 0])
+    );
+    assert_eq!(
+        Step::Memory.descriptor(0),
+        (0x42000202, 3, [1, 0x53800000, 0x2300000, 0])
+    );
+    assert_eq!(
+        Step::Authenticate.descriptor(0),
+        (0x42000205, 1, [1, 0, 0, 0])
+    );
+    let root = std::path::Path::new(
+        "../tapas-mainline-project/staging/firmware/usr/lib/firmware/qcom/sm6225/XIAOMI/TAPAS",
+    );
+    let mdt = std::fs::read(root.join("adsp.mdt")).unwrap();
+    let parts: [Option<Vec<u8>>; COUNT] =
+        core::array::from_fn(|i| std::fs::read(root.join(format!("adsp.b{i:02}"))).ok());
+    let fw = Firmware::inspect(&mdt, |i| parts[i].as_deref()).unwrap();
+    for (n, step) in [(1, Step::Init), (2, Step::Memory)] {
+        for error in [(-1, 0), (0, 7)] {
+            let mut calls = vec![];
+            let result = prepare(
+                &fw,
+                |s| {
+                    calls.push(s);
+                    if s == step { error } else { (0, 0) }
+                },
+                |_, _, _| panic!("premature write"),
+            );
+            assert_eq!(calls.len(), n);
+            assert_eq!(result, Err((n as u8, error.0, error.1)));
+        }
+    }
+    let mut calls = vec![];
+    let mut ranges = vec![];
+    let mut out = vec![0x55; SIZE];
+    prepare(
+        &fw,
+        |s| {
+            calls.push(s);
+            (0, 0)
+        },
+        |start, end, bytes| {
+            out[start..start + bytes.len()].copy_from_slice(bytes);
+            out[start + bytes.len()..end].fill(0);
+            ranges.push(start..end);
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, [Step::Init, Step::Memory]);
+    assert_eq!(ranges.len(), 35);
+    let mut expected = vec![0; SIZE];
+    fw.stage(&mut expected).unwrap();
+    for gap in [0x1bd7400..0x1bd8000, 0x1bd80d4..0x1bd9000] {
+        expected[gap].fill(0x55);
+    }
+    assert!(out == expected);
+}

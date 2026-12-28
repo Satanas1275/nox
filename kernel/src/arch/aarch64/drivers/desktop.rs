@@ -187,6 +187,9 @@ struct Desk {
     category: usize,
     xo_result: Option<Result<(), u32>>,
     xo_after: u64,
+    dsp_loaded: bool,
+    dsp_started: bool,
+    dsp_error: Option<(u8, i64, u64)>,
     check_ready: bool,
     check_result: Option<Result<(u32, u32, u32), u32>>,
     audio_status: Option<&'static str>,
@@ -583,6 +586,7 @@ impl Desk {
                     } else if y < 1980 && self.check_result == Some(Ok((112, 7, 7)))
                         && self.xo_result.is_none() && self.ms >= self.xo_after
                     {
+                        self.xo_after = crate::arch::aarch64::timer::current_ms() + 1500;
                         self.xo_result = Some(if matches!(
                             topaz::audio_probe(),
                             (true, true, 179768, Some([0, 0, 0, 0]), None, true)
@@ -591,6 +595,18 @@ impl Desk {
                         } else {
                             Err(0)
                         });
+                    } else if y < 1980 && self.xo_result == Some(Ok(()))
+                        && !self.dsp_started && self.dsp_error.is_none() && crate::arch::aarch64::timer::current_ms() >= self.xo_after
+                    {
+                        use crate::arch::aarch64::drivers::topaz_adsp::device;
+                        if self.dsp_loaded {
+                            self.dsp_error = device::start().err();
+                            self.dsp_started = self.dsp_error.is_none();
+                        } else {
+                            self.dsp_error = device::load().err();
+                            self.dsp_loaded = self.dsp_error.is_none();
+                            self.xo_after = crate::arch::aarch64::timer::current_ms() + 1500;
+                        }
                     }
                     self.audio = Some(topaz::audio_probe());
                 }
@@ -896,7 +912,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         fb_println,
         input::focaltech::MAX_CONTACTS,
     };
-    fb_println!("[ .. ] V54 desktop");
+    fb_println!("[ .. ] V55 desktop");
     if let Err(e) = touch::initialize() {
         fb_println!("[STOP] FT {:?}", e);
         return;
