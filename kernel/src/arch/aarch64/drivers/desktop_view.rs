@@ -831,7 +831,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 "Qualcomm   /   SM6225",
                 "Adreno 610   /   A2D",
                 "1080 x 2400",
-                "Session RAM   /   V46",
+                "Session RAM   /   V47",
                 if d.direct {
                     "Rendu direct"
                 } else {
@@ -907,6 +907,11 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 "Sortie haut-parleur indisponible",
             );
             if let Some((ram, pas, desc, state, out)) = d.audio {
+                let [adsp, gpu] = pas.map(|v| match v {
+                    Some(true) => "OK",
+                    Some(false) => "NON",
+                    None => "?",
+                });
                 label!(
                     c,
                     100,
@@ -914,13 +919,10 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                     34,
                     WHITE,
                     CARD,
-                    "ADSP   RAM {}   PAS 1 {}",
+                    "RAM {}   PAS 1 {}   GPU 13 {}",
                     if ram { "OK" } else { "?" },
-                    match pas {
-                        Some(true) => "OK",
-                        Some(false) => "NON",
-                        None => "?",
-                    }
+                    adsp,
+                    gpu
                 );
                 if let Some([a, b, c0, e]) = desc {
                     label!(
@@ -1655,6 +1657,20 @@ fn session_view(c: &mut impl Canvas, d: &Desk) {
             }
             c.tile(60, 1890, 960, 200, CARD);
             c.text(120, 1960, 40, WHITE, CARD, b"Reveil par double tap");
+            if let Some((poll, touch, wake)) = s.wake_stats {
+                label!(
+                    c,
+                    72,
+                    2098,
+                    30,
+                    MUTE,
+                    BG,
+                    "Lecture {}  Toucher {}  Reveil {} ms",
+                    poll,
+                    touch,
+                    wake
+                );
+            }
             c.card(794, 1940, 174, 104, if s.button_only { MUTE } else { MINT });
             c.card(if s.button_only { 804 } else { 874 }, 1950, 84, 84, BG);
             c.text(

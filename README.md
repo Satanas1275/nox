@@ -1144,7 +1144,7 @@ The default build creates a Topaz Android v4 header directly. Its only
 payload is the compressed NOX ARM64 kernel. Neither the build nor the
 temporary boot requires U-Boot. The installed boot chain stays intact.
 
-#### V46 desktop
+#### V47 desktop
 
 Build from this directory. The desktop and its host tests use Python Pillow
 with Inter SemiBold and Font Awesome 4 by Dave Gandy (OFL 1.1).
@@ -1154,7 +1154,7 @@ The atlas stores glyph bounds and rasterized control symbols. No font files are 
 
 ```bash
 ./tools/build_submit.sh desktop
-fastboot boot build-output/nox-boot-rpm-adreno-desktop-v46.img
+fastboot boot build-output/nox-boot-rpm-adreno-desktop-v47.img
 ```
 
 The optional local fixture `../TakeOnMe.mp3` is decoded by FFmpeg at build
@@ -1172,7 +1172,7 @@ NOX_DESKTOP_PCM="$PWD/build-output/desktop.pcm" rustc --edition=2024 -O tools/mu
 build-output/music-preview | aplay -t raw -f S16_LE -c 2 -r 48000
 ```
 
-The V46 desktop continues from the V31 scanout. A 32 MiB pinned allocation
+The V47 desktop continues from the V31 scanout. A 32 MiB pinned allocation
 holds three 1088 × 2400 RGBA layers in aligned 10 MiB slots. The desktop
 maps the slots into CB0 at 0x42000000. Adreno fills static tiles and
 composes cached pages into the existing 1080 × 2400 scanout in two fields.
@@ -1199,8 +1199,8 @@ launcher pages and disappear when entering the library.
   Power toggles blanking. A double tap wakes by default and both contacts are consumed.
   Disable it under Ecran et code for power-button-only wake. The two
   taps must each last at most 360 ms and be within 240 px on each axis,
-  separated by 25–650 ms. Touch polling runs at 60 Hz while blanked and
-  90 Hz during the gesture when double tap is enabled. Waking leaves the lock screen in place.
+  separated by 25–650 ms. With double tap enabled, polling starts immediately at up to 120 Hz for three seconds, then
+  returns to 60 Hz idle and 90 Hz during a gesture. Waking leaves the lock screen in place.
 - The optional 4–12 digit PIN requires confirmation and is only a UI
   lock. Use a disposable test code. It lives in ordinary RAM and does
   not protect storage or survive reboot. Five errors cause a 30 s pause.

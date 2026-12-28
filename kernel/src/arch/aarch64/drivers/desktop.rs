@@ -185,7 +185,7 @@ struct Desk {
     watch: WatchState,
     music: music::Player,
     category: usize,
-    audio: Option<(bool, Option<bool>, Option<[u32; 4]>, Option<u32>, bool)>,
+    audio: Option<(bool, [Option<bool>; 2], Option<[u32; 4]>, Option<u32>, bool)>,
     links: Option<[Option<[u32; 3]>; 3]>,
     gauge: Option<Gauge>,
     raw_soc: Option<u16>,
@@ -860,7 +860,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         fb_println,
         input::focaltech::MAX_CONTACTS,
     };
-    fb_println!("[ .. ] V46 desktop");
+    fb_println!("[ .. ] V47 desktop");
     if let Err(e) = touch::initialize() {
         fb_println!("[STOP] FT {:?}", e);
         return;
@@ -897,6 +897,9 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
     let mut buzz_due = None;
     let mut buzz_left = 0;
     let mut wake = session::Wake::default();
+    let mut blank_at = 0;
+    let mut first_poll = None;
+    let mut first_contact = None;
     let mut hud_until = 0;
     let mut hud = false;
     loop {
@@ -936,7 +939,13 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         };
         let mut blank_now = false;
         if desk.ui.blank {
+            let since = timer::current_ticks().wrapping_sub(blank_at) * 1000 / freq;
+            first_poll.get_or_insert(since);
+            if n > 0 {
+                first_contact.get_or_insert(since);
+            }
             if buttons & 1 != 0 || (!desk.ui.button_only && wake.update(ms, &contacts[..n])) {
+                desk.ui.wake_stats = first_contact.map(|t| (first_poll.unwrap_or(0), t, since));
                 desk.ui.blank = false;
                 last_touch = ms;
                 input = Input {
@@ -970,7 +979,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
             if off || desk.ui.sleep || buttons & 1 != 0 {
                 desk.lock();
                 blank_now = true;
-                wake = session::Wake::default();
+                wake = session::Wake::at_blank(n);
                 input = Input {
                     blocked: true,
                     ..Default::default()
@@ -1045,7 +1054,13 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
             }
         }
         if desk.ui.blank && !blank_now {
-            let hz = if desk.ui.button_only { 30 } else { wake.hz(ms) };
+            let hz = if desk.ui.button_only {
+                30
+            } else if tick.wrapping_sub(blank_at) < 3 * freq {
+                120
+            } else {
+                wake.hz(ms)
+            };
             while timer::current_ticks().wrapping_sub(tick) < freq / hz {
                 core::hint::spin_loop();
             }
@@ -1278,6 +1293,13 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
             desk.fault = true;
             desk.ui.blank = false;
             last_touch = ms;
+        }
+        if blank_now && desk.ui.blank {
+            blank_at = timer::current_ticks();
+            first_poll = None;
+            first_contact = None;
+            // Poll immediately instead of waiting for the last display frame.
+            continue;
         }
         if (changed || fresh) && warm.is_none() {
             desk.last_draw_ms = timer::current_ticks().wrapping_sub(begin) * 1000 / freq;

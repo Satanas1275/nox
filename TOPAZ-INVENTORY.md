@@ -177,3 +177,18 @@ de taille compatible pour SMEM 429. Le diagnostic reste en lecture seule.
 Sur PC, tools/test_audio.sh simule les demandes LPI_CX, LPI_MX et XO
 après celles du GPU sur le même canal RPM. Le test vérifie l’arrêt si
 une confirmation manque. La V46 ne lance pas cette séquence sur le Redmi.
+
+### V47 — Comparaison PAS et délai du réveil
+
+Sur le Topaz en V46, RAM OK, PAS 1 NON, index TX et RX à zéro,
+SMP2P IN ? et OUT NON. Le pilote Linux qcom_q6v5_pas utilise bien
+l’identifiant 1 pour sm6115-adsp-pas sans conditionner le démarrage
+à cette requête de support. La V47 interroge aussi le GPU (13) comme
+témoin après le démarrage ZAP réussi. Aucune commande de démarrage
+du DSP audio n’est envoyée par ce diagnostic.
+
+Dans Écran et code, les trois valeurs mesurent les millisecondes depuis
+le retour de la commande d’extinction jusqu’à la première lecture tactile
+réussie, au premier contact détecté et à la décision de réveil. Elles
+incluent le temps de réaction humain pour les deux dernières et excluent
+le délai physique de rallumage de la dalle.

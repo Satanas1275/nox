@@ -383,13 +383,13 @@ pub fn glink_sizes() -> [Option<[u32; 3]>; 3] {
 }
 
 #[cfg(all(not(test), feature = "rpm_gpu_desktop_probe"))]
-pub fn audio_probe() -> (bool, Option<bool>, Option<[u32; 4]>, Option<u32>, bool) {
+pub fn audio_probe() -> (bool, [Option<bool>; 2], Option<[u32; 4]>, Option<u32>, bool) {
     use super::super::registers::mmio::read32;
     use super::{adreno_zap::AUDIO_RESERVED, qcom_scm::query, qcom_scm_plan::Query};
     let pas = if query(Query::PasIsSupportedAvailability).boolean_result() == Some(true) {
-        query(Query::AdspPasSupport).boolean_result()
+        [Query::AdspPasSupport, Query::GpuPasSupport].map(|q| query(q).boolean_result())
     } else {
-        None
+        [None; 2]
     };
     let edge = link(read32, 2).ok().flatten();
     let desc = edge

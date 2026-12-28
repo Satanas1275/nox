@@ -14,6 +14,7 @@ pub(super) struct Session {
     pub(super) failures: u8,
     pub delay: usize,
     pub blank: bool,
+    pub wake_stats: Option<(u64, u64, u64)>,
     pub button_only: bool,
     pub sleep: bool,
     pub volume: u8,
@@ -372,7 +373,7 @@ mod tests {
     }
 }
 
-// A full release is mandatory after blanking and between two short taps.
+// Contacts held across blanking must lift before the first tap.
 #[derive(Default)]
 pub(super) struct Wake {
     ready: bool,
@@ -382,6 +383,12 @@ pub(super) struct Wake {
 impl Wake {
     const MAX_TAP: u64 = 360;
     const MAX_GAP: u64 = 650;
+    pub fn at_blank(contacts: usize) -> Self {
+        Self {
+            ready: contacts == 0,
+            ..Self::default()
+        }
+    }
     pub fn hz(&self, ms: u64) -> u64 {
         if self.down.is_some()
             || self
@@ -424,6 +431,21 @@ impl Wake {
             _ => *self = Self::default(),
         }
         false
+    }
+}
+#[test]
+fn first_poll_after_blank_can_start_a_tap() {
+    let p = Contact {
+        id: 0,
+        x: 450,
+        y: 1200,
+    };
+    for held in [0, 1, 2] {
+        let mut w = Wake::at_blank(held);
+        assert!(!w.update(1, &[p]));
+        assert!(!w.update(70, &[]));
+        assert!(!w.update(260, &[p]));
+        assert_eq!(w.update(330, &[]), held == 0);
     }
 }
 #[test]
