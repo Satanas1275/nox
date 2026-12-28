@@ -213,3 +213,20 @@ prendre le verrou matériel SMEM, revérifier les deux frontières et
 l’absence de doublon, publier avec barrières et signaler APCS 10.
 La voie de lecture Linux est RX_CODEC_DMA_RX_0, RX macro, SoundWire,
 WCD9370 AUX et AW87XXX (voir sm6225-xiaomi-common.dtsi).
+
+### V49 — Publication SMP2P sur demande
+
+Musique → Diagnostic audio reste une lecture. Toucher ensuite
+« Initialiser SMP2P » demande la publication de master-kernel (429).
+Le pilote prend le verrou TCSR 3 et accepte uniquement la disposition
+froide du Topaz observée en V48, avec les deux entrées GLINK, 180128
+octets disponibles et aucune entrée 429. Il prépare puis relit 360 octets
+avant d’avancer la frontière libre. Il relâche le verrou avant le signal
+APCS 10. Les entrées préexistantes ne sont pas remplacées.
+
+Résultat attendu après publication seule, OUT OUI et 179768 octets libres.
+IN peut rester inconnu car le DSP n’est pas démarré par cette opération.
+Un échec après publication ne provoque aucun retour arrière sur un
+emplacement déjà visible. Le test modifie la RAM partagée, sans écriture
+sur le stockage. Les tests hôte couvrent aussi verrou occupé, absence de
+place, mauvais PID, corruption à la relecture et double publication.

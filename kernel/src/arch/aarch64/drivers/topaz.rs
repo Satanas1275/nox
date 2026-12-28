@@ -1,5 +1,5 @@
-//! SM6225 read-only inventory. Layouts from Linux sm6225.dtsi, tsens-v2.c,
-//! soc/qcom/smem.c and rpmsg/qcom_glink_smem.c. No locks or FIFO accesses.
+//! SM6225 inventory. Layouts from Linux sm6225.dtsi, tsens-v2.c,
+//! soc/qcom/smem.c and rpmsg/qcom_glink_smem.c. Only the explicit desktop SMP2P action takes the SMEM lock.
 const SROT: u64 = 0x04410000;
 const TM: u64 = SROT + 4096;
 const SMEM: u64 = 0x46000000;
@@ -59,6 +59,8 @@ struct Link {
     desc: Option<u64>,
     smp_in: Option<u64>,
     smp_out: Option<u64>,
+    partition: u64,
+    end: u32,
     free: u32,
     items: u32,
     bytes: [u32; 3],
@@ -150,6 +152,8 @@ fn link(read: impl Fn(u64) -> u32, pid: u16) -> Result<Option<Link>, Error> {
     if word(12) as u64 != end || word(16) as u64 != cached {
         return Err(Error::Changed);
     }
+    info.partition = SMEM + base;
+    info.end = end as u32;
     info.free = (cached - end) as u32;
     Ok(Some(info))
 }
@@ -301,6 +305,8 @@ mod tests {
         assert_eq!(
             link(fixture, 1),
             Ok(Some(Link {
+                partition: SMEM + 4096,
+                end: 80,
                 free: 4096 - 80,
                 items: 1,
                 desc: Some(SMEM + 4144),
@@ -450,9 +456,9 @@ fn smp2p_adsp_snapshot() {
     assert_eq!(sample(&b), None);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "rpm_gpu_desktop_probe"))]
 #[path = "topaz_smp2p.rs"]
-mod smp2p;
+pub(crate) mod smp2p;
 
 #[test]
 fn outbound_item_round_trips_through_private_partition() {

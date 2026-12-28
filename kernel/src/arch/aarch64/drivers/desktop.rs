@@ -185,6 +185,7 @@ struct Desk {
     watch: WatchState,
     music: music::Player,
     category: usize,
+    audio_status: Option<&'static str>,
     audio: Option<(bool, bool, u32, Option<[u32; 4]>, Option<u32>, bool)>,
     links: Option<[Option<[u32; 3]>; 3]>,
     gauge: Option<Gauge>,
@@ -556,7 +557,11 @@ impl Desk {
             Music if (60..1020).contains(&x) && (1890..2250).contains(&y) => {
                 #[cfg(not(test))]
                 {
-                    self.audio = Some(crate::arch::aarch64::drivers::topaz::audio_probe());
+                    use crate::arch::aarch64::drivers::topaz;
+                    if y < 1980 && matches!(self.audio, Some((true, true, _, _, _, false))) {
+                        self.audio_status = Some(topaz::smp2p::publish());
+                    }
+                    self.audio = Some(topaz::audio_probe());
                 }
                 self.invalidate();
             }
@@ -860,7 +865,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         fb_println,
         input::focaltech::MAX_CONTACTS,
     };
-    fb_println!("[ .. ] V48 desktop");
+    fb_println!("[ .. ] V49 desktop");
     if let Err(e) = touch::initialize() {
         fb_println!("[STOP] FT {:?}", e);
         return;
