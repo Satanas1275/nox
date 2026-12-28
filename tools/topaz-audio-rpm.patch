@@ -1,0 +1,22 @@
+--- a/drivers/soc/qcom/smd-rpm.c
++++ b/drivers/soc/qcom/smd-rpm.c
+@@ -140,5 +140,16 @@
+ out:
++	/* Topaz audio reference. Log only LPI CX/MX and XO scalar votes. */
++	if (id == 0 && count == 12 &&
++	    (type == 0x636c7772 || type == 0x6d6c7772 || type == 0x306b6c63)) {
++		__le32 kv[3];
++
++		memcpy(kv, pkt->payload, sizeof(kv));
++		if (le32_to_cpu(kv[1]) == 4)
++			dev_info(rpm->dev, "NOX_RPM %u %d %08x %08x %u %d\n",
++				 le32_to_cpu(pkt->req.msg_id), state, type,
++				 le32_to_cpu(kv[0]), le32_to_cpu(kv[2]), ret);
++	}
+-	kfree(pkt);
+-	mutex_unlock(&rpm->lock);
+-	return ret;
++	kfree(pkt);
++	mutex_unlock(&rpm->lock);
++	return ret;
+ }

@@ -186,7 +186,7 @@ struct Desk {
     music: music::Player,
     category: usize,
     check_ready: bool,
-    check_result: Option<Result<u32, u32>>,
+    check_result: Option<Result<(u32, u32, u32), u32>>,
     audio_status: Option<&'static str>,
     audio: Option<(bool, bool, u32, Option<[u32; 4]>, Option<u32>, bool)>,
     links: Option<[Option<[u32; 3]>; 3]>,
@@ -882,7 +882,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         fb_println,
         input::focaltech::MAX_CONTACTS,
     };
-    fb_println!("[ .. ] V52 desktop");
+    fb_println!("[ .. ] V53 desktop");
     if let Err(e) = touch::initialize() {
         fb_println!("[STOP] FT {:?}", e);
         return;

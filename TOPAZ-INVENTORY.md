@@ -269,3 +269,28 @@ sans émission. Cela ne détermine pas la cause du redémarrage V50.
 Le rapport Linux facultatif tools/linux_topaz_report.sh relève les états
 LPI et les horloges XO et LPASS si debugfs est déjà accessible. Ce relevé
 décrit un instant et ne restitue pas la séquence de démarrage.
+
+### V53 — Vérification hors ligne et relecture RPM
+
+V52 a atteint le bureau sur le Redmi. Dans V53 le même contrôle RPM
+relit aussi les sept requêtes GPU et leurs réponses dans les anciennes
+cases des FIFO. GPU TX et ACK comptent les trames encore conformes aux
+messages 1 à 7. Les cases consommées peuvent être réutilisées. Un
+compte partiel ne remet pas en cause les confirmations reçues au boot.
+Les 784 octets calculés restent en RAM locale. Aucun vote audio émis.
+
+Le script `bash tools/test_audio.sh` teste aussi la requête GET_SPF_STATE
+et les réponses GPR du service AudioReach dans topaz_apm.rs. Ce code
+suppose un canal adsp_apps ouvert, teste les identifiants d’intent et
+le token et ne communique pas encore avec l’ADSP physique.
+
+Le noyau Linux de référence a CONFIG_QCOM_SMD_RPM=y et ni kprobes ni
+ftrace. `bash tools/linux_audio_trace.sh` compile une copie instrumentée
+du pilote dans build-output/linux-audio, sans modifier les sources Linux
+ni installer de module. Pour relever des événements réels il faudra
+intégrer tools/topaz-audio-rpm.patch dans une construction Linux de test
+et la démarrer. Les lignes NOX_RPM décrivent les votes scalaires LPI et
+XO, leur identifiant Linux et leur code retour. Ces ressources peuvent
+être partagées. Le journal ne prouve pas à lui seul quel pilote a voté.
+Sur l’hôte, `build-output/audio-trace < journal-linux.txt` associe chaque
+vote identique aux numéros de messages V50, sans les rejouer.

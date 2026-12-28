@@ -714,7 +714,12 @@ mod tests {
             }
             let (_, channel) = open_and_run(&mut fake, 1, gpu_lowest_opp_rpm_requests()).unwrap();
             let before = fake.writes.len();
-            assert_eq!(channel.audio_check(|a|fake.get(a)),Ok(784));
+            assert_eq!(channel.audio_check(|a| fake.get(a)), Ok((784, 7, 7)));
+            let corrupt = |a| {
+                let v=fake.get(a);
+                if a==TX_OFFSET+8+48 || a==RX_OFFSET+8+72+32 {v^1} else {v}
+            };
+            assert_eq!(channel.audio_check(corrupt), Ok((784, 6, 6)));
             assert_eq!(fake.writes.len(),before);
             assert_eq!(fake.doorbells, 11);
             if last == 6 {

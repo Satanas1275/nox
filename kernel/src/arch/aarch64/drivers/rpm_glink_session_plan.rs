@@ -620,7 +620,10 @@ impl Session {
         Ok(())
     }
 
-    pub(super) fn audio_check(&self, mut read: impl FnMut(u64) -> u32) -> Result<u32, u32> {
+    pub(super) fn audio_check(
+        &self,
+        mut read: impl FnMut(u64) -> u32,
+    ) -> Result<(u32, u32, u32), u32> {
         self.check_channel(&mut read)?;
         let mut bytes = 0;
         for (i, vote) in super::topaz_audio_power::pulse().into_iter().enumerate() {
@@ -639,8 +642,44 @@ impl Session {
             }
             bytes += len;
         }
+        // The consumed FIFO slots are only historical evidence, never live ACKs.
+        // On this Topaz boot the seven requests follow 48 control bytes and
+        // seven 40-byte replies follow 72 control bytes. Reject other layouts.
+        let (tx, rx) = (self.initial.tx, self.initial.rx);
+        if self.tx_head != 456 || self.rx_tail != 352 || tx.size < 456 || rx.size < 352 {
+            return Err(0);
+        }
+        let mut sent = 0;
+        let mut replies = 0;
+        let mut cursor = 48u64;
+        for (i, vote) in super::rpm_gpu_path_plan::gpu_lowest_opp_rpm_requests()
+            .into_iter()
+            .enumerate()
+        {
+            let id = i as u32 + 1;
+            let pending =
+                rpm_pipeline_plan::prepare_request(&self.handshake, id, vote).map_err(|_| id)?;
+            let frame = pending.tx_frame().as_words();
+            let end = cursor + frame.len() as u64 * 4;
+            if end > 456 {
+                return Err(0);
+            }
+            if frame
+                .iter()
+                .enumerate()
+                .all(|(j, w)| read(tx.offset + 8 + cursor + 4 * j as u64) == *w)
+            {
+                sent += 1;
+            }
+            cursor = end;
+            let raw: [u32; 10] =
+                core::array::from_fn(|j| read(rx.offset + 8 + 72 + 40 * i as u64 + 4 * j as u64));
+            if pending.complete(&raw).is_ok() {
+                replies += 1;
+            }
+        }
         self.check_channel(read)?;
-        Ok(bytes)
+        Ok((bytes, sent, replies))
     }
 
     // The failed V50 sequence is retained only for host regression tests.

@@ -831,7 +831,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 "Qualcomm   /   SM6225",
                 "Adreno 610   /   A2D",
                 "1080 x 2400",
-                "Session RAM   /   V52",
+                "Session RAM   /   V53",
                 if d.direct {
                     "Rendu direct"
                 } else {
@@ -899,14 +899,16 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
             c.tile(60, 1890, 960, 360, CARD);
             if let Some(result) = d.check_result {
                 match result {
-                    Ok(bytes) => label!(
+                    Ok((bytes, sent, replies)) => label!(
                         c,
                         100,
                         1920,
                         34,
                         MINT,
                         CARD,
-                        "RPM {} octets   Aucun envoi",
+                        "GPU TX {}/7 ACK {}/7   RAM {} o",
+                        sent,
+                        replies,
                         bytes
                     ),
                     Err(0) => center(c, 540, 1920, 36, WHITE, CARD, "RPM canal indisponible"),

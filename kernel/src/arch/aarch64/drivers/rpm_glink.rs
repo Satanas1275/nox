@@ -94,7 +94,7 @@ pub fn gpu_lowest_opp_bus_sequence() -> Result<SequenceReport<7>, SequenceError>
 static AUDIO_SESSION: spin::Mutex<Option<rpm_glink_session_plan::Session>> = spin::Mutex::new(None);
 
 #[cfg(feature = "rpm_gpu_desktop_probe")]
-pub fn audio_check() -> Result<u32, u32> {
+pub fn audio_check() -> Result<(u32, u32, u32), u32> {
     let saved = AUDIO_SESSION.lock();
     let session = saved.as_ref().ok_or(0u32)?;
     session.audio_check(|offset| read32(MESSAGE_RAM_BASE + offset))
