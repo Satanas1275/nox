@@ -2128,3 +2128,34 @@ fn desktop_clear_covers_exact_scanout(){
     assert_eq!(screen[600*1080+204],0xff192434);
     frame.verify(&|pa|screen[((pa-0x5c000000)/4)as usize]).unwrap();
 }
+
+#[test]
+fn warm_start_fault_slot() {
+    let m = Model::new(0);
+    m.sm.borrow_mut().insert(0xc00, 0x022e60ff);
+    assert_eq!(m.run(), Ok(1));
+    assert_eq!(m.smmu(0xc00), 0x002c6000);
+    assert_eq!(m.smmu(0x800), 0x80010000);
+}
+
+#[test]
+fn warm_start_still_requires_detached_fault_route_and_clean_cp() {
+    for (offset, value) in [
+        (0xc00, 0x022d60ff), (0xc00, 0x022c60ff), (0xc00, 0x022e6000),
+        (0xc00, 0x032e60ff), (0x800, 0x80010000), (0x804, 0x80010000),
+        (0x8058, 0x406), (0x8020, 0),
+    ] {
+        let m = Model::new(0);
+        m.sm.borrow_mut().insert(0xc00, 0x022e60ff);
+        m.sm.borrow_mut().insert(offset, value);
+        assert_eq!(m.run(), Err(Error::Context));
+        assert!(m.writes.borrow().is_empty());
+        assert_eq!(m.smmu(offset), value);
+    }
+    let m = Model::new(0);
+    m.sm.borrow_mut().insert(0xc00, 0x022e60ff);
+    m.gpu.borrow_mut().insert(0x201, 2);
+    assert_eq!(m.run(), Err(Error::Interrupt(2)));
+    assert!(m.writes.borrow().is_empty());
+    assert_eq!(m.smmu(0xc00), 0x022e60ff);
+}

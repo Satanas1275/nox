@@ -248,7 +248,10 @@ pub fn run_profile(
     log: impl Fn(&str),
 ) -> Result<u32, Error> {
     let saved = d.smmu(S2CR);
-    if !context(d, base) || d.smmu(SMR) != 0 || saved & FIELDS != 0x200ff {
+    // A disconnected FAULT route may retain PRIVCFG=UNPRIV after a
+    // warm restart. It has no matching SMR. Require the exact Topaz
+    // alternate value, then program and verify the same CB0 target as cold.
+    if !context(d, base) || d.smmu(SMR) != 0 || (saved & FIELDS != 0x200ff && saved != 0x022e60ff) {
         return Err(Error::Context);
     }
     for reg in [
@@ -270,8 +273,16 @@ pub fn run_profile(
     if status & !1 != 0 {
         return Err(Error::Busy(STATUS, status));
     }
-    if d.shadow() != 0 || d.gpu(IRQ) & ERRORS != 0 {
-        return Err(Error::Context);
+    let shadow = d.shadow();
+    if shadow != 0 {
+        return Err(Error::UnexpectedShadow(shadow));
+    }
+    let irq = d.gpu(IRQ);
+    if irq & ERRORS != 0 {
+        return Err(Error::Interrupt(irq));
+    }
+    if saved == 0x022e60ff {
+        log("G0 warm FAULT slot, SMR empty");
     }
     log("A610 GBIF and CP setup");
     // A6xx hw_init: release both halt requests, select CP address mode
@@ -843,6 +854,12 @@ pub fn probe(base: u64) {
             fb_println!("[STOP] ROQ TWO={:#x} ONE={:#x}", pair[0], pair[1])
         }
         Err(Error::Register(r, v)) => fb_println!("[STOP] GPU word={:#x} got={:#x}", r, v),
+        Err(Error::Context) => {
+            fb_println!("[STOP] Submit context CB0={}", context(&d, base));
+            fb_println!("G0 SMR={:#x} S2CR={:#x}", d.smmu(SMR), d.smmu(S2CR));
+            fb_println!("SCTLR={:#x} TTBR0={:#x}", d.smmu(vm::CB), d.smmu(0x8020));
+            fb_println!("CBAR={:#x} CBA2R={:#x}", d.smmu(0x1000), d.smmu(0x1800));
+        }
         Err(e) => fb_println!("[STOP] Submit {:?}", e),
     }
     fb_println!(

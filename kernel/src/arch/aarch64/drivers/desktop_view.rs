@@ -831,7 +831,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 "Qualcomm   /   SM6225",
                 "Adreno 610   /   A2D",
                 "1080 x 2400",
-                "Session RAM   /   V51",
+                "Session RAM   /   V52",
                 if d.direct {
                     "Rendu direct"
                 } else {

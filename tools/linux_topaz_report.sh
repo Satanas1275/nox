@@ -7,6 +7,14 @@ for rp in /sys/class/remoteproc/remoteproc*; do
     [ -r "$rp/name" ] && [ -r "$rp/state" ] || continue
     printf 'remoteproc %s %s\n' "$(cat "$rp/name")" "$(cat "$rp/state")"
 done
+# Snapshot only. Never mount debugfs, enable clocks or start a remoteproc.
+for file in /sys/kernel/debug/pm_genpd/pm_genpd_summary /sys/kernel/debug/clk/clk_summary; do
+    if [ -r "$file" ]; then
+        awk '$1 ~ /^(lpi_cx|lpi_mx|bi_tcxo|bi_tcxo_a|snoc_lpass_clk|snoc_lpass_a_clk)$/ {print "audio", $0}' "$file" || echo "audio read failed: $file"
+    else
+        echo "audio unavailable: $file"
+    fi
+done
 for zone in /sys/class/thermal/thermal_zone*; do
     [ -r "$zone/type" ] || continue
     printf 'thermal %s mC=%s\n' "$(cat "$zone/type")" "$(cat "$zone/temp" 2>/dev/null || echo unavailable)"

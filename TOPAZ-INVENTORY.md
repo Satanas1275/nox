@@ -252,3 +252,20 @@ Il vérifie les index avant et après préparation locale des 14 trames
 aucune réponse matérielle n’est attendue. Le code de transmission V50
 est limité aux tests hôte. Une réussite ne permet pas de déduire quelle
 étape de la V50 a causé le redémarrage.
+
+### V52 — Redémarrage après incident
+
+Après un gel d’environ deux secondes en V50, le premier essai V51
+s’arrête avant la configuration CP. Sur la photo 1000041600 la valeur
+G0 semble être 0x022e60ff. Cette valeur seule reproduit Context sur
+l’ancien modèle hôte. Elle conserve TYPE=FAULT et CBNDX=255 avec
+PRIVCFG=UNPRIV. V52 accepte cette variante exacte uniquement pour
+la soumission avec SMR nul et les contrôles CB0 habituels. La cible
+programmée reste 0x002c6000 et sa relecture précède le routage.
+Une interruption ou un pointeur shadow inattendu est signalé séparément.
+
+Après passage par Linux la V51 a atteint le bureau et affiché 784 octets
+sans émission. Cela ne détermine pas la cause du redémarrage V50.
+Le rapport Linux facultatif tools/linux_topaz_report.sh relève les états
+LPI et les horloges XO et LPASS si debugfs est déjà accessible. Ce relevé
+décrit un instant et ne restitue pas la séquence de démarrage.
