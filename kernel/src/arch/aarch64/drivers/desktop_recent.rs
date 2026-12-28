@@ -133,8 +133,8 @@ impl Desk {
         Stack(
             slot,
             core::array::from_fn(|i| {
-                let p = self.recent[i]?;
-                let id = APPS.iter().position(|v| *v == p)? as u8;
+                self.recent[i]?;
+                let id = i as u8;
                 Some(Card {
                     id,
                     x: self.deck.left(i),

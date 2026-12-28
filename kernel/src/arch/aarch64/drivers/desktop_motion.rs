@@ -8,7 +8,10 @@ pub(super) struct Drag {
     pub amount: u32,
 }
 fn travel(s: Slide) -> u32 {
-    if matches!(s, Slide::Right | Slide::Left) {
+    if matches!(
+        s,
+        Slide::Right | Slide::Left | Slide::HomeLeft | Slide::HomeRight
+    ) {
         1080
     } else {
         2400
@@ -18,27 +21,44 @@ impl Input {
     pub(super) fn preview(&self, d: &Desk) -> Option<Drag> {
         let (a, b) = self.track?;
         let dx = b.x as i32 - a.x as i32;
+        if matches!(d.page, Locked | Code) || d.ui.drag.is_some() {
+            return None;
+        }
         let dy = b.y as i32 - a.y as i32;
         let (page, slide, pixels) = if a.y < 107 && dy > 12 {
             (if a.x < 540 { Alerts } else { Quick }, Slide::Down, dy)
-        } else if a.y >= 2190 && dy < -20 && dx.abs() < 250 {
+        } else if a.y >= 2280 && dy < -20 && dx.abs() < 250 {
             (
                 if self.recents(d, dy) { Recent } else { Home },
                 Slide::Lift,
                 -dy,
             )
-        } else if !(66..=1014).contains(&a.x) || a.y < 107 || a.y >= 2190 {
+        } else if !(66..=1014).contains(&a.x) || a.y < 107 || a.y >= 2280 {
             return None;
-        } else if matches!(d.page, Quick | Alerts)
+        } else if (d.page == Quick || (d.page == Alerts && d.count() <= 6))
             && dy < -16
             && -dy > dx.abs()
             && !slider_origin(d, a)
         {
             (d.under, Slide::Hide, -dy)
         } else if d.page == Home && dx < -12 && -dx > dy.abs() {
-            (Library, Slide::Left, -dx)
+            (
+                d.next_home(),
+                if d.next_home() == Second {
+                    Slide::HomeLeft
+                } else {
+                    Slide::Left
+                },
+                -dx,
+            )
+        } else if d.page == Second && dx.abs() > 12 && dx.abs() > dy.abs() {
+            if dx > 0 {
+                (Home, Slide::HomeRight, dx)
+            } else {
+                (Library, Slide::Left, -dx)
+            }
         } else if d.page == Library && dx > 12 && dx > dy.abs() {
-            (Home, Slide::Right, dx)
+            (d.last_home(), Slide::Right, dx)
         } else if d.page == Library && dy > 24 && dy > dx.abs() {
             (Search, Slide::Down, dy)
         } else {
@@ -53,7 +73,7 @@ impl Input {
     pub(super) fn arrow(&self) -> Option<(bool, usize, usize)> {
         let (a, b) = self.track?;
         let dx = b.x as i32 - a.x as i32;
-        if !(107..2190).contains(&a.y)
+        if !(107..2280).contains(&a.y)
             || dx.abs() < 18
             || dx.abs() <= i32::from(a.y.abs_diff(b.y)) * 2
         {
@@ -72,7 +92,7 @@ impl Input {
     }
 }
 pub(super) fn slider_origin(d: &Desk, a: Contact) -> bool {
-    d.page == Quick && (550..770).contains(&a.x) && (890..1355).contains(&a.y)
+    d.page == Quick && (550..1015).contains(&a.x) && (890..1355).contains(&a.y)
 }
 #[derive(Clone, Copy)]
 struct Tween {
@@ -170,8 +190,10 @@ impl Motion {
             let slide = v.map(|v| v.slide).unwrap_or(match (current, page) {
                 (_, Quick | Alerts | Search) => Slide::Down,
                 (Quick | Alerts | Search, _) => Slide::Hide,
-                (Home, Library) => Slide::Left,
-                (Library, Home) => Slide::Right,
+                (Home, Second) => Slide::HomeLeft,
+                (Second, Home) => Slide::HomeRight,
+                (Home, Library) | (Second, Library) => Slide::Left,
+                (Library, Home | Second) => Slide::Right,
                 (_, Home | Library | Settings) => Slide::Reveal,
                 _ => Slide::Up,
             });

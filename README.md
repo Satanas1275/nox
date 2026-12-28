@@ -1144,7 +1144,7 @@ The default build creates a Topaz Android v4 header directly. Its only
 payload is the compressed NOX ARM64 kernel. Neither the build nor the
 temporary boot requires U-Boot. The installed boot chain stays intact.
 
-#### V41 desktop
+#### V42 desktop
 
 Build from this directory. The desktop and its host tests use Python Pillow
 with Inter SemiBold and Font Awesome 4 by Dave Gandy (OFL 1.1).
@@ -1154,10 +1154,10 @@ The atlas stores glyph bounds and rasterized control symbols. No font files are 
 
 ```bash
 ./tools/build_submit.sh desktop
-fastboot boot build-output/nox-boot-rpm-adreno-desktop-v41.img
+fastboot boot build-output/nox-boot-rpm-adreno-desktop-v42.img
 ```
 
-The V41 desktop continues from the V31 scanout. A 32 MiB pinned allocation
+The V42 desktop continues from the V31 scanout. A 32 MiB pinned allocation
 holds three 1088 × 2400 RGBA layers in aligned 10 MiB slots. The desktop
 maps the slots into CB0 at 0x42000000. Adreno fills static tiles and
 composes cached pages into the existing 1080 × 2400 scanout in two fields.
@@ -1170,18 +1170,34 @@ There is no synchronized page flip. The active loop aims for 60 Hz.
 Settings → About shows the render path and timings. If retired GPU
 submissions fail pixel checks during page painting or composition, the
 desktop switches to direct rendering. Faults and timeouts stop submission.
-The status bar occupies the first 107 rows. After 90 seconds of inactivity
-the display dims to step 1. The first touch restores the selected brightness.
-The clock shows elapsed session time.
+Status and navigation stay fixed while apps slide. The clock shows
+elapsed session time. The dock and page indicator stay fixed between
+launcher pages and disappear when entering the library.
 
+- Settings → Ecran et code offers 10, 20, 30, 60, 90 (default) or 180 s.
+  Dimming starts at 80% of the timeout. The lock view replaces the app
+  before DCS brightness is set to zero. The CPU keeps polling at 30 Hz.
+  Power toggles blanking. Touch also wakes and consumes that contact.
+- The optional 4–12 digit PIN requires confirmation and is only a UI
+  lock. Use a disposable test code. It lives in ordinary RAM and does
+  not protect storage or survive reboot. Five errors cause a 30 s pause.
+  Enter the current PIN to remove it. Swipe from the edge to cancel setup.
+- Volume keys (PON RESIN and GPIO5) and the right slider update a
+  simulated level from 0 to 16. The PMIC buttons use read-only polling.
+- Tests in the library can queue one or 50 local notifications, simulate
+  media playback, test haptics, show notifications or clear demo state.
+  Scroll the six visible rows, tap one to dismiss or use Effacer to clear
+  all. Playback only changes UI state. There is no audio output.
 - Settings → Vibrations controls the PM6125 GPIO8 motor. Only the v5 SPMI
   arbiter and EE0-owned SID0 peripheral 0xc7 are supported. The GPIO
   subtype selects legacy or LV/MV output encoding. Pulses are synchronous
-  (18 or 30 ms, 110 ms for the test) with a 95 ms cooldown. The driver
+  (40 or 65 ms) with a 95 ms cooldown. Test and timer notifications use
+  two 110 ms pulses about 250 ms apart from first cutoff to next onset.
+  The event loop continues between pulses. The driver
   checks both levels and attempts cutoff even after a timeout. The status
   below the test shows a register diagnostic or the verified command
   duration. Electrical readback cannot confirm physical motion.
-- In Recents, drag right for older apps or left for newer ones. Tap a
+- In Recents (four most recent apps), drag right for older apps or left for newer ones. Tap a
   card to reopen it. Swipe up to remove its shortcut from Recents.
   Notes and timers remain in the current RAM session.
 - The two shades and launcher track the drag. Release early to cancel.
@@ -1197,8 +1213,11 @@ The clock shows elapsed session time.
   releasing or swipe slowly over at least 380 ms for recent views.
   Swipe inward horizontally from either side for Back, away from the
   top and bottom gesture zones.
-- Swipe left across Home for the grouped library. Both pages share four
-  dock shortcuts. Tap search or pull down inside the library for the
+- Hold an app for two seconds in search, the library, the dock or the
+  launcher. Drag onto the grid or dock, or to the right edge for a second
+  launcher page. Drag a grid shortcut above the widgets to remove it.
+  The library retains every app. Swipe left past the last launcher page
+  for the library. Tap search or pull down inside the library for the
   AZERTY keyboard, alphabet index and filtered list. Cancel returns to
   the library. Network entries report unavailable drivers.
 - Integer calculator operations execute left to right. The stopwatch

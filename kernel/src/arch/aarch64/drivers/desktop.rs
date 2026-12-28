@@ -2,6 +2,9 @@
 use super::{Charge, Contact, Gauge, Gesture};
 #[path = "desktop_haptic.rs"]
 mod haptic;
+#[path = "desktop_session.rs"]
+mod session;
+use session::{DELAYS, Session};
 #[path = "desktop_motion.rs"]
 mod motion;
 #[path = "desktop_recent.rs"]
@@ -13,6 +16,11 @@ mod view;
 enum Page {
     #[default]
     Home,
+    Second,
+    Lab,
+    Security,
+    Code,
+    Locked,
     Calc,
     Notes,
     Watch,
@@ -29,12 +37,12 @@ enum Page {
     Countdown,
 }
 use Page::*;
-const APPS: [Page; 4] = [Calc, Notes, Watch, Settings];
+const APPS: [Page; 5] = [Calc, Notes, Watch, Settings, Lab];
 const DOCK: [Page; 4] = [Notes, Calc, Watch, Settings];
 const DETAILS: [Page; 4] = [Radio, Power, Focus, About];
 const GROUPS: [[Page; 2]; 4] = [
     [Watch, Notes],
-    [Settings, Calc],
+    [Settings, Lab],
     [Calc, Settings],
     [Watch, Notes],
 ];
@@ -42,7 +50,11 @@ const MODES: [&str; 4] = ["Normal", "Travail", "Repos", "Ne pas deranger"];
 impl Page {
     fn name(self) -> &'static str {
         match self {
-            Home => "Accueil",
+            Home | Second => "Accueil",
+            Lab => "Tests",
+            Security => "Ecran et code",
+            Code => "Code PIN",
+            Locked => "Verrouille",
             Calc => "Calcul",
             Notes => "Notes",
             Watch => "Horloge",
@@ -62,11 +74,7 @@ impl Page {
 }
 fn section(name: &str) -> u8 {
     let c = name.bytes().next().unwrap_or(0).to_ascii_uppercase();
-    if c.is_ascii_uppercase() {
-        c - b'A'
-    } else {
-        26
-    }
+    if c.is_ascii_uppercase() { c - b'A' } else { 26 }
 }
 
 const KEYS: &[u8] = b"789/456*123-C0=+";
@@ -139,10 +147,11 @@ impl WatchState {
 
 #[derive(Default, Clone, Copy)]
 struct Desk {
+    ui: Session,
     haptic: bool,
     motor: bool,
     motor_status: haptic::Report,
-    test_motor: bool,
+
     direct: bool,
     page: Page,
     under: Page,
@@ -179,6 +188,12 @@ impl Desk {
     fn new() -> Self {
         Self {
             haptic: true,
+            ui: Session {
+                delay: 4,
+                volume: 8,
+                dock: DOCK,
+                ..Default::default()
+            },
             step: 3,
             minutes: 5,
             alerts: 1,
@@ -202,6 +217,9 @@ impl Desk {
         if p == Recent || APPS.contains(&p) {
             self.deck = Default::default();
         }
+        if p == Code || self.page == Code {
+            self.ui.reset_entry();
+        }
         if p == Search {
             self.qlen = 0;
             self.scroll = 0;
@@ -221,6 +239,7 @@ impl Desk {
                 .unwrap_or(self.recent.len() - 1);
             self.recent[..=index].rotate_right(1);
             self.recent[0] = Some(p);
+            self.recent[4..].fill(None);
         }
         self.entered = self.ms;
         self.page = p;
@@ -232,6 +251,12 @@ impl Desk {
                 self.parent = self.under_parent;
                 self.under
             }
+            Locked => return,
+            Code => {
+                self.ui.reset_entry();
+                Security
+            }
+            Security => Settings,
             Search => Library,
             Radio | Power | Focus | About | Countdown => self.parent,
             p if APPS.contains(&p) => self.origin,
@@ -300,28 +325,57 @@ impl Desk {
         self.charge = c;
     }
     fn tap(&mut self, x: usize, y: usize) {
+        if matches!(self.page, Locked | Code) {
+            self.code_tap(x, y);
+            self.invalidate();
+            return;
+        }
         if y < 107 {
             self.open(if x < 540 { Alerts } else { Quick });
             return;
         }
-        if y >= 2190 {
-            return;
-        }
-        if matches!(self.page, Home | Library) && y >= 1930 {
-            if let Some(i) = grid(x, y, 60, 1930, 240, 260, 4, 1) {
-                self.open(DOCK[i]);
-            }
+        if y >= 2300 {
             return;
         }
         match self.page {
-            Home => {
+            Locked | Code => {}
+            Lab => {
+                if let Some(i) = grid(x, y, 60, 510, 960, 250, 1, 6) {
+                    self.simulate(i);
+                    self.invalidate();
+                }
+            }
+            Security => {
+                if let Some(i) = grid(x, y, 60, 750, 320, 220, 3, 2) {
+                    self.ui.delay = i;
+                    self.invalidate();
+                } else if (1280..1510).contains(&y) {
+                    self.open(Code)
+                } else if (1590..1820).contains(&y) {
+                    self.ui.sleep = true;
+                }
+            }
+            Home | Second => {
+                if let Some(p) = self.shortcut(x, y) {
+                    self.open(p);
+                    return;
+                }
+                if self.page == Second {
+                    return;
+                }
                 if let Some(i) = grid(x, y, 60, 240, 490, 470, 2, 1) {
                     self.open(if i == 0 { Power } else { Countdown });
-                } else if y >= 1770 {
-                    self.open(Library)
+                } else if (1920..2020).contains(&y)
+                    && self.ui.icons[16..].iter().any(Option::is_some)
+                {
+                    self.open(Second)
                 }
             }
             Settings => {
+                if (2070..2280).contains(&y) {
+                    self.open(Security);
+                    return;
+                }
                 if self.motor && (1480..1710).contains(&y) && (60..1020).contains(&x) {
                     self.haptic = !self.haptic;
                 } else if self.motor
@@ -329,7 +383,7 @@ impl Desk {
                     && (1760..1950).contains(&y)
                     && (60..1020).contains(&x)
                 {
-                    self.test_motor = true;
+                    self.ui.buzz = true;
                 }
                 if let Some(i) = grid(x, y, 60, 480, 960, 250, 1, 4) {
                     self.open(DETAILS[i]);
@@ -352,13 +406,13 @@ impl Desk {
                     if self.scroll + i < n {
                         self.open(list[self.scroll + i])
                     }
-                } else if let Some(i) = grid(x, y, 40, 1370, 100, 168, 10, 3) {
+                } else if let Some(i) = grid(x, y, 40, 1570, 100, 168, 10, 3) {
                     if self.qlen < self.query.len() {
                         self.query[self.qlen] = LETTERS[i];
                         self.qlen += 1;
                         self.scroll = 0;
                     }
-                } else if (1880..2080).contains(&y) {
+                } else if (2080..2280).contains(&y) {
                     if x >= 700 {
                         self.qlen = self.qlen.saturating_sub(1);
                     } else if self.qlen < 20 {
@@ -398,9 +452,9 @@ impl Desk {
                 }
             }
             Notes => {
-                if let Some(i) = grid(x, y, 40, 1300, 100, 180, 10, 3) {
+                if let Some(i) = grid(x, y, 40, 1550, 100, 180, 10, 3) {
                     self.push(LETTERS[i]);
-                } else if (1840..2020).contains(&y) && (40..1040).contains(&x) {
+                } else if (2090..2270).contains(&y) && (40..1040).contains(&x) {
                     if x < 740 {
                         self.push(b' ')
                     } else {
@@ -420,13 +474,24 @@ impl Desk {
             Alerts => {
                 if (322..485).contains(&y) && x > 735 {
                     self.alerts = 0;
-                } else if let Some(i) = grid(x, y, 60, 510, 960, 278, 1, 4) {
-                    if let Some(bit) = (0..4).rev().filter(|b| self.alerts & (1 << b) != 0).nth(i) {
-                        self.alerts &= !(1 << bit);
+                    self.ui.notices = 0;
+                    self.ui.offset = 0;
+                } else if let Some(i) = grid(x, y, 60, 510, 960, 278, 1, 6) {
+                    if let Some(bit) = self.events().nth(i + self.ui.offset) {
+                        if bit < 4 {
+                            self.alerts &= !(1 << bit)
+                        } else {
+                            self.ui.notices &= !(1 << (bit - 4))
+                        }
+                        self.ui.offset = self.ui.offset.min(self.count().saturating_sub(6));
                     }
                 }
             }
             Quick => match (x, y) {
+                (550..=1014, 400..=864) if self.ui.media => {
+                    self.ui.playing = !self.ui.playing;
+                    self.invalidate();
+                }
                 (60..=524, 400..=864) => self.open(Radio),
                 (60..=524, 1135..=1354) => self.open(Focus),
                 (550..=769, 1380..=1599) => self.open(Power),
@@ -487,11 +552,23 @@ impl Input {
             let (a, b) = self.track.take()?;
             let dx = i32::from(b.x) - i32::from(a.x);
             let dy = i32::from(b.y) - i32::from(a.y);
-            let middle = (107..2190).contains(&a.y);
-            if d.page == Quick && (550..770).contains(&a.x) && (890..1355).contains(&a.y) {
+            if d.ui.drag.is_some() {
+                d.drop_icon();
                 return None;
             }
-            if a.y >= 2190 && dy < -150 && dx.abs() < 250 {
+            if matches!(d.page, Locked | Code) {
+                if dx.abs() < 44 && dy.abs() < 44 {
+                    d.tap(a.x as usize, a.y as usize)
+                } else if d.page == Code && (a.x < 66 || a.x > 1014) && dx.abs() > 160 {
+                    d.back()
+                }
+                return None;
+            }
+            let middle = (107..2280).contains(&a.y);
+            if d.page == Quick && (550..1015).contains(&a.x) && (890..1355).contains(&a.y) {
+                return None;
+            }
+            if a.y >= 2280 && dy < -150 && dx.abs() < 250 {
                 d.open(if self.recents(d, dy) { Recent } else { Home });
             } else if a.y < 107 && dy > 160 {
                 d.open(if a.x < 540 { Alerts } else { Quick });
@@ -503,9 +580,11 @@ impl Input {
             } else if middle && d.page == Recent && (dx.abs() >= 44 || dy.abs() >= 44) {
                 d.release_cards(dx, dy);
             } else if middle && d.page == Home && dx < -175 && dx.abs() > dy.abs() {
-                d.open(Library);
+                d.open(d.next_home());
+            } else if middle && d.page == Second && dx.abs() > 175 && dx.abs() > dy.abs() {
+                d.open(if dx < 0 { Library } else { Home });
             } else if middle && d.page == Library && dx > 175 && dx.abs() > dy.abs() {
-                d.open(Home);
+                d.open(d.last_home());
             } else if middle && d.page == Library && dy > 150 && dy > dx.abs() {
                 d.open(Search);
             } else if d.page == Search && a.y < 1300 && a.x < 963 && dy.abs() > 70 {
@@ -515,6 +594,18 @@ impl Input {
                     (d.scroll + lines).min(max)
                 } else {
                     d.scroll.saturating_sub(lines)
+                };
+            } else if d.page == Alerts
+                && middle
+                && dy.abs() > 70
+                && dy.abs() > dx.abs()
+                && (d.count() > 6 || d.ui.offset > 0)
+            {
+                let rows = (dy.unsigned_abs() as usize / 278).max(1);
+                d.ui.offset = if dy < 0 {
+                    (d.ui.offset + rows).min(d.count().saturating_sub(6))
+                } else {
+                    d.ui.offset.saturating_sub(rows)
                 };
             } else if matches!(d.page, Quick | Alerts) && dy < -170 && -dy > dx.abs() {
                 d.back();
@@ -539,7 +630,37 @@ impl Input {
                 }
                 let (a, last) = self.track.get_or_insert((*p, *p));
                 *last = *p;
-                if d.page == Recent && (66..=1014).contains(&a.x) && (107..2190).contains(&a.y) {
+                if matches!(d.page, Locked | Code) {
+                    return None;
+                }
+                if let Some((app, _, _)) = d.ui.drag {
+                    if p.x > 1030 && d.page == Home {
+                        d.open(Second)
+                    }
+                    if p.x < 50 && d.page == Second {
+                        d.open(Home)
+                    }
+                    d.ui.drag = Some((app, p.x.into(), p.y.into()));
+                    return None;
+                }
+                if d.ms.saturating_sub(self.down) >= 2000
+                    && p.x.abs_diff(a.x) < 38
+                    && p.y.abs_diff(a.y) < 38
+                {
+                    if let Some(app) = d.shortcut(a.x.into(), a.y.into()) {
+                        if !matches!(d.page, Home | Second) {
+                            d.open(Home)
+                        }
+                        d.ui.drag = Some((app, p.x.into(), p.y.into()));
+                        d.invalidate();
+                        return None;
+                    }
+                }
+                if d.page == Quick && (795..1015).contains(&a.x) && (890..1355).contains(&a.y) {
+                    d.ui.volume = (((1354 - p.y.clamp(890, 1354)) * 16 + 232) / 464) as u8;
+                    return None;
+                }
+                if d.page == Recent && (66..=1014).contains(&a.x) && (107..2280).contains(&a.y) {
                     let dx = p.x as i32 - a.x as i32;
                     let dy = p.y as i32 - a.y as i32;
                     if dx.abs().max(dy.abs()) > 12 || d.deck.held {
@@ -565,6 +686,9 @@ impl Input {
                 }
             }
             _ => {
+                if d.ui.drag.take().is_some() {
+                    d.invalidate();
+                }
                 d.deck.held = false;
                 self.track = None;
                 self.blocked = true;
@@ -586,7 +710,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         fb_println,
         input::focaltech::MAX_CONTACTS,
     };
-    fb_println!("[ .. ] V41 desktop");
+    fb_println!("[ .. ] V42 desktop");
     if let Err(e) = touch::initialize() {
         fb_println!("[STOP] FT {:?}", e);
         return;
@@ -609,7 +733,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
     let mut layers: [view::Display; 3] = core::array::from_fn(|_| Default::default());
     let mut motion = motion::Motion::default();
     let mut last = [None; 3];
-    let mut cached = [false; 4];
+    let mut cached = [None; 4];
     let mut fallback = false;
     let mut frames = 0;
     let freq = timer::ticks_per_sec();
@@ -618,11 +742,22 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
     let mut failures = 0;
     let mut last_touch = 0;
     let mut dimmed = false;
+    let mut keys = haptic::Keys::new();
+    let mut buzz_due = None;
+    let mut buzz_left = 0;
+    let mut wake_ready = false;
+    let mut hud_until = 0;
+    let mut hud = false;
     loop {
         let tick = timer::current_ticks();
         let ms = tick.wrapping_sub(start).saturating_mul(1000) / freq;
         desk.last_poll_ms = ms - desk.ms;
+        let expired = desk.deadline.is_some_and(|t| t <= ms);
         desk.tick(ms);
+        if expired {
+            desk.ui.buzz = true;
+        }
+        let buttons = keys.poll(ms);
         let n = match touch::poll(&mut contacts) {
             Ok(n) => {
                 failures = 0;
@@ -631,6 +766,9 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
             Err(_) if failures < 3 => {
                 failures += 1;
                 // Require a fresh release before accepting another tap.
+                if desk.ui.drag.take().is_some() {
+                    desk.invalidate();
+                }
                 input = Input {
                     blocked: true,
                     ..Input::default()
@@ -642,26 +780,64 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
                 return;
             }
         };
-        // Avoid leaving a bright static boot session on the AMOLED.
-        if n > 0 {
-            last_touch = ms;
-            if dimmed {
+        let mut blank_now = false;
+        if desk.ui.blank {
+            if n == 0 {
+                wake_ready = true;
+            }
+            if buttons & 1 != 0 || (wake_ready && n > 0) {
+                desk.ui.blank = false;
+                last_touch = ms;
                 input = Input {
                     blocked: true,
-                    ..Input::default()
+                    ..Default::default()
                 };
                 if super::backlight::set(desk.step).is_err() {
                     desk.fault = true;
                 }
                 dimmed = false;
             }
-        } else if !dimmed && !desk.fault && ms.saturating_sub(last_touch) >= 90000 {
-            if super::backlight::set(1).is_ok() {
-                dimmed = true;
-            } else {
-                desk.fault = true;
+        } else {
+            if n > 0 || buttons != 0 {
+                last_touch = ms;
+                if dimmed {
+                    if super::backlight::set(desk.step).is_err() {
+                        desk.fault = true;
+                    }
+                    dimmed = false;
+                }
+            }
+            if buttons & 6 != 0 {
+                desk.ui.volume = if buttons & 4 != 0 {
+                    (desk.ui.volume + 1).min(16)
+                } else {
+                    desk.ui.volume.saturating_sub(1)
+                };
+                hud_until = ms + 1100;
+            }
+            let (low, off) = desk.ui.idle_state(ms.saturating_sub(last_touch));
+            if off || desk.ui.sleep || buttons & 1 != 0 {
+                desk.lock();
+                blank_now = true;
+                wake_ready = false;
+                input = Input {
+                    blocked: true,
+                    ..Default::default()
+                };
+                motion = Default::default();
+                layers = core::array::from_fn(|_| Default::default());
+                last = [None; 3];
+                cached = [None; 4];
+                hud_until = 0;
+            } else if low && !dimmed && !desk.fault {
+                if super::backlight::set(1).is_ok() {
+                    dimmed = true
+                } else {
+                    desk.fault = true;
+                }
             }
         }
+        let dragging = desk.ui.drag.is_some();
         let old_index = desk.deck.index;
         let removing = desk.deck.removing;
         let before = desk.page;
@@ -669,10 +845,15 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
             .track
             .is_some_and(|(a, b)| n == 0 && a.x.abs_diff(b.x) < 44 && a.y.abs_diff(b.y) < 44);
         let armed = input.arrow().is_some_and(|a| a.2 > 160);
-        let request = input.update(&mut desk, &contacts[..n]);
+        let request = if desk.ui.blank {
+            None
+        } else {
+            input.update(&mut desk, &contacts[..n])
+        };
         let edge = !armed && input.arrow().is_some_and(|a| a.2 > 160);
         let changed = desk.page != before;
-        let feedback = old_index != desk.deck.index
+        let feedback = dragging != desk.ui.drag.is_some()
+            || old_index != desk.deck.index
             || removing != desk.deck.removing
             || changed
             || edge
@@ -682,20 +863,41 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
                     before,
                     Calc | Notes | Search | Focus | Settings | Countdown | Watch
                 );
-        let test = core::mem::take(&mut desk.test_motor);
-        if (feedback || test) && desk.haptic {
+        if core::mem::take(&mut desk.ui.buzz) && desk.haptic && desk.motor {
+            buzz_left = 2;
+            buzz_due = Some(ms);
+        }
+        let test = buzz_due.is_some_and(|t| ms >= t);
+        if !desk.haptic {
+            buzz_due = None;
+        }
+        if (test || (feedback && buzz_due.is_none())) && desk.haptic {
             if let Some(m) = motor.as_mut() {
                 match m.click(ms, changed || edge, test) {
                     Err(report) => {
                         desk.motor_status = report;
                         desk.motor = false;
                         motor = None;
+                        buzz_due = None;
                     }
-                    Ok(Some(duration)) if test => desk.motor_status = ("Commande lue", duration),
-                    Ok(None) if test => desk.motor_status = ("Reessayer", 95),
+                    Ok(Some(duration)) if test => {
+                        desk.motor_status = ("Commande lue", duration);
+                        buzz_left -= 1;
+                        buzz_due = if buzz_left > 0 {
+                            Some(ms + u64::from(duration) + 250)
+                        } else {
+                            None
+                        };
+                    }
                     _ => {}
                 }
             }
+        }
+        if desk.ui.blank && !blank_now {
+            while timer::current_ticks().wrapping_sub(tick) < freq / 30 {
+                core::hint::spin_loop();
+            }
+            continue;
         }
         if desk.ms >= next && (next == 0 || (n == 0 && !changed && motion.idle())) {
             desk.gpu_temp = crate::arch::aarch64::drivers::topaz::gpu_temperature();
@@ -749,8 +951,8 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
             frames += 1;
             render(super::super::motion::FRAMES + frames, state)
         };
-        if let Some(i) = APPS.iter().position(|p| *p == desk.page) {
-            cached[i] = false;
+        if APPS.contains(&desk.page) {
+            cached[0] = None;
         }
         if changed && target.page == Recent {
             *display = Default::default();
@@ -768,6 +970,10 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
                     fallback = true;
                     layers[0] = Default::default();
                     desk.direct = true;
+                    if blank_now {
+                        desk.ui.blank = false;
+                        desk.ui.sleep = true;
+                    }
                     continue;
                 }
                 fb_println!("[STOP] Desktop paint {:x?}", e);
@@ -793,14 +999,14 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
                 let stack = target.stack(slot);
                 for card in stack.1.iter().flatten() {
                     let id = card.id as usize;
-                    if !cached[id] {
+                    if cached[id] != target.recent[id] {
                         let addr = super::super::vm::layers::card_pa(id);
                         view::thumbnail(
                             &mut view::Surface(23, addr as usize, 768, false),
                             &target,
-                            APPS[id],
+                            target.recent[id].unwrap(),
                         );
-                        cached[id] = true;
+                        cached[id] = target.recent[id];
                     }
                 }
                 match send(DesktopFrame::Cards(stack)) {
@@ -809,6 +1015,10 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
                         fallback = true;
                         layers[0] = Default::default();
                         desk.direct = true;
+                        if blank_now {
+                            desk.ui.blank = false;
+                            desk.ui.sleep = true;
+                        }
                         continue;
                     }
                     Err(e) => {
@@ -845,10 +1055,29 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
                 last[index] = Some(state);
             }
         }
-        if !fallback && warm.is_none() && motion.redraw(scene, &input, surface.3 || fresh) {
+        let show_volume = ms < hud_until;
+        let overlay = hud || show_volume || desk.ui.drag.is_some();
+        hud = show_volume;
+        if !fallback
+            && warm.is_none()
+            && motion.redraw(scene, &input, surface.3 || fresh || overlay)
+        {
             match send(DesktopFrame::Present(scene)) {
                 Ok(()) => {
-                    if let Some(arrow) = input.arrow() {
+                    let mut screen = view::Surface(23, 0x5c000000, 1080, false);
+                    if let Some(n) = scene.indicator() {
+                        view::dots(&mut screen, n);
+                    }
+                    if let Some((app, x, y)) = desk.ui.drag {
+                        view::floating(&mut screen, app, x, y);
+                    }
+                    if show_volume {
+                        view::volume_hud(&mut screen, desk.ui.volume);
+                    }
+                    if let Some(arrow) = input
+                        .arrow()
+                        .filter(|_| desk.ui.drag.is_none() && desk.page != Locked)
+                    {
                         view::arrow(&mut view::Surface(23, 0x5c000000, 1080, false), arrow);
                     }
                 }
@@ -857,6 +1086,10 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
                     fallback = true;
                     layers[0] = Default::default();
                     desk.direct = true;
+                    if blank_now {
+                        desk.ui.blank = false;
+                        desk.ui.sleep = true;
+                    }
                     continue;
                 }
                 Err(e) => {
@@ -864,6 +1097,11 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
                     return;
                 }
             }
+        }
+        if blank_now && super::backlight::set(0).is_err() {
+            desk.fault = true;
+            desk.ui.blank = false;
+            last_touch = ms;
         }
         if (changed || fresh) && warm.is_none() {
             desk.last_draw_ms = timer::current_ticks().wrapping_sub(begin) * 1000 / freq;
@@ -922,13 +1160,13 @@ mod tests {
         swipe(&mut d, (540, 450), (532, 720));
         assert_eq!(d.page, Search);
         let (results, n) = d.results();
-        assert_eq!(n, 4);
+        assert_eq!(n, 5);
         assert_eq!(results[0], Calc);
         d.jump(330 + 36 * 13);
         assert_eq!(results[d.scroll], Notes);
         assert_eq!(section("#test"), 26);
-        d.tap(589, 1750); // N
-        d.tap(855, 1410); // O
+        d.tap(589, 1950); // N
+        d.tap(855, 1610); // O
         let (results, n) = d.results();
         assert_eq!(&results[..n], &[Notes]);
         d.tap(300, 420);
@@ -969,7 +1207,7 @@ mod tests {
     #[test]
     fn settings_and_shade_routes() {
         let mut d = Desk::new();
-        d.tap(900, 2000);
+        d.tap(900, 2130);
         assert_eq!(d.page, Settings);
         for (i, p) in DETAILS.iter().enumerate() {
             d.tap(320, 555 + i * 250);
@@ -1033,7 +1271,7 @@ mod tests {
         assert_eq!(d.page, Quick);
         swipe(&mut d, (1060, 670), (600, 680));
         assert_eq!(d.page, Notes);
-        swipe(&mut d, (96, 1380), (96, 1380));
+        swipe(&mut d, (96, 1630), (96, 1630));
         assert_eq!(d.len, 1);
         swipe(&mut d, (550, 2340), (542, 1710));
         assert_eq!(d.page, Home);
@@ -1197,6 +1435,12 @@ mod tests {
     #[test]
     fn desktop_preview() {
         let mut d = Desk::new();
+        d.motor = true;
+        d.motor_status = ("GPIO8 pret", 0xc7);
+        d.ui.icons[0] = Some(Lab);
+        d.ui.icons[16] = Some(Notes);
+        d.simulate(1);
+        d.simulate(2);
         d.ms = 147000;
         d.readings(
             Some(Gauge {
@@ -1220,7 +1464,7 @@ mod tests {
         d.push(b"X"[0]);
         for page in [
             Home, Notes, Calc, Watch, Power, Quick, Alerts, Recent, Library, Search, Countdown,
-            About, Radio, Focus, Settings,
+            About, Radio, Focus, Settings, Lab, Security, Code, Locked, Second,
         ] {
             d.open(page);
             d.ms += 600;
@@ -1238,9 +1482,11 @@ mod tests {
             assert!(s.0 == reference.0, "GPU layout differs on {page:?}");
             if d.slider() {
                 for row in 1116..1284 {
-                    assert!(s.0[row * 1080 + 56..row * 1080 + 1024]
-                        .iter()
-                        .all(|&p| p == 0xff0b1018));
+                    assert!(
+                        s.0[row * 1080 + 56..row * 1080 + 1024]
+                            .iter()
+                            .all(|&p| p == 0xff0b1018)
+                    );
                 }
                 for super::super::Rect(x, y, w, h, color) in
                     super::super::panel(d.step, Some(74), true).0

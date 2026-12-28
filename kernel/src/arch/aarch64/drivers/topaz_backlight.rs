@@ -116,9 +116,14 @@ pub fn set(step: u8) -> Result<(), Fault> {
             }
         }
     }
-    let packet = COMMANDS
-        .get(step.wrapping_sub(1) as usize)
-        .ok_or(Fault::Range)?;
+    static OFF: Command = Command([3, 0, 0x39, 0xc0, 0x51, 0, 0, 0xff]);
+    let packet = if step == 0 {
+        &OFF
+    } else {
+        COMMANDS
+            .get(step.wrapping_sub(1) as usize)
+            .ok_or(Fault::Range)?
+    };
     let address = u32::try_from(packet.0.as_ptr() as usize).map_err(|_| Fault::Range)?;
     unsafe {
         core::arch::asm!("dc cvac, {0}", "dsb sy", in(reg) u64::from(address));

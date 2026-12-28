@@ -4,6 +4,8 @@ use super::*;
 use vm::layers::{PITCH, SIZE, VA, physical};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slide {
+    HomeLeft,
+    HomeRight,
     Left,
     Right,
     Down,
@@ -22,6 +24,13 @@ pub struct Scene {
 #[derive(Clone, Copy, Default)]
 struct Strip(u8, u32, u32, u32, u32, u32, u32);
 impl Scene {
+    pub fn indicator(self) -> Option<u32> {
+        match self.slide {
+            Slide::HomeLeft => Some(self.distance.min(1080)),
+            Slide::HomeRight => Some(1080 - self.distance.min(1080)),
+            _ => None,
+        }
+    }
     fn strips(self) -> [Strip; 4] {
         let (a, b) = (self.from, self.to);
         let mut r = [Strip::default(); 4];
@@ -30,43 +39,68 @@ impl Scene {
             r[0] = Strip(a, 0, 0, 0, 0, 1080, 2400);
             return r;
         }
+        // Only the content between the two persistent bars moves.
+        let n = if matches!(
+            self.slide,
+            Slide::Left | Slide::Right | Slide::HomeLeft | Slide::HomeRight
+        ) {
+            n
+        } else {
+            n.min(2400) * 2192 / 2400 & !1
+        };
         match self.slide {
-            Slide::Left | Slide::Right => {
+            Slide::Left | Slide::Right | Slide::HomeLeft | Slide::HomeRight => {
                 let n = n.min(1080);
-                let (l, h, cut) = if self.slide == Slide::Left {
+                let (l, h, cut) = if matches!(self.slide, Slide::Left | Slide::HomeLeft) {
                     (a, b, n)
                 } else {
                     (b, a, 1080 - n)
                 };
-                r[0] = Strip(l, cut, 108, 0, 108, 1080 - cut, 1792);
-                r[1] = Strip(h, 0, 108, 1080 - cut, 108, cut, 1792);
-                r[2] = Strip(a, 0, 0, 0, 0, 1080, 108);
-                r[3] = Strip(a, 0, 1900, 0, 1900, 1080, 500);
+                r[0] = Strip(l, cut, 108, 0, 108, 1080 - cut, 2192);
+                r[1] = Strip(h, 0, 108, 1080 - cut, 108, cut, 2192);
             }
             Slide::Lift => {
-                let k = n.min(2400);
-                r[0] = Strip(a, 0, k, 0, 0, 1080, 2400 - k);
-                r[1] = Strip(b, 0, 2400 - k, 0, 2400 - k, 1080, k);
+                let k = n;
+                r[0] = Strip(a, 0, k, 0, 0, 1080, 2192 - k);
+                r[1] = Strip(b, 0, 2192 - k, 0, 2192 - k, 1080, k);
             }
             Slide::Down | Slide::Hide => {
                 let (upper, lower, k) = if self.slide == Slide::Down {
-                    (b, a, n.min(2400))
+                    (b, a, n.min(2192))
                 } else {
-                    (a, b, 2400 - n.min(2400))
+                    (a, b, 2192 - n.min(2192))
                 };
-                r[0] = Strip(upper, 0, 2400 - k, 0, 0, 1080, k);
-                r[1] = Strip(lower, 0, k, 0, k, 1080, 2400 - k);
+                r[0] = Strip(upper, 0, 2192 - k, 0, 0, 1080, k);
+                r[1] = Strip(lower, 0, k, 0, k, 1080, 2192 - k);
             }
             Slide::Up | Slide::Reveal => {
                 let (upper, lower, k) = if self.slide == Slide::Up {
-                    (a, b, n.min(2400))
+                    (a, b, n.min(2192))
                 } else {
-                    (b, a, 2400 - n.min(2400))
+                    (b, a, 2192 - n.min(2192))
                 };
-                r[0] = Strip(upper, 0, 0, 0, 0, 1080, 2400 - k);
-                r[1] = Strip(lower, 0, 0, 0, 2400 - k, 1080, k);
+                r[0] = Strip(upper, 0, 0, 0, 0, 1080, 2192 - k);
+                r[1] = Strip(lower, 0, 0, 0, 2192 - k, 1080, k);
             }
         }
+        if !matches!(
+            self.slide,
+            Slide::Left | Slide::Right | Slide::HomeLeft | Slide::HomeRight
+        ) {
+            for strip in &mut r[..2] {
+                strip.2 += 108;
+                strip.4 += 108;
+            }
+        }
+        if self.indicator().is_some() {
+            r[0].6 = 1792;
+            r[1].6 = 1792;
+            r[2] = Strip(a, 0, 0, 0, 0, 1080, 108);
+            r[3] = Strip(a, 0, 1900, 0, 1900, 1080, 500);
+            return r;
+        }
+        r[2] = Strip(a, 0, 0, 0, 0, 1080, 108);
+        r[3] = Strip(a, 0, 2300, 0, 2300, 1080, 100);
         r
     }
     #[cfg(test)]
@@ -154,6 +188,8 @@ impl Scene {
 fn all_cuts_cover_exactly_one_screen() {
     for slide in [
         Slide::Left,
+        Slide::HomeLeft,
+        Slide::HomeRight,
         Slide::Right,
         Slide::Up,
         Slide::Down,
@@ -194,6 +230,8 @@ fn decode_texture_packets_and_both_fields() {
     // Decode the emitted register payloads independently of the geometry.
     for slide in [
         Slide::Left,
+        Slide::HomeLeft,
+        Slide::HomeRight,
         Slide::Right,
         Slide::Up,
         Slide::Down,

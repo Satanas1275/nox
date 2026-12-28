@@ -118,7 +118,7 @@ impl Canvas for Plan {
     fn text(&mut self, _: usize, _: usize, _: usize, _: u32, _: u32, _: &[u8]) {}
     fn prefilled(&mut self, r: Rect) -> bool {
         if self.1 < 23 {
-            self.0 .0[self.1] = r;
+            self.0.0[self.1] = r;
             self.1 += 1;
         }
         true
@@ -126,7 +126,7 @@ impl Canvas for Plan {
 }
 pub(super) fn plan(d: &Desk) -> Panel {
     let mut p = Plan(Panel([Rect(0, 0, 2, 2, BG); 23], false), 1);
-    p.0 .0[0] = Rect(0, 0, 1080, 2400, BG);
+    p.0.0[0] = Rect(0, 0, 1080, 2400, BG);
     layout(&mut p, d);
     p.0
 }
@@ -200,6 +200,7 @@ impl Canvas for Surface {
 
 fn accent(p: Page) -> u32 {
     match p {
+        Lab => MINT,
         Calc => BLUE,
         Notes => SUN,
         Watch => PINK,
@@ -216,6 +217,11 @@ fn icon(c: &mut impl Canvas, p: Page, x: usize, y: usize) {
     c.card(x, y, 148, 148, tint);
     let mut r = |dx, dy, w, h, col| c.card(x + dx, y + dy, w, h, col);
     match p {
+        Lab => {
+            for (i, h) in [36, 86, 60, 28].into_iter().enumerate() {
+                r(24 + i * 27, 74 - h / 2, 18, h, BG);
+            }
+        }
         Calc => {
             r(32, 28, 84, 20, BG);
             for i in 0..3 {
@@ -281,7 +287,7 @@ fn center(c: &mut impl Canvas, x: usize, y: usize, size: usize, col: u32, bg: u3
     c.text(x.saturating_sub(w / 2), y, size, col, bg, name.as_bytes());
 }
 fn launcher(c: &mut impl Canvas, d: &Desk) {
-    if d.page == Home {
+    if matches!(d.page, Home | Second) {
         // Sparse contour lines behind unused icon rows.
         for band in 0..21usize {
             for x in 0..1080usize {
@@ -292,11 +298,41 @@ fn launcher(c: &mut impl Canvas, d: &Desk) {
                 c.pixel(x, y + 1, col);
             }
         }
-        for (i, title) in ["Batterie", "Minuteur"].iter().enumerate() {
-            let x = 60 + i * 490;
-            c.tile(x, 240, 464, 460, CARD);
-            symbol(c, x + 90, 333, [14, 19][i], [MINT, SUN][i], CARD);
-            c.text(x + 53, 564, 42, WHITE, CARD, title.as_bytes());
+        if d.page == Home {
+            for (i, title) in ["Batterie", "Minuteur"].iter().enumerate() {
+                let x = 60 + i * 490;
+                c.tile(x, 240, 464, 460, CARD);
+                symbol(c, x + 90, 333, [14, 19][i], [MINT, SUN][i], CARD);
+                c.text(x + 53, 564, 42, WHITE, CARD, title.as_bytes());
+            }
+        }
+        let start = if d.page == Home { 0 } else { 16 };
+        for (i, p) in d.ui.icons[start..start + 16].iter().enumerate() {
+            if let Some(app) = p {
+                let x = 106 + i % 4 * 240;
+                let y = 760 + i / 4 * 286;
+                icon(c, *app, x, y);
+                center(c, x + 74, y + 166, 32, WHITE, BG, app.name());
+            }
+        }
+        if d.ui.drag.is_some() {
+            c.card(240, 150, 600, 108, CARD);
+            center(
+                c,
+                540,
+                180,
+                33,
+                MINT,
+                CARD,
+                if d.ui
+                    .drag
+                    .is_some_and(|(p, _, _)| d.ui.icons.contains(&Some(p)))
+                {
+                    "Retirer de la grille"
+                } else {
+                    "Deposer sur la grille"
+                },
+            );
         }
     } else {
         c.tile(60, 204, 960, 180, CARD);
@@ -320,26 +356,33 @@ fn launcher(c: &mut impl Canvas, d: &Desk) {
             }
         }
     }
-    for i in 0..2 {
-        c.card(
-            502 + i * 50,
-            1830,
-            24,
-            24,
-            if (i == 0) == (d.page == Home) {
-                MINT
-            } else {
-                CARD
-            },
-        );
+    if d.page == Library {
+        return;
     }
-    c.tile(60, 1930, 960, 260, CARD);
-    for (i, p) in DOCK.iter().enumerate() {
-        icon(c, *p, 106 + i * 240, 1986);
+    if d.last_home() == Second {
+        dots(c, if d.page == Home { 0 } else { 1080 })
+    }
+    c.tile(60, 2020, 960, 260, CARD);
+    for (i, p) in d.ui.dock.iter().enumerate() {
+        icon(c, *p, 106 + i * 240, 2076);
     }
 }
-
-fn search(c: &mut impl Canvas, d: &Desk, old: &mut [Option<Page>; 4]) {
+pub(super) fn dots(c: &mut impl Canvas, n: u32) {
+    c.rect(462, 1910, 156, 76, BG);
+    for x in [500, 556] {
+        c.card(x, 1934, 24, 24, MUTE);
+    }
+    c.card(500 + (n * 56 / 1080) as usize, 1934, 24, 24, MINT);
+}
+pub(super) fn floating(c: &mut impl Canvas, app: Page, x: usize, y: usize) {
+    icon(
+        c,
+        app,
+        x.saturating_sub(74).min(930),
+        y.saturating_sub(168).clamp(110, 2140),
+    )
+}
+fn search(c: &mut impl Canvas, d: &Desk, old: &mut [Option<Page>; 5]) {
     c.card(60, 188, 750, 142, CARD);
     if d.qlen == 0 {
         c.text(102, 234, 37, MUTE, CARD, b"Rechercher");
@@ -410,10 +453,37 @@ fn quick(c: &mut impl Canvas, d: &Desk) {
         symbol(c, x, y, id, MUTE, WELL);
     }
     c.tile(550, 400, 464, 464, CARD);
-    symbol(c, 782, 520, 21, DIM, CARD);
-    center(c, 782, 591, 42, WHITE, CARD, "A l'arret");
+    symbol(c, 782, 520, 21, if d.ui.media { MINT } else { DIM }, CARD);
+    center(
+        c,
+        782,
+        591,
+        42,
+        WHITE,
+        CARD,
+        if d.ui.playing {
+            "Demo active"
+        } else if d.ui.media {
+            "En pause"
+        } else {
+            "A l'arret"
+        },
+    );
     for i in 0..3 {
-        symbol(c, 646 + i * 136, 746, 4 + i, DIM, CARD);
+        if i == 1 && d.ui.playing {
+            for x in [752, 790] {
+                c.card(x, 711, 21, 70, MINT);
+            }
+        } else {
+            symbol(
+                c,
+                646 + i * 136,
+                746,
+                4 + i,
+                if i == 1 && d.ui.media { MINT } else { DIM },
+                CARD,
+            );
+        }
     }
     for (i, id) in [7, 8, 12, 13, 14, 19, 17, 18, 15, 16]
         .into_iter()
@@ -451,7 +521,15 @@ fn quick(c: &mut impl Canvas, d: &Desk) {
         },
     );
     c.tile(795, 890, 220, 464, CARD);
-    symbol(c, 905, 1254, 11, DIM, CARD);
+    let h = d.ui.volume as usize * 29;
+    for y in 1354 - h..1354usize {
+        let r = 86usize.saturating_sub((y - 890).min(1353 - y));
+        let pad = 86 - (86usize.pow(4) - r.pow(4)).isqrt().isqrt();
+        c.rect(795 + pad, y, 220 - 2 * pad, 1, BLUE);
+    }
+    c.card(853, 1202, 104, 104, BG);
+    symbol(c, 905, 1254, 11, BLUE, BG);
+    label!(c, 864, 936, 32, WHITE, BG, "{}", d.ui.volume);
     center(c, 540, 1960, 31, MUTE, BG, "Commandes grises indisponibles");
 }
 fn brightness(c: &mut impl Canvas, step: u8, old: Option<u8>, fault: bool) {
@@ -481,13 +559,13 @@ fn spring(ms: u64, delay: u64) -> usize {
     let k = [74, 52, 30, 12, 4, 0, 3, 7, 10, 12, 13, 12];
     k[(t / 22).min(11) as usize]
 }
-fn notifications(c: &mut impl Canvas, d: &Desk, old: &mut [usize; 4], reset: bool) {
+fn notifications(c: &mut impl Canvas, d: &Desk, old: &mut [usize; 6], reset: bool) {
     if reset {
-        if *old != [0; 4] {
-            c.rect(60, 465, 960, 1270, BG);
+        if *old != [0; 6] {
+            c.rect(60, 465, 960, 1790, BG);
         }
-        *old = [usize::MAX; 4];
-        if d.alerts == 0 {
+        *old = [usize::MAX; 6];
+        if d.count() == 0 {
             c.text(60, 570, 42, MUTE, BG, b"Aucune notification");
         }
     }
@@ -502,11 +580,7 @@ fn notifications(c: &mut impl Canvas, d: &Desk, old: &mut [usize; 4], reset: boo
         ("Energie", "Batterie faible"),
         ("Minuteur", "Temps ecoule"),
     ];
-    for (row, bit) in (0..4)
-        .rev()
-        .filter(|b| d.alerts & (1 << b) != 0)
-        .enumerate()
-    {
+    for (row, bit) in d.events().skip(d.ui.offset).take(6).enumerate() {
         let delay = row as u64 * 72;
         if d.ms - d.entered < delay {
             continue;
@@ -531,6 +605,22 @@ fn notifications(c: &mut impl Canvas, d: &Desk, old: &mut [usize; 4], reset: boo
         }
         old[row] = shift;
         c.card(60, top, 960, 198, CARD);
+        if bit >= 4 {
+            c.card(100, top + 53, 90, 90, MINT);
+            c.text(127, top + 70, 39, BG, MINT, b"T");
+            c.text(226, top + 32, 35, MUTE, CARD, b"Tests");
+            label!(
+                c,
+                226,
+                top + 94,
+                40,
+                WHITE,
+                CARD,
+                "Notification  {}",
+                bit - 3
+            );
+            continue;
+        }
         let tint = [BLUE, MINT, SUN, PINK][bit];
         c.card(100, top + 53, 90, 90, tint);
         c.text(123, top + 68, 45, BG, tint, &[b"N+!T"[bit]]);
@@ -541,26 +631,29 @@ fn notifications(c: &mut impl Canvas, d: &Desk, old: &mut [usize; 4], reset: boo
 
 fn layout(c: &mut impl Canvas, d: &Desk) {
     let p = d.page;
-    if !matches!(p, Home | Library | Search | Quick | Recent) {
-        c.text(60, 210, 29, MINT, BG, b"NOX    /    41");
+    if !matches!(p, Home | Second | Library | Search | Quick | Recent) {
+        c.text(60, 210, 29, MINT, BG, b"NOX    /    42");
         c.text(60, 296, 67, WHITE, BG, p.name().as_bytes());
     }
     match p {
-        Home | Library => launcher(c, d),
+        Home | Second | Library => launcher(c, d),
         Search => {
             for (i, &key) in LETTERS.iter().enumerate() {
                 let x = 40 + i % 10 * 100;
-                let y = 1370 + i / 10 * 168;
+                let y = 1570 + i / 10 * 168;
                 c.tile(x, y, 90, 156, CARD);
                 c.text(x + 24, y + 48, 44, WHITE, CARD, &[key]);
             }
-            c.tile(40, 1880, 652, 195, CARD);
-            c.text(266, 1944, 40, WHITE, CARD, b"Espace");
-            c.tile(710, 1880, 330, 195, BLUE);
-            c.text(798, 1944, 40, BG, BLUE, b"Effacer");
+            c.tile(40, 2080, 652, 195, CARD);
+            c.text(266, 2144, 40, WHITE, CARD, b"Espace");
+            c.tile(710, 2080, 330, 195, BLUE);
+            c.text(798, 2144, 40, BG, BLUE, b"Effacer");
         }
         Quick => quick(c, d),
+        Security | Locked | Code | Lab => session_view(c, d),
         Settings => {
+            c.tile(60, 2070, 960, 206, CARD);
+            c.text(125, 2138, 43, MINT, CARD, b"Ecran et code   >");
             for (i, p) in DETAILS.iter().enumerate() {
                 let y = 480 + i * 250;
                 c.tile(60, y, 960, 230, CARD);
@@ -576,7 +669,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 "Qualcomm   /   SM6225",
                 "Adreno 610   /   A2D",
                 "1080 x 2400",
-                "Session RAM   /   V41",
+                "Session RAM   /   V42",
                 if d.direct {
                     "Rendu direct"
                 } else {
@@ -636,6 +729,20 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
         }
         Alerts => {
             c.text(772, 326, 36, MINT, BG, b"Effacer");
+            if d.count() > 6 {
+                label!(
+                    c,
+                    70,
+                    409,
+                    32,
+                    MUTE,
+                    BG,
+                    "{} - {}   /   {}",
+                    d.ui.offset + 1,
+                    d.ui.offset + 6,
+                    d.count()
+                );
+            }
         }
         Calc => {
             c.tile(60, 500, 960, 254, CARD);
@@ -666,14 +773,14 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
             c.text(60, 1190, 34, SUN, BG, b"En RAM   /   Efface au redemarrage");
             for (i, &key) in LETTERS.iter().enumerate() {
                 let x = 40 + i % 10 * 100;
-                let y = 1300 + i / 10 * 180;
+                let y = 1550 + i / 10 * 180;
                 c.tile(x, y, 90, 168, CARD);
                 c.text(x + 24, y + 52, 46, WHITE, CARD, &[key]);
             }
-            c.tile(40, 1840, 690, 168, CARD);
-            c.text(300, 1890, 43, WHITE, CARD, b"Espace");
-            c.tile(740, 1840, 290, 168, SUN);
-            c.text(802, 1890, 43, BG, SUN, b"Effacer");
+            c.tile(40, 2090, 690, 168, CARD);
+            c.text(300, 2140, 43, WHITE, CARD, b"Espace");
+            c.tile(740, 2090, 290, 168, SUN);
+            c.text(802, 2140, 43, BG, SUN, b"Effacer");
         }
         Watch => {
             c.tile(60, 1600, 960, 210, CARD);
@@ -692,13 +799,14 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
 
 #[derive(Default)]
 pub(super) struct Display {
+    state: (u64, u64, usize, u8, bool, bool, u64),
     page: Option<Page>,
     recent: [Option<Page>; 8],
     quick_mode: usize,
     position: (i32, i32, usize),
-    notifications: [usize; 4],
+    notifications: [usize; 6],
 
-    rows: [Option<Page>; 4],
+    rows: [Option<Page>; 5],
     query: Option<(usize, usize)>,
     motor: Option<(bool, bool, super::haptic::Report)>,
     mode: Option<usize>,
@@ -715,8 +823,20 @@ pub(super) struct Display {
     running: Option<bool>,
 }
 impl Display {
+    fn state(d: &Desk) -> (u64, u64, usize, u8, bool, bool, u64) {
+        (
+            d.ui.rev,
+            d.ui.notices,
+            d.ui.offset,
+            d.ui.volume,
+            d.ui.media,
+            d.ui.playing,
+            d.ui.retry.saturating_sub(d.ms).div_ceil(1000),
+        )
+    }
     pub(super) fn changed(&self, d: &Desk) -> bool {
         self.page != Some(d.page)
+            || self.state != Self::state(d)
             || (matches!(d.page, Library | Recent) && self.recent != d.recent)
             || (d.page == Quick && self.quick_mode != d.focus)
             || (d.page == Recent && self.position != (d.deck.x, d.deck.lift, d.deck.index))
@@ -725,6 +845,7 @@ impl Display {
         if self.changed(d) {
             *self = Self {
                 page: Some(d.page),
+                state: Self::state(d),
                 recent: d.recent,
                 quick_mode: d.focus,
                 position: (d.deck.x, d.deck.lift, d.deck.index),
@@ -748,14 +869,14 @@ impl Display {
                 42,
                 if d.motor && d.haptic { MINT } else { MUTE },
                 CARD,
-                b"Tester   /   110 ms",
+                b"Tester   /   2 x 110 ms",
             );
             c.rect(60, 1980, 960, 100, BG);
             let (msg, code) = d.motor_status;
             if d.motor && code != 0xc7 {
-                label!(c, 100, 2000, 34, MUTE, BG, "{}   {} ms", msg, code);
+                label!(c, 100, 1974, 34, MUTE, BG, "{}   {} ms", msg, code);
             } else {
-                label!(c, 100, 2000, 34, MUTE, BG, "{}   0x{:X}", msg, code);
+                label!(c, 100, 1974, 34, MUTE, BG, "{}   0x{:X}", msg, code);
             }
             if d.motor {
                 c.card(795, 1540, 174, 104, if d.haptic { MINT } else { MUTE });
@@ -892,16 +1013,7 @@ impl Display {
             self.status = Some(status);
             c.rect(60, 28, 960, 60, BG);
             if d.focus == 0 {
-                label!(
-                    c,
-                    60,
-                    35,
-                    34,
-                    WHITE,
-                    BG,
-                    "Infos   {}",
-                    d.alerts.count_ones()
-                );
+                label!(c, 60, 35, 34, WHITE, BG, "Infos   {}", d.count());
             } else {
                 c.text(60, 35, 32, MINT, BG, MODES[d.focus].as_bytes());
             }
@@ -1135,6 +1247,148 @@ pub(super) fn deck_cpu(c: &mut impl Canvas, d: &Desk) {
         }
     }
     for card in d.stack(0).1.iter().rev().flatten() {
-        thumbnail(&mut Clip(c, card.x, card.y), d, APPS[card.id as usize]);
+        thumbnail(
+            &mut Clip(c, card.x, card.y),
+            d,
+            d.recent[card.id as usize].unwrap(),
+        );
     }
+}
+fn session_view(c: &mut impl Canvas, d: &Desk) {
+    let s = &d.ui;
+    match d.page {
+        Lab => {
+            let actions = [
+                "Envoyer une notification",
+                "Envoyer 50 notifications",
+                if s.playing {
+                    "Mettre la demo en pause"
+                } else {
+                    "Simuler une lecture"
+                },
+                "Double vibration",
+                "Voir les notifications",
+                "Effacer les tests",
+            ];
+            for (i, text) in actions.iter().enumerate() {
+                let y = 510 + i * 250;
+                c.tile(60, y, 960, 224, CARD);
+                c.card(108, y + 72, 80, 80, if i == 5 { PINK } else { MINT });
+                c.text(134, y + 88, 35, BG, CARD, &[b'1' + i as u8]);
+                c.text(232, y + 78, 42, WHITE, CARD, text.as_bytes());
+            }
+            label!(
+                c,
+                90,
+                2070,
+                34,
+                MUTE,
+                BG,
+                "{} tests   /   Volume  {}   /   Sans audio",
+                s.notices.count_ones(),
+                s.volume
+            );
+        }
+        Security => {
+            c.text(70, 535, 42, WHITE, BG, b"Veille automatique");
+            label!(
+                c,
+                70,
+                615,
+                34,
+                MUTE,
+                BG,
+                "Luminosite reduite apres {} s",
+                DELAYS[s.delay] * 4 / 5
+            );
+            for (i, duration) in DELAYS.iter().enumerate() {
+                let x = 60 + i % 3 * 320;
+                let y = 750 + i / 3 * 220;
+                let (fg, bg) = if i == s.delay {
+                    (BG, MINT)
+                } else {
+                    (WHITE, CARD)
+                };
+                c.tile(x, y, 304, 200, bg);
+                label!(c, x + 84, y + 65, 43, fg, bg, "{} s", duration);
+            }
+            for (i, t) in [
+                if s.size == 0 {
+                    "Creer un PIN"
+                } else {
+                    "Retirer le PIN"
+                },
+                "Verrouiller maintenant",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let y = 1280 + i * 310;
+                c.tile(60, y, 960, 230, CARD);
+                c.text(120, y + 75, 46, WHITE, CARD, t.as_bytes());
+            }
+            c.text(72, 1950, 36, MUTE, BG, b"Code de session uniquement");
+            c.text(72, 2020, 36, MUTE, BG, b"Efface au redemarrage");
+        }
+        Locked if s.size == 0 => {
+            c.card(410, 700, 260, 260, CARD);
+            symbol(c, 540, 830, 7, MINT, CARD);
+            center(c, 540, 1060, 48, WHITE, BG, "Session NOX");
+            center(c, 540, 1150, 36, MUTE, BG, "Aucun code configure");
+            c.tile(90, 1400, 900, 260, MINT);
+            center(c, 540, 1480, 55, BG, MINT, "Deverrouiller");
+        }
+        _ => {
+            let wait = s.retry.saturating_sub(d.ms).div_ceil(1000);
+            if wait > 0 {
+                label!(c, 230, 510, 43, PINK, BG, "Reessayer dans {} s", wait)
+            } else {
+                center(
+                    c,
+                    540,
+                    510,
+                    41,
+                    WHITE,
+                    BG,
+                    if d.page == Locked {
+                        "Entrer le PIN"
+                    } else if s.size > 0 {
+                        "Confirmer le PIN actuel"
+                    } else if s.confirming() {
+                        "Confirmer le nouveau PIN"
+                    } else {
+                        "4 a 12 chiffres, 6 ou plus conseilles"
+                    },
+                );
+            }
+            for i in 0..s.len {
+                c.card(540 - s.len * 27 + i * 54, 660, 32, 32, MINT);
+            }
+            center(c, 540, 746, 38, PINK, BG, s.message);
+            for (i, k) in [
+                "1", "2", "3", "4", "5", "6", "7", "8", "9", "Suppr", "0", "OK",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let x = 120 + i % 3 * 280;
+                let y = 890 + i / 3 * 290;
+                let (fg, bg) = if i == 11 { (BG, MINT) } else { (WHITE, CARD) };
+                c.tile(x, y, 256, 266, bg);
+                center(c, x + 128, y + 89, 54, fg, bg, k);
+            }
+            if d.page == Code {
+                center(c, 540, 2130, 36, MUTE, BG, "Glisser du bord pour annuler")
+            }
+        }
+    }
+}
+pub(super) fn volume_hud(c: &mut impl Canvas, n: u8) {
+    c.card(30, 680, 138, 566, CARD);
+    c.card(84, 733, 30, 360, BG);
+    let h = 360 * n as usize / 16;
+    if h > 0 {
+        c.card(84, 1093 - h, 30, h, BLUE);
+    }
+    symbol(c, 99, 1160, 11, WHITE, CARD);
 }

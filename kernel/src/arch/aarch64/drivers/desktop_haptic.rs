@@ -80,6 +80,70 @@ mod hw {
         last: Option<u64>,
         pin: Pin,
     }
+    // Read-only observation of PM6125 PON and GPIO5 (Topaz volume up).
+    pub struct Keys {
+        pon: Option<u64>,
+        up: Option<u64>,
+        last: u8,
+        raw: u8,
+        since: u64,
+    }
+    impl Keys {
+        fn observer(ppid: u32) -> Option<u64> {
+            let core = 0x01c40000;
+            if !(0x50000000..0x70000000).contains(&read32(core)) {
+                return None;
+            }
+            let n = u64::from(read32(core + 4) & 0x7ff);
+            if !(1..=512).contains(&n) {
+                return None;
+            }
+            // Match Linux arbiter v5 selection. Write ownership only affects
+            // preference here. The observer port has no PMIC write operation.
+            let mut selected = None;
+            for i in 0..n {
+                if (read32(core + 0x900 + i * 4) >> 8) & 0xfff == ppid
+                    && (selected.is_none() || read32(0x01c0a700 + i * 4) & 7 == 0)
+                {
+                    selected = Some(i);
+                }
+            }
+            selected
+        }
+        pub fn new() -> Self {
+            Self {
+                pon: Self::observer(8),
+                up: Self::observer(0xc4).filter(|m| observe(*m, 4) == Some(16)),
+                last: 7,
+                raw: 7,
+                since: 0,
+            }
+        }
+        pub fn poll(&mut self, ms: u64) -> u8 {
+            let pon = self
+                .pon
+                .as_ref()
+                .and_then(|b| observe(*b, 0x10))
+                .unwrap_or(self.raw)
+                & 3;
+            let up = self
+                .up
+                .as_ref()
+                .and_then(|b| observe(*b, 0x10))
+                .map_or(self.raw & 4, |v| (!v & 1) << 2);
+            let bits = pon | up;
+            if bits != self.raw {
+                self.raw = bits;
+                self.since = ms;
+            }
+            if ms.saturating_sub(self.since) < 15 {
+                return 0;
+            }
+            let pressed = bits & !self.last;
+            self.last = bits;
+            pressed
+        }
+    }
     impl Motor {
         pub fn probe() -> Result<Self, Report> {
             // sm6225.dtsi core, cnfg. PPID SID0 + GPIO base c000 + 7*100.
@@ -112,33 +176,31 @@ mod hw {
             m.pin = configure(&m)?;
             Ok(m)
         }
-        fn transfer(&self, reg: u8, value: Option<u8>) -> Option<u8> {
-            let (base, op) = if let Some(v) = value {
-                let base = 0x01e00000 + 0x10000 * self.apid;
-                write32(base + 0x10, v.into());
-                (base, 0)
-            } else {
-                (0x03e00000 + 0x80 * self.apid, 1 << 27)
-            };
-            unsafe { core::arch::asm!("dsb sy") };
-            write32(base, op | (u32::from(reg) << 4));
-            unsafe { core::arch::asm!("dsb sy") };
-            let t = timer::current_us();
-            while timer::current_us().wrapping_sub(t) < 250 {
-                let s = read32(base + 8);
-                if s & 1 != 0 {
-                    if s & 14 != 0 {
-                        return None;
-                    }
-                    return Some(if value.is_some() {
-                        0
-                    } else {
-                        read32(base + 0x18) as u8
-                    });
+    }
+    fn observe(apid: u64, reg: u8) -> Option<u8> {
+        command(0x03e00000 + 0x80 * apid, 1 << 27, reg)
+    }
+    fn command(base: u64, op: u32, reg: u8) -> Option<u8> {
+        unsafe { core::arch::asm!("dsb sy") };
+        write32(base, op | (u32::from(reg) << 4));
+        unsafe { core::arch::asm!("dsb sy") };
+        let t = timer::current_us();
+        while timer::current_us().wrapping_sub(t) < 250 {
+            let s = read32(base + 8);
+            if s & 1 != 0 {
+                if s & 14 != 0 {
+                    return None;
                 }
+                return Some(if op == 0 {
+                    0
+                } else {
+                    read32(base + 0x18) as u8
+                });
             }
-            None
         }
+        None
+    }
+    impl Motor {
         pub fn click(&mut self, ms: u64, strong: bool, test: bool) -> Result<Option<u32>, Report> {
             if self.last.is_some_and(|t| ms.saturating_sub(t) < 95) {
                 return Ok(None);
@@ -146,9 +208,9 @@ mod hw {
             let duration = if test {
                 110u32
             } else if strong {
-                30
+                65
             } else {
-                18
+                40
             };
             self.last = Some(ms + u64::from(duration));
             pulse(self, self.pin, || {
@@ -162,15 +224,17 @@ mod hw {
     }
     impl Bus for Motor {
         fn read(&self, r: u8) -> Option<u8> {
-            self.transfer(r, None)
+            observe(self.apid, r)
         }
         fn write(&self, r: u8, v: u8) -> bool {
-            self.transfer(r, Some(v)).is_some()
+            let base = 0x01e00000 + 0x10000 * self.apid;
+            write32(base + 0x10, v.into());
+            command(base, 0, r).is_some()
         }
     }
 }
 #[cfg(not(test))]
-pub use hw::Motor;
+pub use hw::{Keys, Motor};
 #[cfg(test)]
 mod tests {
     use super::*;
