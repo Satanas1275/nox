@@ -282,6 +282,7 @@ pub enum DesktopFrame {
     Paint(u8, Panel),
     Bars(u8, Panel),
     Present(blit::Scene),
+    Cards(blit::Stack),
     Clear(Panel),
     Controls(Panel),
 }
@@ -290,6 +291,7 @@ pub enum DesktopFrame {
 impl Frame for DesktopFrame {
     fn encode(self, buf: &mut [u32], sequence: u32) -> Result<(), EncodeError> {
         match self {
+            Self::Cards(cards) => cards.encode(buf, sequence),
             Self::Present(s) => s.encode(buf, sequence),
             Self::Paint(slot, p) | Self::Bars(slot, p) if slot < 3 => encode_rects(
                 buf,
@@ -305,6 +307,9 @@ impl Frame for DesktopFrame {
         }
     }
     fn verify(self, read: &impl Fn(u64) -> u32) -> Result<(), Error> {
+        if let Self::Cards(cards) = self {
+            return cards.verify(read);
+        }
         if let Self::Bars(..) = self {
             return Ok(());
         }

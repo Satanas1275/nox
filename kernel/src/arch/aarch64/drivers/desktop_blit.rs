@@ -264,3 +264,111 @@ fn decode_texture_packets_and_both_fields() {
         }
     }
 }
+
+// Cards are already rasterized at their destination size. Clip at both
+// edges before packing unsigned GRAS coordinates, oldest to newest.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Card {
+    pub id: u8,
+    pub x: i32,
+    pub y: i32,
+}
+#[derive(Clone, Copy)]
+pub struct Stack(pub u8, pub [Option<Card>; 4]);
+impl Card {
+    pub fn crop(self) -> Option<(u32, u32, u32, u32, u32, u32)> {
+        let x = self.x.max(0);
+        let y = self.y.max(0);
+        let right = self.x.saturating_add(768).min(1080);
+        let bottom = self.y.saturating_add(1568).min(2400);
+        if right <= x || bottom <= y {
+            return None;
+        }
+        Some((
+            (x - self.x) as u32,
+            (y - self.y) as u32,
+            x as u32,
+            y as u32,
+            (right - x) as u32,
+            (bottom - y) as u32,
+        ))
+    }
+}
+impl Stack {
+    pub(super) fn encode(self, buf: &mut [u32], seq: u32) -> Result<(), EncodeError> {
+        if self.0 >= 3 || self.1.iter().flatten().any(|c| c.id >= 4 || c.y & 1 != 0) {
+            return Err(EncodeError::InvalidSize2d);
+        }
+        let mut e = Encoder::new(buf);
+        e.prepare_blit()?;
+        e.write_registers(0x8c00, &[0xf03000, 0])?;
+        for field in 0..2 {
+            let dst = VA + self.0 as u32 * SIZE + field * PITCH * 4;
+            e.write_registers(0x8c17, &[0x30, dst, 0, 136])?;
+            for card in self.1.iter().rev().flatten() {
+                let Some((sx, sy, x, y, w, h)) = card.crop() else {
+                    continue;
+                };
+                let src = vm::layers::card_va(card.id as usize) + field * 768 * 4;
+                e.write_registers(
+                    0x8400,
+                    &[
+                        0xf03000,
+                        sx << 8,
+                        (sx + w - 1) << 8,
+                        sy << 7,
+                        ((sy + h) / 2 - 1) << 8,
+                    ],
+                )?;
+                e.write_registers(0xb4c0, &[0x500030, 768 | (784 << 15), src, 0, 96 << 9])?;
+                e.write_registers(
+                    0x8405,
+                    &[x | (y << 15), (x + w - 1) | (((y + h) / 2 - 1) << 16)],
+                )?;
+                e.wait_for_idle()?;
+                e.blit_scale()?;
+            }
+            e.wait_for_idle()?;
+            if field == 1 {
+                e.write_registers(0x8c00, &[0xf03080, 0x80041])?;
+                e.write_registers(0x8400, &[0xf03080])?;
+            }
+            while e.len() < 321 * (field as usize + 1) - 17 {
+                e.nop()?;
+            }
+            finish_field(&mut e, Some(seq), field, 0)?;
+        }
+        Ok(())
+    }
+    pub(super) fn verify(self, read: &impl Fn(u64) -> u32) -> Result<(), Error> {
+        for card in self.1.iter().flatten() {
+            if let Some((sx, sy, x, y, w, h)) = card.crop() {
+                for row in [0, h / 2, h - 1] {
+                    let a = read(
+                        vm::layers::card_pa(card.id as usize)
+                            + u64::from((sy + row) * 768 + sx + w / 2) * 4,
+                    );
+                    let b = read(physical(self.0) + u64::from((y + row) * PITCH + x + w / 2) * 4);
+                    if a != b {
+                        return Err(Error::Screen(x + w / 2, y + row, a, b));
+                    }
+                }
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+#[test]
+fn card_edges() {
+    for x in [-1200, -768, -767, -80, 0, 156, 1024, 1079, 1080] {
+        for y in [-1600, -1566, -4, 372, 2080] {
+            let c = Card { id: 3, x, y };
+            if let Some((sx, sy, a, b, w, h)) = c.crop() {
+                assert!(a + w <= 1080 && b + h <= 2400 && sx + w <= 768 && sy + h <= 1568);
+                assert_eq!((b | sy | h) & 1, 0);
+            }
+            Stack(2, [Some(c); 4]).encode(&mut [0; WORDS], 214).unwrap();
+        }
+    }
+}

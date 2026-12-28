@@ -4,31 +4,69 @@ trait Bus {
     fn read(&self, reg: u8) -> Option<u8>;
     fn write(&self, reg: u8, value: u8) -> bool;
 }
-fn configure(b: &impl Bus) -> bool {
-    // LV/MV GPIO only. Set normal source low before enabling output.
-    if b.read(4) != Some(0x10) || !matches!(b.read(5), Some(0x10..=0x15)) {
-        return false;
-    }
-    for (reg, value) in [(0x44, 0), (0x41, 0), (0x42, 0), (0x40, 1), (0x46, 0x80)] {
-        if !b.write(reg, value) || b.read(reg) != Some(value) {
-            return false;
+pub type Report = (&'static str, u32);
+#[derive(Clone, Copy)]
+enum Pin {
+    Legacy,
+    Modern,
+}
+impl Pin {
+    fn level(self, high: bool) -> (u8, u8, u8) {
+        match self {
+            Self::Modern => (0x44, if high { 128 } else { 0 }, 0x8f),
+            Self::Legacy => (0x40, 0x10 | high as u8, 0x7f),
         }
     }
-    true
 }
-fn pulse(b: &impl Bus, wait: impl FnOnce()) -> bool {
-    let on = b.write(0x44, 0x80);
-    if on {
+fn check(b: &impl Bus, (reg, value, mask): (u8, u8, u8)) -> Result<(), Report> {
+    if !b.write(reg, value) {
+        return Err(("Ecriture GPIO", reg.into()));
+    }
+    let got = b.read(reg).ok_or(("Lecture GPIO", reg as u32))?;
+    if got & mask != value {
+        return Err(("GPIO reg / lu", u32::from(reg) << 8 | u32::from(got)));
+    }
+    Ok(())
+}
+fn configure(b: &impl Bus) -> Result<Pin, Report> {
+    let kind = b.read(4).ok_or(("Lecture GPIO", 4))?;
+    if kind != 16 {
+        return Err(("Type GPIO", kind.into()));
+    }
+    let pin = match b.read(5).ok_or(("Lecture GPIO", 5))? {
+        0x10..=0x15 => Pin::Modern,
+        1 | 5 | 9 | 13 => Pin::Legacy,
+        v => return Err(("Sous-type GPIO", v.into())),
+    };
+    let strength = (b.read(0x45).ok_or(("Lecture GPIO", 0x45))? & 3).max(1);
+    // Establish the inactive level before enabling normal push-pull output.
+    check(b, pin.level(false))?;
+    for op in [
+        (0x41, 0, 7),
+        (0x42, 0, 7),
+        (0x45, strength, 0x33),
+        (0x43, 0, 0x8f),
+    ] {
+        check(b, op)?;
+    }
+    if matches!(pin, Pin::Modern) {
+        check(b, (0x40, 1, 3))?;
+    }
+    check(b, (0x46, 128, 128))?;
+    Ok(pin)
+}
+fn pulse(b: &impl Bus, pin: Pin, wait: impl FnOnce()) -> Result<(), Report> {
+    let on = check(b, pin.level(true));
+    if on.is_ok() {
         wait();
     }
-    // Always attempt low even if the enable command timed out.
     for _ in 0..3 {
-        if b.write(0x44, 0) && b.read(0x44) == Some(0) {
+        if check(b, pin.level(false)).is_ok() {
             return on;
         }
     }
-    b.write(0x46, 0);
-    false
+    let disabled = check(b, (0x46, 0, 128)).is_ok();
+    Err(("Arret GPIO", disabled as u32))
 }
 #[cfg(not(test))]
 mod hw {
@@ -39,25 +77,40 @@ mod hw {
     };
     pub struct Motor {
         apid: u64,
-        last: u64,
+        last: Option<u64>,
+        pin: Pin,
     }
     impl Motor {
-        pub fn probe() -> Option<Self> {
+        pub fn probe() -> Result<Self, Report> {
             // sm6225.dtsi core, cnfg. PPID SID0 + GPIO base c000 + 7*100.
             let core = 0x01c40000;
-            if !(0x50000000..0x70000000).contains(&read32(core)) {
-                return None;
+            let version = read32(core);
+            if !(0x50000000..0x70000000).contains(&version) {
+                return Err(("Version SPMI", version));
             }
             let n = u64::from(read32(core + 4) & 0x7ff);
             if !(1..=512).contains(&n) {
-                return None;
+                return Err(("Taille APID", n as u32));
             }
-            let apid = (0..n).rev().find(|i| {
-                (read32(core + 0x900 + i * 4) >> 8) & 0xfff == 0xc7
-                    && read32(0x01c0a700 + i * 4) & 7 == 0
-            })?;
-            let m = Self { apid, last: 0 };
-            configure(&m).then_some(m)
+            let mut error = ("GPIO8 absent", 0xc7);
+            let apid = (0..n)
+                .rev()
+                .find(|i| {
+                    if (read32(core + 0x900 + i * 4) >> 8) & 0xfff != 0xc7 {
+                        return false;
+                    }
+                    let ee = read32(0x01c0a700 + i * 4) & 7;
+                    error = ("Acces GPIO EE", ee);
+                    ee == 0
+                })
+                .ok_or(error)?;
+            let mut m = Self {
+                apid,
+                last: None,
+                pin: Pin::Modern,
+            };
+            m.pin = configure(&m)?;
+            Ok(m)
         }
         fn transfer(&self, reg: u8, value: Option<u8>) -> Option<u8> {
             let (base, op) = if let Some(v) = value {
@@ -86,18 +139,25 @@ mod hw {
             }
             None
         }
-        pub fn click(&mut self, ms: u64, strong: bool) -> bool {
-            if ms.saturating_sub(self.last) < 95 {
-                return true;
+        pub fn click(&mut self, ms: u64, strong: bool, test: bool) -> Result<Option<u32>, Report> {
+            if self.last.is_some_and(|t| ms.saturating_sub(t) < 95) {
+                return Ok(None);
             }
-            self.last = ms;
-            // Keep the off command independent of the compositor and touch bus.
-            pulse(self, || {
+            let duration = if test {
+                110u32
+            } else if strong {
+                30
+            } else {
+                18
+            };
+            self.last = Some(ms + u64::from(duration));
+            pulse(self, self.pin, || {
                 let start = timer::current_us();
-                while timer::current_us().wrapping_sub(start) < if strong { 14000 } else { 8000 } {
+                while timer::current_us().wrapping_sub(start) < u64::from(duration) * 1000 {
                     core::hint::spin_loop();
                 }
-            })
+            })?;
+            Ok(Some(duration))
         }
     }
     impl Bus for Motor {
@@ -121,7 +181,14 @@ mod tests {
             match r {
                 4 => Some(16),
                 5 => Some(self.1),
-                _ => self.0.borrow().iter().rev().find(|e| e.0 == r).map(|e| e.1),
+                _ => self
+                    .0
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .find(|e| e.0 == r)
+                    .map(|e| e.1)
+                    .or((r == 0x45).then_some(0)),
             }
         }
         fn write(&self, r: u8, v: u8) -> bool {
@@ -132,14 +199,18 @@ mod tests {
     #[test]
     fn gate_and_cutoff() {
         let mut b = Fake(Default::default(), 0, true);
-        assert!(!configure(&b));
+        assert!(configure(&b).is_err());
         assert!(b.0.borrow().is_empty());
-        b.1 = 0x11;
-        assert!(configure(&b));
-        assert!(pulse(&b, || assert_eq!(b.read(0x44), Some(128))));
-        assert_eq!(b.read(0x44), Some(0));
-        b.2 = false;
-        assert!(!pulse(&b, || panic!()));
-        assert_eq!(b.read(0x46), Some(0));
+        for (sub, reg, high, low) in [(0x11, 0x44, 128, 0), (9, 0x40, 17, 16)] {
+            b.1 = sub;
+            let pin = configure(&b).ok().unwrap();
+            assert_eq!(b.read(0x45), Some(1));
+            assert!(pulse(&b, pin, || assert_eq!(b.read(reg), Some(high))).is_ok());
+            assert_eq!(b.read(reg), Some(low));
+            b.2 = false;
+            assert!(pulse(&b, pin, || panic!()).is_err());
+            assert_eq!(b.read(0x46), Some(0));
+            b.2 = true;
+        }
     }
 }

@@ -90,6 +90,15 @@ fn check_tables(base: u64, memory: &[u64], sqe: bool, fetch: bool, layers: Optio
             528..=542 if fetch && layers.is_some() => {
                 (layers.unwrap() + (((index - 528) as u64) << 21)) | XN | 0xf41
             }
+            #[cfg(feature = "rpm_gpu_desktop_probe")]
+            544..=553 if fetch && layers.is_some() => {
+                let (block, n) = if index < 551 {
+                    (0, index - 544)
+                } else {
+                    (1, index - 551)
+                };
+                (layers::cards_base(block) + ((n as u64) << 21)) | XN | 0xfc1
+            }
             1040..=1047 => (base + 0x4000 + (index - 1040) as u64 * PAGE) | XN | 0xfc3,
             1072..=1079 if sqe => {
                 (base + 0x10000 + (index - 1072) as u64 * PAGE) | 0xfc3 | if fetch { 0 } else { XN }
@@ -465,7 +474,11 @@ pub fn probe() {
         return;
     }
     #[cfg(feature = "rpm_gpu_desktop_probe")]
-    if !heap::alloc_pages(13).is_some_and(|start| layers::map(mem, start)) {
+    if !heap::alloc_pages(13).is_some_and(|start| layers::map(mem, start))
+        || !heap::alloc_pages(12)
+            .zip(heap::alloc_pages(11))
+            .is_some_and(|(a, b)| layers::map_cards(mem, [a, b]))
+    {
         fb_println!("[STOP] Desktop layers");
         return;
     }
@@ -644,6 +657,47 @@ pub mod layers {
         #[cfg(not(test))]
         unsafe {
             BASE = base;
+        }
+        true
+    }
+    // Three 768x1568 previews in 14 MiB, one in the next 6 MiB.
+    // These are CPU generated, GPU read-only and never executable.
+    pub const CARD_BYTES: u32 = 768 * 1568 * 4;
+    const _: () = assert!(3 * CARD_BYTES <= 14 << 20 && CARD_BYTES <= 6 << 20);
+    #[cfg(not(test))]
+    static mut CARDS: [u64; 2] = [0; 2];
+    pub fn cards_base(i: usize) -> u64 {
+        #[cfg(not(test))]
+        unsafe {
+            CARDS[i]
+        }
+        #[cfg(test)]
+        {
+            [0x74000000, 0x76000000][i]
+        }
+    }
+    pub fn card_pa(i: usize) -> u64 {
+        cards_base(i / 3) + (i % 3) as u64 * CARD_BYTES as u64
+    }
+    pub fn card_va(i: usize) -> u32 {
+        0x44000000 + ((i / 3) as u32 * (14 << 20)) + (i % 3) as u32 * CARD_BYTES
+    }
+    pub fn map_cards(mem: &mut [u64], starts: [u64; 2]) -> bool {
+        if mem.len() != BYTES / 8 || mem[543..=554].iter().any(|e| *e != 0) {
+            return false;
+        }
+        for (i, &start) in starts.iter().enumerate() {
+            if start == 0 || start & 4095 != 0 || start > (1u64 << 32) - ((16 >> i) << 20) {
+                return false;
+            }
+        }
+        let bases = starts.map(|addr| addr.next_multiple_of(2 << 20));
+        for n in 0..10 {
+            mem[544 + n] = (bases[n / 7] + (((n % 7) as u64) << 21)) | (LEAF & !2) | RO;
+        }
+        #[cfg(not(test))]
+        unsafe {
+            CARDS = bases;
         }
         true
     }

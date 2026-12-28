@@ -428,8 +428,9 @@ fn submit_only_sqe_executable() {
     {
         assert!(!final_layout(base, &m, true, true));
         assert!(layers::map(&mut m, layers::physical(0)));
+        assert!(layers::map_cards(&mut m,[layers::cards_base(0),layers::cards_base(1)]));
         assert!(final_layout(base, &m, true, true));
-        for slot in 527..=543 {
+        for slot in 527..=554 {
             m[slot] ^= 0x1000;
             assert!(!final_layout(base, &m, true, true));
             m[slot] ^= 0x1000;

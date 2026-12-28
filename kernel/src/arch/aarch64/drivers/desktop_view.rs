@@ -118,7 +118,7 @@ impl Canvas for Plan {
     fn text(&mut self, _: usize, _: usize, _: usize, _: u32, _: u32, _: &[u8]) {}
     fn prefilled(&mut self, r: Rect) -> bool {
         if self.1 < 23 {
-            self.0.0[self.1] = r;
+            self.0 .0[self.1] = r;
             self.1 += 1;
         }
         true
@@ -126,7 +126,7 @@ impl Canvas for Plan {
 }
 pub(super) fn plan(d: &Desk) -> Panel {
     let mut p = Plan(Panel([Rect(0, 0, 2, 2, BG); 23], false), 1);
-    p.0.0[0] = Rect(0, 0, 1080, 2400, BG);
+    p.0 .0[0] = Rect(0, 0, 1080, 2400, BG);
     layout(&mut p, d);
     p.0
 }
@@ -541,8 +541,8 @@ fn notifications(c: &mut impl Canvas, d: &Desk, old: &mut [usize; 4], reset: boo
 
 fn layout(c: &mut impl Canvas, d: &Desk) {
     let p = d.page;
-    if !matches!(p, Home | Library | Search | Quick) {
-        c.text(60, 210, 29, MINT, BG, b"NOX    /    40");
+    if !matches!(p, Home | Library | Search | Quick | Recent) {
+        c.text(60, 210, 29, MINT, BG, b"NOX    /    41");
         c.text(60, 296, 67, WHITE, BG, p.name().as_bytes());
     }
     match p {
@@ -576,7 +576,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 "Qualcomm   /   SM6225",
                 "Adreno 610   /   A2D",
                 "1080 x 2400",
-                "Session RAM   /   V40",
+                "Session RAM   /   V41",
                 if d.direct {
                     "Rendu direct"
                 } else {
@@ -605,16 +605,27 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
         }
         Recent => {
             if d.recent[0].is_none() {
-                c.text(60, 540, 40, MUTE, BG, b"Aucune application ouverte");
-            }
-            for (i, p) in d.recent.iter().enumerate() {
-                if let Some(p) = p {
-                    let x = 60 + i % 2 * 488;
-                    let y = 440 + i / 2 * 398;
-                    c.tile(x, y, 472, 380, CARD);
-                    icon(c, *p, x + 48, y + 56);
-                    c.text(x + 48, y + 250, 44, WHITE, CARD, p.name().as_bytes());
+                center(c, 540, 1050, 49, WHITE, BG, "Aucune application ouverte");
+            } else {
+                let n = d.recent_count();
+                for i in 0..n {
+                    c.card(
+                        540 + 48 * i - 24 * n,
+                        2020,
+                        24,
+                        24,
+                        if i == d.deck.index { MINT } else { CARD },
+                    );
                 }
+                center(
+                    c,
+                    540,
+                    2110,
+                    31,
+                    MUTE,
+                    BG,
+                    "Glisser vers le haut pour retirer",
+                );
             }
         }
         Power => {
@@ -684,11 +695,12 @@ pub(super) struct Display {
     page: Option<Page>,
     recent: [Option<Page>; 8],
     quick_mode: usize,
+    position: (i32, i32, usize),
     notifications: [usize; 4],
 
     rows: [Option<Page>; 4],
     query: Option<(usize, usize)>,
-    motor: Option<(bool, bool)>,
+    motor: Option<(bool, bool, super::haptic::Report)>,
     mode: Option<usize>,
     countdown: Option<(u64, bool)>,
     status: Option<(u8, Option<u8>, Option<Charge>, usize)>,
@@ -707,6 +719,7 @@ impl Display {
         self.page != Some(d.page)
             || (matches!(d.page, Library | Recent) && self.recent != d.recent)
             || (d.page == Quick && self.quick_mode != d.focus)
+            || (d.page == Recent && self.position != (d.deck.x, d.deck.lift, d.deck.index))
     }
     pub(super) fn draw(&mut self, d: &Desk, c: &mut impl Canvas) {
         if self.changed(d) {
@@ -714,6 +727,7 @@ impl Display {
                 page: Some(d.page),
                 recent: d.recent,
                 quick_mode: d.focus,
+                position: (d.deck.x, d.deck.lift, d.deck.index),
                 ..Self::default()
             };
 
@@ -723,10 +737,26 @@ impl Display {
             search(c, d, &mut self.rows);
             self.query = Some((d.qlen, d.scroll));
         }
-        if d.page == Settings && self.motor != Some((d.haptic, d.motor)) {
-            self.motor = Some((d.haptic, d.motor));
+        if d.page == Settings && self.motor != Some((d.haptic, d.motor, d.motor_status)) {
+            self.motor = Some((d.haptic, d.motor, d.motor_status));
             c.card(60, 1480, 960, 230, CARD);
             c.text(125, 1550, 44, WHITE, CARD, b"Vibrations");
+            c.card(60, 1760, 960, 190, CARD);
+            c.text(
+                125,
+                1820,
+                42,
+                if d.motor && d.haptic { MINT } else { MUTE },
+                CARD,
+                b"Tester   /   110 ms",
+            );
+            c.rect(60, 1980, 960, 100, BG);
+            let (msg, code) = d.motor_status;
+            if d.motor && code != 0xc7 {
+                label!(c, 100, 2000, 34, MUTE, BG, "{}   {} ms", msg, code);
+            } else {
+                label!(c, 100, 2000, 34, MUTE, BG, "{}   0x{:X}", msg, code);
+            }
             if d.motor {
                 c.card(795, 1540, 174, 104, if d.haptic { MINT } else { MUTE });
                 c.card(if d.haptic { 875 } else { 805 }, 1550, 84, 84, BG);
@@ -1036,5 +1066,75 @@ impl Display {
                 }
             }
         }
+    }
+}
+
+// Draw the same application layout at 2/3 scale. Crop system chrome
+// and replace it with an icon and a title above the preview.
+struct Mini<'a, C>(&'a mut C);
+impl<C: Canvas> Canvas for Mini<'_, C> {
+    fn pixel(&mut self, x: usize, y: usize, color: u32) {
+        if x < 1080 && (156..2190).contains(&y) {
+            self.0.pixel(24 + x * 2 / 3, 68 + y * 2 / 3, color);
+        }
+    }
+    fn rect(&mut self, x: usize, y: usize, w: usize, h: usize, c: u32) {
+        let x1 = x * 2 / 3;
+        let x2 = (x + w).min(1080) * 2 / 3;
+        let y1 = y.max(156) * 2 / 3;
+        let y2 = (y + h).min(2190) * 2 / 3;
+        if x2 > x1 && y2 > y1 {
+            self.0.rect(24 + x1, 68 + y1, x2 - x1, y2 - y1, c);
+        }
+    }
+}
+pub(super) fn thumbnail(c: &mut impl Canvas, d: &Desk, page: Page) {
+    let mut app = *d;
+    app.page = page;
+    c.rect(0, 0, 768, 1568, BG);
+    c.card(0, 114, 768, 1454, 0xff3d5067);
+    c.card(3, 117, 762, 1448, 0xff101927);
+    c.card(18, 10, 88, 88, accent(page));
+    let glyph = match page {
+        Notes => 18,
+        Calc => 17,
+        Watch => 15,
+        _ => 16,
+    };
+    symbol(c, 62, 54, glyph, BG, accent(page));
+    c.text(136, 23, 46, WHITE, BG, page.name().as_bytes());
+    Display::default().draw(&app, &mut Mini(c));
+}
+// Software path used by host previews and the direct-mode fallback.
+pub(super) fn deck_cpu(c: &mut impl Canvas, d: &Desk) {
+    struct Clip<'a, C>(&'a mut C, i32, i32);
+    impl<C: Canvas> Canvas for Clip<'_, C> {
+        fn pixel(&mut self, x: usize, y: usize, col: u32) {
+            assert!(x < 768 && y < 1568);
+            let x = x as i32 + self.1;
+            let y = y as i32 + self.2;
+            if (0..1080).contains(&x) && (0..2400).contains(&y) {
+                self.0.pixel(x as usize, y as usize, col);
+            }
+        }
+        fn rect(&mut self, x: usize, y: usize, w: usize, h: usize, col: u32) {
+            assert!(x + w <= 768 && y + h <= 1568);
+            let x = x as i32 + self.1;
+            let y = y as i32 + self.2;
+            let w = (x + w as i32).min(1080) - x.max(0);
+            let h = (y + h as i32).min(2400) - y.max(0);
+            if w > 0 && h > 0 {
+                self.0.rect(
+                    x.max(0) as usize,
+                    y.max(0) as usize,
+                    w as usize,
+                    h as usize,
+                    col,
+                );
+            }
+        }
+    }
+    for card in d.stack(0).1.iter().rev().flatten() {
+        thumbnail(&mut Clip(c, card.x, card.y), d, APPS[card.id as usize]);
     }
 }

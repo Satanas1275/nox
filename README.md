@@ -1144,7 +1144,7 @@ The default build creates a Topaz Android v4 header directly. Its only
 payload is the compressed NOX ARM64 kernel. Neither the build nor the
 temporary boot requires U-Boot. The installed boot chain stays intact.
 
-#### V40 desktop
+#### V41 desktop
 
 Build from this directory. The desktop and its host tests use Python Pillow
 with Inter SemiBold and Font Awesome 4 by Dave Gandy (OFL 1.1).
@@ -1154,13 +1154,16 @@ The atlas stores glyph bounds and rasterized control symbols. No font files are 
 
 ```bash
 ./tools/build_submit.sh desktop
-fastboot boot build-output/nox-boot-rpm-adreno-desktop-v40.img
+fastboot boot build-output/nox-boot-rpm-adreno-desktop-v41.img
 ```
 
-The V40 desktop continues from the V31 scanout. A 32 MiB pinned allocation
+The V41 desktop continues from the V31 scanout. A 32 MiB pinned allocation
 holds three 1088 × 2400 RGBA layers in aligned 10 MiB slots. The desktop
 maps the slots into CB0 at 0x42000000. Adreno fills static tiles and
 composes cached pages into the existing 1080 × 2400 scanout in two fields.
+Two additional pinned allocations (16 and 8 MiB) provide four 768 × 1568
+app previews mapped read-only for the GPU at 0x44000000. Adreno clips and
+composes the cached previews as cards move.
 The CPU rasterizes text, curved edges, dynamic widgets and the back arrow.
 There is no synchronized page flip. The active loop aims for 60 Hz.
 
@@ -1172,10 +1175,15 @@ the display dims to step 1. The first touch restores the selected brightness.
 The clock shows elapsed session time.
 
 - Settings → Vibrations controls the PM6125 GPIO8 motor. Only the v5 SPMI
-  arbiter, EE0-owned SID0 peripheral 0xc7 and LV/MV GPIO are supported.
-  A failed probe leaves haptics unavailable. Pulses are synchronous (8 or
-  14 ms) with a 95 ms minimum interval. The driver attempts an immediate
-  cutoff even if a command times out.
+  arbiter and EE0-owned SID0 peripheral 0xc7 are supported. The GPIO
+  subtype selects legacy or LV/MV output encoding. Pulses are synchronous
+  (18 or 30 ms, 110 ms for the test) with a 95 ms cooldown. The driver
+  checks both levels and attempts cutoff even after a timeout. The status
+  below the test shows a register diagnostic or the verified command
+  duration. Electrical readback cannot confirm physical motion.
+- In Recents, drag right for older apps or left for newer ones. Tap a
+  card to reopen it. Swipe up to remove its shortcut from Recents.
+  Notes and timers remain in the current RAM session.
 - The two shades and launcher track the drag. Release early to cancel.
   A side chevron changes colour when Back will trigger.
 - Swipe down from top left for notifications or top right for controls.
