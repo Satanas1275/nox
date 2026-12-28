@@ -1144,7 +1144,7 @@ The default build creates a Topaz Android v4 header directly. Its only
 payload is the compressed NOX ARM64 kernel. Neither the build nor the
 temporary boot requires U-Boot. The installed boot chain stays intact.
 
-#### V43 desktop
+#### V44 desktop
 
 Build from this directory. The desktop and its host tests use Python Pillow
 with Inter SemiBold and Font Awesome 4 by Dave Gandy (OFL 1.1).
@@ -1154,16 +1154,35 @@ The atlas stores glyph bounds and rasterized control symbols. No font files are 
 
 ```bash
 ./tools/build_submit.sh desktop
-fastboot boot build-output/nox-boot-rpm-adreno-desktop-v43.img
+fastboot boot build-output/nox-boot-rpm-adreno-desktop-v44.img
 ```
 
-The V43 desktop continues from the V31 scanout. A 32 MiB pinned allocation
+The optional local fixture `../TakeOnMe.mp3` is decoded by FFmpeg at build
+time. The generated PCM and the boot image contain the user's audio and
+must stay local. The MP3 is not a repository dependency. Without it the
+app reports an empty library. The mono 24 kHz S16LE asset is capped at
+16 MiB. The Rust player converts it to dual mono 48 kHz, applies volume,
+and supplies the preview meter. Open Musique in the app library. Tap or
+drag the timeline, skip ten seconds, or pause via quick controls. The
+preview clock continues behind other apps. There is no speaker output yet.
+The Linux host can exercise the same renderer after building the desktop.
+
+```bash
+NOX_DESKTOP_PCM="$PWD/build-output/desktop.pcm" rustc --edition=2024 -O tools/music_preview.rs -o build-output/music-preview
+build-output/music-preview | aplay -t raw -f S16_LE -c 2 -r 48000
+```
+
+The V44 desktop continues from the V31 scanout. A 32 MiB pinned allocation
 holds three 1088 × 2400 RGBA layers in aligned 10 MiB slots. The desktop
 maps the slots into CB0 at 0x42000000. Adreno fills static tiles and
 composes cached pages into the existing 1080 × 2400 scanout in two fields.
 Two additional pinned allocations (16 and 8 MiB) provide four 768 × 1568
 app previews mapped read-only for the GPU at 0x44000000. Adreno clips and
-composes the cached previews as cards move.
+composes the cached previews as cards move. The notification panel reuses
+the same memory for up to twenty 960 × 198 cards. Each card includes text
+and icon. Up to ten visible cards are copied back to front in a GPU batch.
+The atlas is invalidated when Recents takes over the buffers. The list
+range is redrawn only on row changes or a status change.
 The CPU rasterizes text, curved edges, dynamic widgets and the back arrow.
 There is no synchronized page flip. The active loop aims for 60 Hz.
 
@@ -1192,7 +1211,7 @@ launcher pages and disappear when entering the library.
   arbiter and EE0-owned SID0 peripheral 0xc7 are supported. The GPIO
   subtype selects legacy or LV/MV output encoding. Pulses are synchronous
   (40 or 65 ms) with a 95 ms cooldown. Test and timer notifications use
-  two 110 ms pulses about 250 ms apart from first cutoff to next onset.
+  two 110 ms pulses about 100 ms apart from first cutoff to next onset.
   The event loop continues between pulses. The driver
   checks both levels and attempts cutoff even after a timeout. The status
   below the test shows a register diagnostic or the verified command

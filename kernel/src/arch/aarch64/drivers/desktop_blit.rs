@@ -410,3 +410,104 @@ fn card_edges() {
         }
     }
 }
+
+// Alert sprites reuse the four recent-preview allocations, five per allocation.
+// Both views have separate destination layers and invalidate each other's sources.
+pub const TILE_BYTES: u32 = 960 * 198 * 4;
+const _: () = assert!(5 * TILE_BYTES <= 768 * 1568 * 4 && TILE_BYTES % 256 == 0);
+pub fn tile_pa(i: usize) -> u64 {
+    vm::layers::card_pa(i / 5) + (i % 5) as u64 * TILE_BYTES as u64
+}
+#[derive(Clone, Copy, Default)]
+pub struct Tile {
+    pub id: u8,
+    pub x: u32,
+    pub y: u32,
+}
+#[derive(Clone, Copy)]
+pub struct Notices(pub u8, pub [Option<Tile>; 10]);
+impl Notices {
+    pub(super) fn encode(self, buf: &mut [u32], seq: u32) -> Result<(), EncodeError> {
+        if self.0 >= 3
+            || self.1.iter().flatten().any(|t| {
+                t.id >= 20 || t.y & 1 != 0 || t.y <= 282 || t.y >= 2280 || t.x < 60 || t.x >= 1080
+            })
+        {
+            return Err(EncodeError::InvalidSize2d);
+        }
+        let mut e = Encoder::new(buf);
+        e.prepare_blit()?;
+        for field in 0..2 {
+            let dst = VA + self.0 as u32 * SIZE + field * PITCH * 4;
+            e.write_registers(0x8c17, &[0x30, dst, 0, 136])?;
+            e.write_registers(0x8405, &[60 | (240 << 16), 1079 | (1139 << 16)])?;
+            e.write_registers(0x8c2c, &[0x18, 0x10, 0x0b, 255])?;
+            e.wait_for_idle()?;
+            e.blit_scale()?;
+            e.wait_for_idle()?;
+            e.write_registers(0x8c00, &[0xf03000, 0])?;
+            for t in self.1.iter().rev().flatten() {
+                let id = t.id as usize;
+                let src =
+                    vm::layers::card_va(id / 5) + (id % 5) as u32 * TILE_BYTES + field * 960 * 4;
+                let w = 960.min(1080 - t.x);
+                let top = t.y.max(480);
+                let bottom = (t.y + 198).min(2280);
+                e.write_registers(
+                    0x8400,
+                    &[
+                        0xf03000,
+                        0,
+                        (w - 1) << 8,
+                        (top - t.y) << 7,
+                        ((bottom - t.y) / 2 - 1) << 8,
+                    ],
+                )?;
+                e.write_registers(0xb4c0, &[0x500030, 960 | (99 << 15), src, 0, 120 << 9])?;
+                e.write_registers(
+                    0x8405,
+                    &[t.x | (top << 15), (t.x + w - 1) | ((bottom / 2 - 1) << 16)],
+                )?;
+                e.wait_for_idle()?;
+                e.blit_scale()?;
+            }
+            e.wait_for_idle()?;
+            e.write_registers(0x8c00, &[0xf03080, 0x80041])?;
+            e.write_registers(0x8400, &[0xf03080])?;
+            let end = 321 * (field as usize + 1) - 17;
+            if e.len() > end {
+                return Err(EncodeError::Full);
+            }
+            while e.len() < end {
+                e.nop()?;
+            }
+            finish_field(&mut e, Some(seq), field, 0)?;
+        }
+        Ok(())
+    }
+    pub(super) fn verify(self, read: &impl Fn(u64) -> u32) -> Result<(), Error> {
+        if let Some(t) = self.1.iter().flatten().next() {
+            let y = (t.y.max(480) + (t.y + 198).min(2280)) / 2;
+            let x = t.x + (1080 - t.x).min(960) / 2;
+            let a = read(tile_pa(t.id as usize) + u64::from((y - t.y) * 960 + x - t.x) * 4);
+            let b = read(physical(self.0) + u64::from(y * PITCH + x) * 4);
+            if a != b {
+                return Err(Error::Screen(x, y, a, b));
+            }
+        }
+        Ok(())
+    }
+}
+#[test]
+fn feed_capacity() {
+    for y in [284, 480, 1124, 2278] {
+        let t = Tile { id: 19, x: 60, y };
+        let mut buf = [0; WORDS];
+        Notices(2, [Some(t); 10]).encode(&mut buf, 123).unwrap();
+        assert!(
+            Notices(2, [Some(Tile { id: 20, ..t }); 10])
+                .encode(&mut buf, 123)
+                .is_err()
+        );
+    }
+}

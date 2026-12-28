@@ -2,6 +2,8 @@
 use super::{Charge, Contact, Gauge, Gesture};
 #[path = "desktop_haptic.rs"]
 mod haptic;
+#[path = "desktop_music.rs"]
+mod music;
 #[path = "desktop_session.rs"]
 mod session;
 use session::{DELAYS, Session};
@@ -26,6 +28,7 @@ enum Page {
     Calc,
     Notes,
     Watch,
+    Music,
     Settings,
     Power,
     Recent,
@@ -39,13 +42,13 @@ enum Page {
     Countdown,
 }
 use Page::*;
-const APPS: [Page; 5] = [Calc, Notes, Watch, Settings, Lab];
+const APPS: [Page; 6] = [Calc, Notes, Watch, Settings, Lab, Music];
 const DOCK: [Page; 4] = [Notes, Calc, Watch, Settings];
 const DETAILS: [Page; 4] = [Radio, Power, Focus, About];
 const GROUPS: [[Page; 2]; 4] = [
     [Watch, Notes],
     [Settings, Lab],
-    [Calc, Settings],
+    [Calc, Music],
     [Watch, Notes],
 ];
 const MODES: [&str; 4] = ["Normal", "Travail", "Repos", "Ne pas deranger"];
@@ -60,6 +63,7 @@ impl Page {
             Calc => "Calcul",
             Notes => "Notes",
             Watch => "Horloge",
+            Music => "Musique",
             Settings => "Parametres",
             Power => "Energie",
             Recent => "Recents",
@@ -177,6 +181,8 @@ struct Desk {
     note: [[u8; 24]; 6],
     len: usize,
     watch: WatchState,
+    music: music::Player,
+    links: Option<[Option<[u32; 3]>; 3]>,
     gauge: Option<Gauge>,
     raw_soc: Option<u16>,
     charge: Option<Charge>,
@@ -303,6 +309,7 @@ impl Desk {
             self.feed
                 .advance(ms, ms.saturating_sub(self.ms), self.scroll_limit());
         }
+        self.advance_music(ms.saturating_sub(self.ms));
         self.animate_cards(ms.saturating_sub(self.ms));
         self.ms = ms;
         if self.deadline.is_some_and(|end| ms >= end) {
@@ -439,6 +446,14 @@ impl Desk {
                     self.focus = i;
                 }
             }
+            Radio if (60..1020).contains(&x) && (1470..1660).contains(&y) => {
+                #[cfg(not(test))]
+                let links = crate::arch::aarch64::drivers::topaz::glink_sizes();
+                #[cfg(test)]
+                let links = [None; 3];
+                self.links = Some(links);
+                self.invalidate();
+            }
             Radio | About => {}
             Countdown => {
                 if (1040..1270).contains(&y) && self.deadline.is_none() {
@@ -473,6 +488,7 @@ impl Desk {
                     }
                 }
             }
+            Music => self.music_tap(x, y),
             Watch => {
                 if let Some(i) = grid(x, y, 60, 1220, 480, 240, 2, 1) {
                     if i == 0 {
@@ -493,7 +509,18 @@ impl Desk {
             }
             Quick => match (x, y) {
                 (550..=1014, 400..=864) if self.ui.media => {
-                    self.ui.playing = !self.ui.playing;
+                    if self.music.selected {
+                        self.music_tap(
+                            if y < 680 {
+                                540
+                            } else {
+                                60 + (x - 550) * 900 / 464
+                            },
+                            1740,
+                        )
+                    } else {
+                        self.ui.playing = !self.ui.playing;
+                    }
                     self.invalidate();
                 }
                 (60..=524, 400..=864) => self.open(Radio),
@@ -670,6 +697,10 @@ impl Input {
                         return None;
                     }
                 }
+                if d.page == Music && (1330..=1530).contains(&a.y) && (60..=1020).contains(&a.x) {
+                    d.scrub(p.x.into());
+                    return None;
+                }
                 if d.page == Quick && (795..1015).contains(&a.x) && (890..1355).contains(&a.y) {
                     d.ui.volume = (((1354 - p.y.clamp(890, 1354)) * 16 + 232) / 464) as u8;
                     return None;
@@ -731,7 +762,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         fb_println,
         input::focaltech::MAX_CONTACTS,
     };
-    fb_println!("[ .. ] V43 desktop");
+    fb_println!("[ .. ] V44 desktop");
     if let Err(e) = touch::initialize() {
         fb_println!("[STOP] FT {:?}", e);
         return;
@@ -754,6 +785,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
     let mut layers: [view::Display; 3] = core::array::from_fn(|_| Default::default());
     let mut motion = motion::Motion::default();
     let mut last = [None; 3];
+    let mut atlas = view::Atlas::default();
     let mut cached = [None; 4];
     let mut fallback = false;
     let mut frames = 0;
@@ -906,7 +938,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
                         desk.motor_status = ("Commande lue", duration);
                         buzz_left -= 1;
                         buzz_due = if buzz_left > 0 {
-                            Some(ms + u64::from(duration) + 250)
+                            Some(ms + u64::from(duration) + 100)
                         } else {
                             None
                         };
@@ -1017,11 +1049,31 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
                 false,
             )
         };
-        display.draw(&target, &mut surface);
+        display.paint(&target, &mut surface, !fallback);
+        if !fallback && target.page == Alerts && display.feed_changed {
+            let batch = atlas.render(&target, slot);
+            if batch.1[0].is_some() {
+                cached = [None; 4];
+                match send(DesktopFrame::Notices(batch)) {
+                    Ok(()) => surface.3 = true,
+                    Err(super::super::Error::Screen(..)) => {
+                        fallback = true;
+                        desk.direct = true;
+                        layers[0] = Default::default();
+                        continue;
+                    }
+                    Err(e) => {
+                        fb_println!("[STOP] Feed {:x?}", e);
+                        return;
+                    }
+                }
+            }
+        }
         if fresh && target.page == Recent && target.recent_count() > 0 {
             if fallback {
                 view::deck_cpu(&mut surface, &target);
             } else {
+                atlas = Default::default();
                 let stack = target.stack(slot);
                 for card in stack.1.iter().flatten() {
                     let id = card.id as usize;
@@ -1186,7 +1238,7 @@ mod tests {
         swipe(&mut d, (540, 450), (532, 720));
         assert_eq!(d.page, Search);
         let (results, n) = d.results();
-        assert_eq!(n, 5);
+        assert_eq!(n, 6);
         assert_eq!(results[0], Calc);
         d.jump(330 + 36 * 13);
         assert_eq!(results[d.scroll], Notes);
@@ -1495,7 +1547,7 @@ mod tests {
         d.push(b"X"[0]);
         for page in [
             Home, Notes, Calc, Watch, Power, Quick, Alerts, Recent, Library, Search, Countdown,
-            About, Radio, Focus, Settings, Lab, Security, Code, Locked, Second,
+            About, Radio, Focus, Settings, Lab, Music, Security, Code, Locked, Second,
         ] {
             d.open(page);
             d.ms += 600;

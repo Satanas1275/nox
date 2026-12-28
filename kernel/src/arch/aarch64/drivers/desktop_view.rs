@@ -150,6 +150,16 @@ pub(super) fn arrow(c: &mut impl Canvas, (left, y, delta): (bool, usize, usize))
     }
 }
 #[cfg(not(test))]
+impl Surface {
+    fn height(&self) -> usize {
+        match self.2 {
+            960 => 198,
+            768 => 1568,
+            _ => 2400,
+        }
+    }
+}
+#[cfg(not(test))]
 impl Canvas for Surface {
     fn prefilled(&mut self, _: Rect) -> bool {
         self.0 += 1;
@@ -157,13 +167,13 @@ impl Canvas for Surface {
     }
     // MMU off: aligned paired stores, scalar ends for odd coordinates.
     fn rect(&mut self, x: usize, y: usize, w: usize, h: usize, c: u32) {
-        if x >= 1080 || y >= 2400 {
+        if x >= self.2.min(1080) || y >= self.height() {
             return;
         }
         self.3 = true;
         let pair = (u64::from(c) << 32) | u64::from(c);
-        let end = (x + w).min(1080);
-        for row in y..(y + h).min(2400) {
+        let end = (x + w).min(self.2.min(1080));
+        for row in y..(y + h).min(self.height()) {
             let mut col = x;
             if col % 2 != 0 && col < end {
                 self.pixel(col, row, c);
@@ -189,7 +199,7 @@ impl Canvas for Surface {
     }
     #[inline(always)]
     fn pixel(&mut self, x: usize, y: usize, c: u32) {
-        if x < 1080 && y < 2400 {
+        if x < self.2.min(1080) && y < self.height() {
             unsafe {
                 self.3 = true;
                 core::ptr::write_volatile((self.1 as *mut u32).add(y * self.2 + x), c);
@@ -200,6 +210,7 @@ impl Canvas for Surface {
 
 fn accent(p: Page) -> u32 {
     match p {
+        Music => 0xffc4a4ff,
         Lab => MINT,
         Calc => BLUE,
         Notes => SUN,
@@ -217,6 +228,7 @@ fn icon(c: &mut impl Canvas, p: Page, x: usize, y: usize) {
     c.card(x, y, 148, 148, tint);
     let mut r = |dx, dy, w, h, col| c.card(x + dx, y + dy, w, h, col);
     match p {
+        Music => symbol(c, x + 74, y + 74, 21, BG, tint),
         Lab => {
             for (i, h) in [36, 86, 60, 28].into_iter().enumerate() {
                 r(24 + i * 27, 74 - h / 2, 18, h, BG);
@@ -382,7 +394,7 @@ pub(super) fn floating(c: &mut impl Canvas, app: Page, x: usize, y: usize) {
         y.saturating_sub(168).clamp(110, 2140),
     )
 }
-fn search(c: &mut impl Canvas, d: &Desk, old: &mut [Option<Page>; 5]) {
+fn search(c: &mut impl Canvas, d: &Desk, old: &mut [Option<Page>; 6]) {
     c.card(60, 188, 750, 142, CARD);
     if d.qlen == 0 {
         c.text(102, 234, 37, MUTE, CARD, b"Rechercher");
@@ -461,7 +473,9 @@ fn quick(c: &mut impl Canvas, d: &Desk) {
         42,
         WHITE,
         CARD,
-        if d.ui.playing {
+        if d.music.selected {
+            "Take On Me"
+        } else if d.ui.playing {
             "Demo active"
         } else if d.ui.media {
             "En pause"
@@ -583,11 +597,10 @@ struct Placement {
     bit: usize,
     x: usize,
     y: i32,
-    inset: usize,
 }
-type Cards = [Option<Placement>; 12];
+type Cards = [Option<Placement>; 10];
 fn placements(d: &Desk) -> Cards {
-    let mut list = [None; 12];
+    let mut list = [None; 10];
     let mut n = 0;
     let age = d.ms.saturating_sub(d.feed.opened);
     let exit = d.feed.exit;
@@ -629,15 +642,15 @@ fn placements(d: &Desk) -> Cards {
             }
             y += feed::spring(age - delay);
         }
-        let inset = ((y - 1900).clamp(0, 960) / 10) as usize;
-        y = feed::top(y);
-        if y + 198 <= 480 || x >= 1080 {
+
+        y = feed::top(y) & !1;
+        if y + 198 <= 480 || x >= 1020 {
             continue;
         }
         if n == list.len() {
             break;
         }
-        list[n] = Some(Placement { bit, x, y, inset });
+        list[n] = Some(Placement { bit, x, y });
         n += 1;
     }
     list
@@ -647,16 +660,23 @@ pub(super) fn notice_at(d: &Desk, x: usize, y: usize) -> Option<usize> {
         .iter()
         .flatten()
         .find(|p| {
-            p.inset < 10
-                && (60 + p.inset + p.x..1020 - p.inset + p.x).contains(&x)
+            p.y <= 1900
+                && (60 + p.x..1020 + p.x).contains(&x)
                 && (p.y..p.y + 198).contains(&(y as i32))
         })
         .map(|p| p.bit)
 }
-fn notifications(c: &mut impl Canvas, d: &Desk, old: &mut Option<Cards>, reset: bool) {
+fn notifications(
+    c: &mut impl Canvas,
+    d: &Desk,
+    old: &mut Option<Cards>,
+    range: &mut Option<usize>,
+    reset: bool,
+    gpu: bool,
+) -> bool {
     let cards = placements(d);
     if !reset && *old == Some(cards) {
-        return;
+        return false;
     }
     // Keep settled rows untouched when a lower card enters or leaves.
     let mut dirty = 2280;
@@ -677,30 +697,45 @@ fn notifications(c: &mut impl Canvas, d: &Desk, old: &mut Option<Cards>, reset: 
             }
         }
         dirty = dirty.max(480);
-        c.rect(60, dirty as usize, 1020, (2280 - dirty) as usize, BG);
+        if !gpu || cards[0].is_none() {
+            c.rect(60, dirty as usize, 1020, (2280 - dirty) as usize, BG);
+        }
     } else {
         dirty = 480;
     }
     *old = Some(cards);
-    c.rect(66, 405, 860, 68, BG);
-    if d.count() > 6 {
-        let first = d.feed.first().min(d.count() - 6);
-        label!(
-            c,
-            70,
-            409,
-            32,
-            MUTE,
-            BG,
-            "{} - {}   /   {}",
-            first + 1,
-            first + 6,
-            d.count()
-        );
+    if reset || *range != Some(d.feed.first()) {
+        *range = Some(d.feed.first());
+        c.rect(66, 405, 860, 68, BG);
+        if d.count() > 6 {
+            let first = d.feed.first().min(d.count() - 6);
+            label!(
+                c,
+                70,
+                409,
+                32,
+                MUTE,
+                BG,
+                "{} - {}   /   {}",
+                first + 1,
+                first + 6,
+                d.count()
+            );
+        }
     }
     if d.count() == 0 && cards[0].is_none() {
         c.text(60, 570, 42, MUTE, BG, b"Aucune notification");
     }
+    if !gpu {
+        for &Placement { bit, x, y } in cards.iter().rev().flatten() {
+            if y + 198 > dirty {
+                draw_notice(&mut Notice(c, 60 + x, y), d, bit);
+            }
+        }
+    }
+    true
+}
+fn draw_notice(c: &mut impl Canvas, d: &Desk, bit: usize) {
     let usb = if d.charge.is_some_and(|v| v.online) {
         "Alimentation detectee"
     } else {
@@ -712,35 +747,27 @@ fn notifications(c: &mut impl Canvas, d: &Desk, old: &mut Option<Cards>, reset: 
         ("Energie", "Batterie faible"),
         ("Minuteur", "Temps ecoule"),
     ];
-    for &Placement { bit, x, y, inset } in cards.iter().rev().flatten() {
-        if y + 198 <= dirty {
-            continue;
-        }
-        let c = &mut Notice(c, 60 + x + inset, y);
-        let bg = mix(CARD, BG, (inset * 3).min(255) as u32);
-        c.card(0, 0, 960 - 2 * inset, 198, bg);
-        if inset >= 10 {
-            continue;
-        }
-        let (tint, ch, name) = if bit >= 4 {
-            (MINT, b'T', "Tests")
-        } else {
-            ([BLUE, MINT, SUN, PINK][bit], b"N+!T"[bit], items[bit].0)
-        };
-        c.card(40, 53, 90, 90, tint);
-        c.text(63, 68, 45, BG, tint, &[ch]);
-        c.text(166, 32, 35, MUTE, bg, name.as_bytes());
-        if bit >= 4 {
-            label!(c, 166, 94, 40, WHITE, bg, "Notification  {}", bit - 3);
-        } else {
-            c.text(166, 94, 40, WHITE, bg, items[bit].1.as_bytes());
-        }
+    let bg = CARD;
+    c.rect(0, 0, 960, 198, BG);
+    c.card(0, 0, 960, 198, bg);
+    let (tint, ch, name) = if bit >= 4 {
+        (MINT, b'T', "Tests")
+    } else {
+        ([BLUE, MINT, SUN, PINK][bit], b"N+!T"[bit], items[bit].0)
+    };
+    c.card(40, 53, 90, 90, tint);
+    c.text(63, 68, 45, BG, tint, &[ch]);
+    c.text(166, 32, 35, MUTE, bg, name.as_bytes());
+    if bit >= 4 {
+        label!(c, 166, 94, 40, WHITE, bg, "Notification  {}", bit - 3);
+    } else {
+        c.text(166, 94, 40, WHITE, bg, items[bit].1.as_bytes());
     }
 }
 fn layout(c: &mut impl Canvas, d: &Desk) {
     let p = d.page;
     if !matches!(p, Home | Second | Library | Search | Quick | Recent) {
-        c.text(60, 210, 29, MINT, BG, b"NOX    /    43");
+        c.text(60, 210, 29, MINT, BG, b"NOX    /    44");
         c.text(60, 296, 67, WHITE, BG, p.name().as_bytes());
     }
     match p {
@@ -777,7 +804,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 "Qualcomm   /   SM6225",
                 "Adreno 610   /   A2D",
                 "1080 x 2400",
-                "Session RAM   /   V43",
+                "Session RAM   /   V44",
                 if d.direct {
                     "Rendu direct"
                 } else {
@@ -788,6 +815,68 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
             .enumerate()
             {
                 c.text(65, 506 + i * 128, 46, WHITE, BG, t.as_bytes());
+            }
+        }
+        Music => {
+            c.tile(60, 456, 960, 598, CARD);
+            for i in 0..96 {
+                let h = music::bar(i);
+                c.card(
+                    108 + i as usize * 9,
+                    755 - h,
+                    6,
+                    h * 2,
+                    mix(MINT, accent(Music), i as u32 * 255 / 95),
+                );
+            }
+            center(
+                c,
+                540,
+                1140,
+                68,
+                WHITE,
+                BG,
+                if music::LENGTH > 0 {
+                    "Take On Me"
+                } else {
+                    "Aucun morceau"
+                },
+            );
+            if music::LENGTH > 0 {
+                for (x, w, t) in [
+                    (60, 288, "- 10 s"),
+                    (
+                        375,
+                        330,
+                        if d.music.selected && d.ui.playing {
+                            "Pause"
+                        } else {
+                            "Lecture"
+                        },
+                    ),
+                    (732, 288, "+ 10 s"),
+                ] {
+                    let bg = if x == 375 { MINT } else { CARD };
+                    c.tile(x, 1620, w, 250, bg);
+                    center(
+                        c,
+                        x + w / 2,
+                        1712,
+                        46,
+                        if x == 375 { BG } else { WHITE },
+                        bg,
+                        t,
+                    );
+                }
+                center(
+                    c,
+                    540,
+                    2010,
+                    38,
+                    MUTE,
+                    BG,
+                    "Apercu   /   sortie audio indisponible",
+                );
             }
         }
         Radio => {
@@ -803,6 +892,29 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 center(c, x + 232, y + 268, 31, MUTE, CARD, "Indisponible");
             }
             c.text(60, 1360, 35, MUTE, BG, b"Pilotes radio non charges");
+            c.tile(60, 1470, 960, 190, CARD);
+            center(c, 540, 1530, 42, MINT, CARD, "Diagnostic GLINK");
+            if let Some(links) = d.links {
+                c.text(
+                    70,
+                    1720,
+                    32,
+                    MUTE,
+                    BG,
+                    b"Memoire partagee    /    desc   TX   RX   (octets)",
+                );
+                for (i, (name, link)) in
+                    ["Modem", "ADSP", "CDSP"].into_iter().zip(links).enumerate()
+                {
+                    let y = 1820 + i * 118;
+                    c.text(70, y, 40, WHITE, BG, name.as_bytes());
+                    if let Some([desc, tx, rx]) = link {
+                        label!(c, 400, y, 40, BLUE, BG, "{}     {}     {}", desc, tx, rx);
+                    } else {
+                        c.text(400, y, 40, MUTE, BG, b"Indisponible");
+                    }
+                }
+            }
         }
         Recent => {
             if d.recent[0].is_none() {
@@ -899,8 +1011,10 @@ pub(super) struct Display {
     quick_mode: usize,
     position: (i32, i32, usize),
     notifications: Option<Cards>,
+    range: Option<usize>,
+    pub feed_changed: bool,
 
-    rows: [Option<Page>; 5],
+    rows: [Option<Page>; 6],
     query: Option<(usize, usize)>,
     motor: Option<(bool, bool, super::haptic::Report)>,
     mode: Option<usize>,
@@ -935,6 +1049,9 @@ impl Display {
             || (d.page == Recent && self.position != (d.deck.x, d.deck.lift, d.deck.index))
     }
     pub(super) fn draw(&mut self, d: &Desk, c: &mut impl Canvas) {
+        self.paint(d, c, false)
+    }
+    pub(super) fn paint(&mut self, d: &Desk, c: &mut impl Canvas, gpu: bool) {
         if self.changed(d) {
             *self = Self {
                 page: Some(d.page),
@@ -1105,7 +1222,14 @@ impl Display {
             d.focus,
         );
         if d.page == Alerts {
-            notifications(c, d, &mut self.notifications, self.status != Some(status));
+            self.feed_changed = notifications(
+                c,
+                d,
+                &mut self.notifications,
+                &mut self.range,
+                self.status != Some(status),
+                gpu,
+            );
         }
         if self.status != Some(status) {
             self.status = Some(status);
@@ -1190,6 +1314,29 @@ impl Display {
                 );
             } else {
                 c.text(60, 1780, 38, MUTE, BG, b"Temperature GPU indisponible");
+            }
+        }
+        if d.page == Music && music::LENGTH > 0 && self.pulse != Some(d.music.ms / 100) {
+            self.pulse = Some(d.music.ms / 100);
+            let f = (900 * d.music.ms / music::LENGTH.max(1)) as usize;
+            c.rect(66, 1370, 948, 180, BG);
+            c.card(90, 1410, 900, 16, CARD);
+            if f > 0 {
+                c.card(90, 1410, f, 16, MINT);
+            }
+            c.card(69 + f, 1397, 42, 42, WHITE);
+            let t = d.music.ms / 1000;
+            let l = music::LENGTH / 1000;
+            label!(c, 90, 1480, 36, MUTE, BG, "{}:{:02}", t / 60, t % 60);
+            label!(c, 875, 1480, 36, MUTE, BG, "{}:{:02}", l / 60, l % 60);
+            let h = music::peak(
+                d.music.ms,
+                (d.music.ms + 100).min(music::LENGTH),
+                d.ui.volume,
+            ) / 100;
+            c.rect(370, 1490, 340, 26, BG);
+            if d.music.selected && d.ui.playing && h > 0 {
+                c.card(540 - h / 2, 1490, h, 24, accent(Music));
             }
         }
         if d.page == Watch {
@@ -1308,6 +1455,7 @@ pub(super) fn thumbnail(c: &mut impl Canvas, d: &Desk, page: Page) {
     let glyph = match page {
         Notes => 18,
         Calc => 17,
+        Music => 21,
         Watch => 15,
         _ => 16,
     };
@@ -1526,4 +1674,83 @@ fn cascade_scroll_and_dismiss() {
     assert!(placements(&d)[0].unwrap().x > placements(&d)[1].unwrap().x);
     d.tick(2700);
     assert!(placements(&d)[0].is_none());
+}
+
+#[derive(Default)]
+pub(super) struct Atlas([Option<(usize, bool)>; 20]);
+impl Atlas {
+    fn batch(
+        &mut self,
+        d: &Desk,
+        slot: u8,
+        mut raster: impl FnMut(usize, usize),
+    ) -> super::super::super::mixer::blit::Notices {
+        use super::super::super::mixer::blit::{Notices, Tile};
+        let cards = placements(d);
+        let mut tiles = [None; 10];
+        for (i, p) in cards.iter().flatten().enumerate() {
+            let key = (p.bit, p.bit == 1 && d.charge.is_some_and(|s| s.online));
+            let id = if let Some(id) = self.0.iter().position(|k| *k == Some(key)) {
+                id
+            } else {
+                // At most ten distinct events are visible in twenty slots.
+                let id = self
+                    .0
+                    .iter()
+                    .position(|k| {
+                        k.is_none_or(|(bit, online)| {
+                            !cards.iter().flatten().any(|a| a.bit == bit)
+                                || bit == 1 && online != d.charge.is_some_and(|s| s.online)
+                        })
+                    })
+                    .unwrap();
+                raster(id, p.bit);
+                self.0[id] = Some(key);
+                id
+            };
+            tiles[i] = Some(Tile {
+                id: id as u8,
+                x: 60 + p.x as u32,
+                y: p.y as u32,
+            });
+        }
+        Notices(slot, tiles)
+    }
+    #[cfg(not(test))]
+    pub fn render(&mut self, d: &Desk, slot: u8) -> super::super::super::mixer::blit::Notices {
+        self.batch(d, slot, |id, bit| {
+            draw_notice(
+                &mut Surface(
+                    23,
+                    super::super::super::mixer::blit::tile_pa(id) as usize,
+                    960,
+                    false,
+                ),
+                d,
+                bit,
+            )
+        })
+    }
+}
+#[test]
+fn atlas_reuses_pixels_and_follows_identity() {
+    let mut atlas = Atlas::default();
+    let mut d = Desk::new();
+    d.simulate(1);
+    d.open(Alerts);
+    d.tick(800);
+    let mut data = [None; 20];
+    for y in (0..d.scroll_limit()).step_by(59) {
+        d.feed.pos = y;
+        let tiles = atlas.batch(&d, 2, |id, bit| data[id] = Some(bit));
+        for (p, t) in placements(&d)
+            .iter()
+            .flatten()
+            .zip(tiles.1.iter().flatten())
+        {
+            assert_eq!(data[t.id as usize], Some(p.bit));
+            assert_eq!(p.y as u32, t.y);
+        }
+        atlas.batch(&d, 2, |_, _| panic!("repainted cached pixels"));
+    }
 }

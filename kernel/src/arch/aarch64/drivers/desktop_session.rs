@@ -182,6 +182,10 @@ impl Desk {
                 self.ui.buzz = true;
             }
             2 => {
+                if self.music.selected {
+                    self.music.selected = false;
+                    self.ui.playing = false;
+                }
                 self.ui.media = true;
                 self.ui.playing = !self.ui.playing;
             }
@@ -190,6 +194,7 @@ impl Desk {
             5 => {
                 self.ui.notices = 0;
                 self.feed = Default::default();
+                self.music.selected = false;
                 self.ui.media = false;
                 self.ui.playing = false;
             }
@@ -301,7 +306,7 @@ mod tests {
         let p = Contact {
             id: 0,
             x: 200,
-            y: 1020,
+            y: 1170,
         };
         input.update(&mut d, &[p]);
         d.tick(1999);
@@ -310,6 +315,7 @@ mod tests {
         d.tick(2000);
         input.update(&mut d, &[p]);
         assert_eq!(d.page, Home);
+        let p = Contact { y: 900, ..p };
         input.update(&mut d, &[Contact { x: 1050, ..p }]);
         input.update(&mut d, &[p]);
         input.update(&mut d, &[]);

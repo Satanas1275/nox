@@ -1,10 +1,16 @@
-//! Static Linux arm64 binary. One local wildcard lookup, no QMI requests.
+//! Static Linux arm64 binary. One local wildcard lookup, QMI probes only in the separate query_services binary.
 #![no_std]
 #![no_main]
 use core::{
     arch::asm,
     fmt::{self, Write},
 };
+#[cfg(query_services)]
+#[path = "../kernel/src/arch/aarch64/drivers/topaz_clients.rs"]
+mod clients;
+#[cfg(query_services)]
+#[path = "../kernel/src/arch/aarch64/drivers/qmi.rs"]
+mod qmi;
 #[path = "../kernel/src/arch/aarch64/drivers/qrtr.rs"]
 mod qrtr;
 use qrtr::{CTRL, Event};
@@ -87,6 +93,8 @@ unsafe fn inventory() -> Result<(), (&'static str, isize)> {
         if rc != 20 {
             return Err(("lookup", rc));
         }
+        #[cfg(query_services)]
+        let mut services = [None; 2];
         let mut count = 0;
         // Linux raw ppoll updates its timeout in place. Bound both the
         // accumulated sleep and the number of datagrams.
@@ -133,9 +141,29 @@ unsafe fn inventory() -> Result<(), (&'static str, isize)> {
             match event {
                 Event::Complete => {
                     let _ = writeln!(Console, "End of lookup, {} events", count);
+                    #[cfg(query_services)]
+                    for s in services.into_iter().flatten() {
+                        if let Err((stage, rc)) = probe(fd, s) {
+                            let _ = writeln!(
+                                Console,
+                                "{} unavailable at {} rc={}",
+                                s.label(),
+                                stage,
+                                rc
+                            );
+                        }
+                    }
                     return Ok(());
                 }
                 Event::Add(s) | Event::Remove(s) => {
+                    #[cfg(query_services)]
+                    if let Some(i) = [3, 69].iter().position(|v| *v == s.service) {
+                        if matches!(event, Event::Add(_)) {
+                            services[i] = Some(s)
+                        } else if services[i] == Some(s) {
+                            services[i] = None
+                        }
+                    }
                     count += 1;
                     writeln!(
                         Console,
@@ -158,4 +186,81 @@ unsafe fn inventory() -> Result<(), (&'static str, isize)> {
         }
         Err(("limit", 1024))
     }
+}
+
+#[cfg(query_services)]
+unsafe fn probe(fd: usize, s: qrtr::Server) -> Result<(), (&'static str, isize)> {
+    use clients::Query;
+    let q = if s.service == 3 {
+        Query::ServingSystem
+    } else {
+        Query::WlanCapabilities
+    };
+    let (pending, req) = q
+        .start(s.service, s.node, s.port, s.service as u16)
+        .ok_or(("endpoint", 0))?;
+    let dst = [42u32, s.node, s.port];
+    unsafe {
+        let rc = call(
+            206,
+            [
+                fd,
+                req.as_ptr() as usize,
+                req.len(),
+                0x40,
+                dst.as_ptr() as usize,
+                12,
+            ],
+        );
+        if rc != 7 {
+            return Err(("request", rc));
+        }
+        let mut timeout = [2i64, 0];
+        for _ in 0..64 {
+            let mut poll = [fd as i32, 1];
+            let rc = call(
+                73,
+                [
+                    poll.as_mut_ptr() as usize,
+                    1,
+                    timeout.as_mut_ptr() as usize,
+                    0,
+                    0,
+                    0,
+                ],
+            );
+            if rc != 1 {
+                return Err(("poll", rc));
+            }
+            let mut b = [0u8; 4096];
+            let mut from = [0u32; 3];
+            let mut len = 12u32;
+            let rc = call(
+                207,
+                [
+                    fd,
+                    b.as_mut_ptr() as usize,
+                    b.len(),
+                    0x60,
+                    from.as_mut_ptr() as usize,
+                    &mut len as *mut _ as usize,
+                ],
+            );
+            if rc < 0 || rc as usize > b.len() {
+                return Err(("receive", rc));
+            }
+            if len != 12 || from[0] & 65535 != 42 || from[1..] != dst[1..] {
+                continue;
+            }
+            let frame = &b[..rc as usize];
+            if frame.first() != Some(&2) {
+                continue;
+            }
+            let reply = pending
+                .finish(from[1], from[2], frame)
+                .ok_or(("response", rc))?;
+            return writeln!(Console, "{} {:?}", s.label(), reply).map_err(|_| ("stdout", -1));
+        }
+    }
+    Err(("limit", 64))
 }

@@ -1,11 +1,13 @@
 //! Decode one captured payload per line. Never print TLV contents by default.
+#[path = "../kernel/src/arch/aarch64/drivers/topaz_clients.rs"]
+mod clients;
 #[path = "../kernel/src/arch/aarch64/drivers/qmi.rs"]
 mod qmi;
 use std::io::{self, BufRead};
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
-    if !matches!(mode.as_str(), "qmi" | "proximity") {
-        eprintln!("usage: qmi-decode qmi|proximity < hex-lines");
+    if !matches!(mode.as_str(), "qmi" | "proximity" | "gyro" | "hci") {
+        eprintln!("usage: qmi-decode qmi|proximity|gyro|hci < hex-lines");
         std::process::exit(2)
     }
     let mut errors = false;
@@ -28,7 +30,17 @@ fn main() {
                 })
                 .collect();
             if let Some(b) = bytes {
-                if mode == "proximity" {
+                if mode == "gyro" {
+                    if let Some((xyz, status)) = clients::gyro(&b) {
+                        println!("rad/s Q16={xyz:?} status={status}");
+                        continue;
+                    }
+                } else if mode == "hci" {
+                    if let Some(version) = clients::version(&b) {
+                        println!("{version:?}");
+                        continue;
+                    }
+                } else if mode == "proximity" {
                     if let Some(p) = qmi::proximity(&b) {
                         println!(
                             "near={} distance={} accuracy={}",

@@ -34,7 +34,12 @@ impl Feed {
         let pos = edge + (raw - edge) / 5;
         let dt = ms.saturating_sub(self.last).max(1) as i32;
         if pos != self.pos {
-            self.velocity = ((pos - self.pos) * 1000 / dt).clamp(-4900, 4900);
+            let sample = ((pos - self.pos) * 1000 / dt).clamp(-4900, 4900);
+            self.velocity = if self.velocity.signum() == sample.signum() {
+                (2 * self.velocity + sample) / 3
+            } else {
+                sample
+            };
             self.last = ms;
             self.pos = pos;
         }
@@ -103,7 +108,7 @@ pub fn top(y: i32) -> i32 {
     if y <= 1900 {
         y
     } else {
-        1900 + (y - 1900).min(75) / 2 + (y - 1975).max(0).min(960) / 12
+        1900 + (y - 1900).min(1024) / 16
     }
 }
 pub fn spring(ms: u64) -> i32 {

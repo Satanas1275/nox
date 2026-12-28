@@ -83,3 +83,55 @@ Sur Topaz, les 16 canaux ont fourni 20 mesures valides chacun avec TRDY à
 zéro. Les extrêmes observés sont 30,6 et 33,3 °C. Le canal GPU va de 31,4
 à 32,1 °C. Le profil Adreno v15 réutilise cette lecture en début et en fin
 de test, sans relancer la sonde SMEM ni attendre deux secondes.
+
+## V44 — premières couches des pilotes
+
+Dans Paramètres → Réseaux → Diagnostic GLINK, NOX lit les tailles des
+descripteurs et FIFO du modem, de l’ADSP et du CDSP. Les tailles ne
+prouvent pas que les services répondent. Zéro signifie qu’aucune entrée
+correspondante n’a été trouvée dans la partition lue. Une partition
+absente ou incohérente donne « Indisponible ». Aucune écriture SMEM.
+
+Les modules Rust suivants sont testés sur ordinateur. Le raccordement
+physique reste à faire.
+
+- Wi-Fi et modem. `topaz_clients.rs` prépare les requêtes WLFW Capabilities
+  et NAS Get Serving System. Les deux portent le numéro 0x24. La réponse
+  doit correspondre au nœud, au port, à la transaction et au service
+  choisi lors de la découverte. NOX doit encore démarrer les processeurs
+  distants et raccorder GLINK à QRTR.
+- Bluetooth WCN3950. Commande H4 Read Local Version et décodage de
+  Command Complete. Alimentation, UART et chargement du firmware manquent.
+- Gyroscope. Décodage du sous-ensemble SSC à trois valeurs compactées
+  dans le champ 1 et précision dans le champ 2. Les vitesses sont en
+  radians par seconde multipliés par 65536 dans le repère du DSP.
+  Il reste à découvrir le capteur et à obtenir son flux.
+- Caméra et lampe. `topaz_camera.rs` vérifie les identifiants S5KJN1,
+  S5K3L6 et OV08D10 sur les deux bus CCI. La séquence KTD2691 demande
+  environ 30 mA en mode torche pendant 100 ms et vérifie le retour au
+  repos. Elle n’est exécutée que sur bus simulé. Une erreur de coupure
+  nécessite une coupure indépendante avant tout nouvel essai. Les rails,
+  horloges, contrôleurs CCI et la capture CSI restent à intégrer.
+- Audio. Le lecteur prépare des échantillons stéréo. La route physique
+  du DTS Linux passe par Q6APM, RX_CODEC_DMA_RX_0, le WCD9370 sur SoundWire
+  et l’ampli AW87xxx à l’adresse 0x59. Aucun de ces étages n’est activé.
+
+### Essais sous Linux
+
+`bash tools/build_qrtr.sh` produit deux exécutables ARM64. L’inventaire
+historique reste passif après sa découverte locale. Le nouveau binaire
+`build-output/nox-radio-linux-arm64` doit être lancé séparément sous Linux
+sur le téléphone. Il interroge chaque service découvert au plus une fois,
+sans recherche de réseau, connexion, SMS ni appel. Vérifier les lignes
+NAS et WLFW même si l’inventaire termine avec succès.
+
+```bash
+rustc --edition=2024 tools/qmi_decode.rs -o build-output/qmi-decode
+echo 040e0c01011000090301091d000500 | build-output/qmi-decode hci
+echo 0a0c0000803f000000bf000000001003 | build-output/qmi-decode gyro
+```
+
+Ces deux trames sont des exemples synthétiques. Les références matérielles
+sont les fichiers locaux Linux `sm6225-xiaomi-{common,camera}.dtsi`,
+`leds-ktd2691.c`, les pilotes V4L2 des trois capteurs et
+`ath10k/qmi_wlfw_v01.c`.

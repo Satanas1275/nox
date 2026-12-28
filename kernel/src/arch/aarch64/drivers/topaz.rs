@@ -345,3 +345,14 @@ fn topaz_v2_valid_samples_with_zero_trdy() {
 pub fn gpu_temperature() -> Option<i16> {
     temperatures(super::super::registers::mmio::read32).ok()?[15]
 }
+
+/// Snapshot GLINK FIFO sizes without consuming any remote messages.
+#[cfg(all(not(test), feature = "rpm_gpu_desktop_probe"))]
+pub fn glink_sizes() -> [Option<[u32; 3]>; 3] {
+    [1, 2, 5].map(|pid| {
+        link(super::super::registers::mmio::read32, pid)
+            .ok()
+            .flatten()
+            .map(|l| l.bytes)
+    })
+}

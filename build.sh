@@ -67,6 +67,8 @@ case "${NOX_GPU_PATH:-}" in
         fi
         if [[ "$NOX_GPU_PATH" == desktop ]]; then
             python3 tools/desktop_font.py
+            python3 tools/desktop_music.py
+            export NOX_DESKTOP_PCM="$OUTPUT_DIR/desktop.pcm"
             export NOX_DESKTOP_FONT="$OUTPUT_DIR/desktop.font"
         fi
         NOX_RPM_GPU_BUS_VOTE_PROBE=1

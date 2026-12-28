@@ -2,6 +2,13 @@
 
 #[cfg(any(feature = "topaz_inventory", feature = "rpm_gpu_submit_probe"))]
 pub mod topaz;
+#[cfg(feature = "rpm_gpu_desktop_probe")]
+pub mod qmi;
+#[cfg(feature = "rpm_gpu_desktop_probe")]
+pub mod topaz_clients;
+#[cfg(feature = "rpm_gpu_desktop_probe")]
+pub mod topaz_camera;
+
 pub mod uart;
 pub mod gpio;
 pub mod i2c;

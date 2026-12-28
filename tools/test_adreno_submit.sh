@@ -3,9 +3,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build-output
+rustc --edition=2024 --test tools/qmi_decode.rs -o build-output/client-tests
+build-output/client-tests --quiet
+rustc --edition=2024 --test kernel/src/arch/aarch64/drivers/topaz_camera.rs -o build-output/camera-tests
+build-output/camera-tests --quiet
 rustc --edition=2024 --test tools/adreno_preflight_tests.rs -o build-output/preflight-tests
 build-output/preflight-tests --quiet
 python3 tools/desktop_font.py
+python3 tools/desktop_music.py
+export NOX_DESKTOP_PCM="$PWD/build-output/desktop.pcm"
 export NOX_DESKTOP_FONT="$PWD/build-output/desktop.font"
 for profile in desktop system mixer pad motion present zap resolve submit write; do
     args=()
