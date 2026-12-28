@@ -8,6 +8,8 @@ pub mod qmi;
 pub mod topaz_clients;
 #[cfg(feature = "rpm_gpu_desktop_probe")]
 pub mod topaz_camera;
+#[cfg(feature = "rpm_gpu_desktop_probe")]
+pub mod topaz_adsp;
 
 pub mod uart;
 pub mod gpio;

@@ -9,6 +9,23 @@ pub struct Firmware<'a> {
     pub metadata: &'a [u8],
 }
 impl<'a> Firmware<'a> {
+    /// Pinned Topaz MDT followed by file-backed PT_LOAD data in header order.
+    /// No bytes for zero-fill segments. The build checks the entire bundle hash.
+    pub fn bundled(bytes: &'a [u8]) -> Result<Self, MdtError> {
+        let (mdt, mut tail) = bytes.split_at_checked(9580).ok_or(MdtError::Truncated)?;
+        let image = BoundedImage::<COUNT>::parse(mdt)?;
+        let fw = Self::inspect(mdt, |i| {
+            let size = image.headers().get(i)?.file_size as usize;
+            let (part, rest) = tail.split_at_checked(size)?;
+            tail = rest;
+            Some(part)
+        })?;
+        if !tail.is_empty() {
+            return Err(MdtError::InvalidSegment);
+        }
+        Ok(fw)
+    }
+
     pub fn inspect(
         mdt: &'a [u8],
         mut part: impl FnMut(usize) -> Option<&'a [u8]>,

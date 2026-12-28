@@ -831,7 +831,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 "Qualcomm   /   SM6225",
                 "Adreno 610   /   A2D",
                 "1080 x 2400",
-                "Session RAM   /   V47",
+                "Session RAM   /   V48",
                 if d.direct {
                     "Rendu direct"
                 } else {
@@ -906,23 +906,18 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 CARD,
                 "Sortie haut-parleur indisponible",
             );
-            if let Some((ram, pas, desc, state, out)) = d.audio {
-                let [adsp, gpu] = pas.map(|v| match v {
-                    Some(true) => "OK",
-                    Some(false) => "NON",
-                    None => "?",
-                });
+            if let Some((ram, firmware, free, desc, state, out)) = d.audio {
                 label!(
                     c,
                     100,
                     1995,
-                    34,
+                    32,
                     WHITE,
                     CARD,
-                    "RAM {}   PAS 1 {}   GPU 13 {}",
+                    "RAM {}   MDT {}   SMEM libre {}",
                     if ram { "OK" } else { "?" },
-                    adsp,
-                    gpu
+                    if firmware { "OK" } else { "ERR" },
+                    free
                 );
                 if let Some([a, b, c0, e]) = desc {
                     label!(

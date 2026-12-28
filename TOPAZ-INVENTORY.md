@@ -192,3 +192,24 @@ le retour de la commande d’extinction jusqu’à la première lecture tactile
 réussie, au premier contact détecté et à la décision de réveil. Elles
 incluent le temps de réaction humain pour les deux dernières et excluent
 le délai physique de rallumage de la dalle.
+
+### V48 — Firmware ADSP embarqué et préparation de SMP2P
+
+En V47, PAS_IS_SUPPORTED renvoie NON pour 1 et 13 malgré ZAP fonctionnel.
+Le bureau affiche désormais RAM, MDT et le nombre d’octets entre les
+frontières libre et cache de la partition privée SMEM de l’ADSP. Zéro
+peut aussi signaler une partition illisible. Cette mesure ne réserve rien.
+
+Le build desktop assemble adsp.mdt et les segments de taille non nulle
+du dossier Linux TAPAS. Il vérifie le SHA-256 avant compilation. MDT OK
+indique la validation du découpage et des adresses en Rust. Le firmware
+reste dans l’image du noyau. Aucun transfert physique vers le DSP, appel
+d’authentification ADSP ou démarrage distant ne fait partie de ce test.
+
+Le test hôte reconstruit les 35 Mio à partir des deux formats et compare
+tous les octets. Il simule aussi une nouvelle entrée privée 429 (360 octets)
+et les transitions READY et fatal. Avant publication réelle il faudra
+prendre le verrou matériel SMEM, revérifier les deux frontières et
+l’absence de doublon, publier avec barrières et signaler APCS 10.
+La voie de lecture Linux est RX_CODEC_DMA_RX_0, RX macro, SoundWire,
+WCD9370 AUX et AW87XXX (voir sm6225-xiaomi-common.dtsi).

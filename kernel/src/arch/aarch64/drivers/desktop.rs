@@ -185,7 +185,7 @@ struct Desk {
     watch: WatchState,
     music: music::Player,
     category: usize,
-    audio: Option<(bool, [Option<bool>; 2], Option<[u32; 4]>, Option<u32>, bool)>,
+    audio: Option<(bool, bool, u32, Option<[u32; 4]>, Option<u32>, bool)>,
     links: Option<[Option<[u32; 3]>; 3]>,
     gauge: Option<Gauge>,
     raw_soc: Option<u16>,
@@ -860,7 +860,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         fb_println,
         input::focaltech::MAX_CONTACTS,
     };
-    fb_println!("[ .. ] V47 desktop");
+    fb_println!("[ .. ] V48 desktop");
     if let Err(e) = touch::initialize() {
         fb_println!("[STOP] FT {:?}", e);
         return;

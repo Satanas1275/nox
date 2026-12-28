@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-submit}" in
-    desktop) tag=desktop-v47 ;;
+    desktop) tag=desktop-v48 ;;
     system) tag=system-v36 ;;
     mixer) tag=mixer-v34 ;;
     pad) tag=pad-v33 ;;
@@ -41,9 +41,10 @@ system = sys.argv[1] == "system-v36"
 assert (b"V36 system" in kernel) == system
 assert kernel == Path("build-output/kernel-with-header.bin").read_bytes()
 assert raw[12:16] == bytes(4) and not any(raw[4096+size:])
-desktop = sys.argv[1] == "desktop-v47"
-assert (b"V47 desktop" in kernel) == desktop
+desktop = sys.argv[1] == "desktop-v48"
+assert (b"V48 desktop" in kernel) == desktop
 if desktop:
+    assert Path("build-output/topaz-adsp.bin").read_bytes() in kernel
     assert Path("build-output/desktop.font").read_bytes() in kernel
     track=Path("build-output/desktop.pcm").read_bytes()
     assert not track or track in kernel

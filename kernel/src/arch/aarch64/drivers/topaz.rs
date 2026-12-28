@@ -59,6 +59,7 @@ struct Link {
     desc: Option<u64>,
     smp_in: Option<u64>,
     smp_out: Option<u64>,
+    free: u32,
     items: u32,
     bytes: [u32; 3],
 }
@@ -149,6 +150,7 @@ fn link(read: impl Fn(u64) -> u32, pid: u16) -> Result<Option<Link>, Error> {
     if word(12) as u64 != end || word(16) as u64 != cached {
         return Err(Error::Changed);
     }
+    info.free = (cached - end) as u32;
     Ok(Some(info))
 }
 
@@ -299,6 +301,7 @@ mod tests {
         assert_eq!(
             link(fixture, 1),
             Ok(Some(Link {
+                free: 4096 - 80,
                 items: 1,
                 desc: Some(SMEM + 4144),
                 smp_in: None,
@@ -383,14 +386,10 @@ pub fn glink_sizes() -> [Option<[u32; 3]>; 3] {
 }
 
 #[cfg(all(not(test), feature = "rpm_gpu_desktop_probe"))]
-pub fn audio_probe() -> (bool, [Option<bool>; 2], Option<[u32; 4]>, Option<u32>, bool) {
+pub fn audio_probe() -> (bool, bool, u32, Option<[u32; 4]>, Option<u32>, bool) {
     use super::super::registers::mmio::read32;
-    use super::{adreno_zap::AUDIO_RESERVED, qcom_scm::query, qcom_scm_plan::Query};
-    let pas = if query(Query::PasIsSupportedAvailability).boolean_result() == Some(true) {
-        [Query::AdspPasSupport, Query::GpuPasSupport].map(|q| query(q).boolean_result())
-    } else {
-        [None; 2]
-    };
+    use super::{adreno_zap::AUDIO_RESERVED, topaz_adsp::Firmware};
+    let firmware = Firmware::bundled(include_bytes!(env!("NOX_ADSP"))).is_ok();
     let edge = link(read32, 2).ok().flatten();
     let desc = edge
         .as_ref()
@@ -398,7 +397,8 @@ pub fn audio_probe() -> (bool, [Option<bool>; 2], Option<[u32; 4]>, Option<u32>,
         .map(|base| core::array::from_fn(|i| read32(base + 4 * i as u64)));
     (
         AUDIO_RESERVED.load(core::sync::atomic::Ordering::Acquire),
-        pas,
+        firmware,
+        edge.as_ref().map_or(0, |l| l.free),
         desc,
         edge.as_ref()
             .and_then(|l| l.smp_in)
@@ -448,4 +448,44 @@ fn smp2p_adsp_snapshot() {
     b[3] = 0x20010;
     b.copy_within(5..10, 10);
     assert_eq!(sample(&b), None);
+}
+
+#[cfg(test)]
+#[path = "topaz_smp2p.rs"]
+mod smp2p;
+
+#[test]
+fn outbound_item_round_trips_through_private_partition() {
+    use smp2p::*;
+    assert_eq!(BYTES, 360);
+    assert!(master_item(359, 0).is_none());
+    assert!(master_item(360, 3).is_none());
+    for (peer, version) in [(0, 2), (1, 1), (2, 2)] {
+        let packet = master_item(360, peer).unwrap();
+        assert_eq!(&packet[16..20], b"$SMP");
+        assert_eq!(packet[20], version);
+        assert_eq!(&packet[24..32], &[0, 0, 2, 0, 16, 0, 1, 0]);
+        assert_eq!(&packet[36..49], b"master-kernel");
+        assert!(packet[49..].iter().all(|&b| b == 0));
+        let read = |addr: u64| match addr - SMEM {
+            TOC => u32::from_le_bytes(*b"$TOC"),
+            x if x > TOC => match x - TOC {
+                4 | 8 => 1,
+                32 | 36 => 4096,
+                44 => 2 << 16,
+                _ => panic!(),
+            },
+            4096 => u32::from_le_bytes(*b"$PRT"),
+            4100 => 2 << 16,
+            4104 | 4112 => 4096,
+            4108 => 32 + BYTES as u32,
+            x => {
+                let i = (x - 4128) as usize;
+                u32::from_le_bytes(packet[i..i + 4].try_into().unwrap())
+            }
+        };
+        let edge = link(read, 2).unwrap().unwrap();
+        assert_eq!(edge.smp_out, Some(SMEM + 4144));
+        assert_eq!(edge.free, 4096 - 392);
+    }
 }

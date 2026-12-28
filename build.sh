@@ -68,6 +68,9 @@ case "${NOX_GPU_PATH:-}" in
         if [[ "$NOX_GPU_PATH" == desktop ]]; then
             python3 tools/desktop_font.py
             python3 tools/desktop_music.py
+            export NOX_ADSP="$OUTPUT_DIR/topaz-adsp.bin"
+            cat "$zap_dir"/adsp.{mdt,b{02..10},b{12..35}} > "$NOX_ADSP"
+            echo "42d3b870b40b2c12d616087b3fb8f2271f386a7dbd321fa746d2fa735373b312  $NOX_ADSP" | sha256sum --check
             export NOX_DESKTOP_PCM="$OUTPUT_DIR/desktop.pcm"
             export NOX_DESKTOP_FONT="$OUTPUT_DIR/desktop.font"
         fi
