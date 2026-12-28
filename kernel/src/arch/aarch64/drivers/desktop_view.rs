@@ -298,6 +298,14 @@ fn center(c: &mut impl Canvas, x: usize, y: usize, size: usize, col: u32, bg: u3
         .sum();
     c.text(x.saturating_sub(w / 2), y, size, col, bg, name.as_bytes());
 }
+struct Small<'a, C>(&'a mut C, usize, usize);
+impl<C: Canvas> Canvas for Small<'_, C> {
+    fn pixel(&mut self, x: usize, y: usize, color: u32) {
+        if (x | y) & 1 == 0 {
+            self.0.pixel(self.1 + x / 2, self.2 + y / 2, color)
+        }
+    }
+}
 fn launcher(c: &mut impl Canvas, d: &Desk) {
     if matches!(d.page, Home | Second) {
         // Sparse contour lines behind unused icon rows.
@@ -349,23 +357,25 @@ fn launcher(c: &mut impl Canvas, d: &Desk) {
     } else {
         c.tile(60, 204, 960, 180, CARD);
         c.text(118, 256, 43, MUTE, CARD, b"Rechercher une app");
-        for (i, title) in [
-            "Suggestions",
-            "Ajouts recents",
-            "Utilitaires",
-            "Organisation",
-        ]
-        .iter()
-        .enumerate()
-        {
+        for (i, title) in CATEGORIES.iter().enumerate() {
             let x = 60 + i % 2 * 490;
-            let y = 430 + i / 2 * 456;
-            c.tile(x, y, 470, 423, CARD);
-            c.text(x + 38, y + 37, 41, WHITE, CARD, title.as_bytes());
-            for (j, p) in d.group(i).iter().enumerate() {
-                icon(c, *p, x + 44 + j * 230, y + 129);
-                center(c, x + 118 + 230 * j, y + 304, 28, MUTE, CARD, p.name());
+            let y = 430 + i / 2 * 540;
+            c.tile(x, y, 470, 510, CARD);
+            let (apps, n) = d.group(i);
+            for (j, &app) in apps[..n].iter().take(7).enumerate() {
+                if j < 3 {
+                    icon(c, app, x + 44 + j % 2 * 230, y + 32 + j / 2 * 200)
+                } else {
+                    let k = j - 3;
+                    icon(
+                        &mut Small(c, x + 270 + k % 2 * 84, y + 230 + k / 2 * 84),
+                        app,
+                        0,
+                        0,
+                    )
+                }
             }
+            center(c, x + 235, y + 422, 37, WHITE, CARD, title);
         }
     }
     if d.page == Library {
@@ -568,16 +578,19 @@ fn brightness(c: &mut impl Canvas, step: u8, old: Option<u8>, fault: bool) {
     symbol(c, 660, 1254, 10, if fault { PINK } else { SUN }, BG);
 }
 // Clip to the feed viewport so a card can scroll beneath the header.
-struct Notice<'a, C>(&'a mut C, usize, i32);
+struct Notice<'a, C>(&'a mut C, i32, i32);
 impl<C: Canvas> Canvas for Notice<'_, C> {
     fn pixel(&mut self, x: usize, y: usize, color: u32) {
         let y = self.2 + y as i32;
-        if (480..2280).contains(&y) && self.1 + x < 1080 {
-            self.0.pixel(self.1 + x, y as usize, color);
+        let x = self.1 + x as i32;
+        if (480..2280).contains(&y) && (0..1080).contains(&x) {
+            self.0.pixel(x as usize, y as usize, color);
         }
     }
     fn rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: u32) {
-        let x = x + self.1;
+        let x = x as i32 + self.1;
+        let w = (x + w as i32).max(0) as usize - x.max(0) as usize;
+        let x = x.max(0) as usize;
         let y = self.2 + y as i32;
         let bottom = (y + h as i32).min(2280);
         let start = y.max(480);
@@ -595,7 +608,7 @@ impl<C: Canvas> Canvas for Notice<'_, C> {
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 struct Placement {
     bit: usize,
-    x: usize,
+    x: i32,
     y: i32,
 }
 type Cards = [Option<Placement>; 10];
@@ -618,7 +631,7 @@ fn placements(d: &Desk) -> Cards {
         if y > 2940 {
             break;
         }
-        let mut x = 0;
+        let mut x = d.feed.horizontal(bit, d.ms);
         if let Some(e) = exit {
             let t = d.ms.saturating_sub(e.at);
             if e.item.is_none() || e.item == Some(bit) {
@@ -627,8 +640,9 @@ fn placements(d: &Desk) -> Cards {
                 } else {
                     0
                 };
-                let k = t.saturating_sub(delay).min(170) as usize;
-                x = 1080 * k * k / (170 * 170);
+                let k = t.saturating_sub(delay).min(170) as i32;
+                let end = if e.offset < 0 { -1080 } else { 1080 };
+                x = e.offset + (end - e.offset) * k * k / (170 * 170);
             } else {
                 let target =
                     510 + (i - usize::from(e.item.unwrap() > bit)) as i32 * feed::ROW - d.feed.pos;
@@ -644,7 +658,7 @@ fn placements(d: &Desk) -> Cards {
         }
 
         y = feed::top(y) & !1;
-        if y + 198 <= 480 || x >= 1020 {
+        if y + 198 <= 480 || x.abs() >= 1020 {
             continue;
         }
         if n == list.len() {
@@ -661,7 +675,7 @@ pub(super) fn notice_at(d: &Desk, x: usize, y: usize) -> Option<usize> {
         .flatten()
         .find(|p| {
             p.y <= 1900
-                && (60 + p.x..1020 + p.x).contains(&x)
+                && (60 + p.x..1020 + p.x).contains(&(x as i32))
                 && (p.y..p.y + 198).contains(&(y as i32))
         })
         .map(|p| p.bit)
@@ -698,7 +712,7 @@ fn notifications(
         }
         dirty = dirty.max(480);
         if !gpu || cards[0].is_none() {
-            c.rect(60, dirty as usize, 1020, (2280 - dirty) as usize, BG);
+            c.rect(0, dirty as usize, 1080, (2280 - dirty) as usize, BG);
         }
     } else {
         dirty = 480;
@@ -766,12 +780,25 @@ fn draw_notice(c: &mut impl Canvas, d: &Desk, bit: usize) {
 }
 fn layout(c: &mut impl Canvas, d: &Desk) {
     let p = d.page;
-    if !matches!(p, Home | Second | Library | Search | Quick | Recent) {
-        c.text(60, 210, 29, MINT, BG, b"NOX    /    44");
+    if !matches!(
+        p,
+        Home | Second | Library | Category | Search | Quick | Recent
+    ) {
+        c.text(60, 210, 29, MINT, BG, b"NOX    /    45");
         c.text(60, 296, 67, WHITE, BG, p.name().as_bytes());
     }
     match p {
         Home | Second | Library => launcher(c, d),
+        Category => {
+            c.text(80, 305, 74, WHITE, BG, CATEGORIES[d.category].as_bytes());
+            let (apps, n) = d.expanded();
+            for (j, &app) in apps[..n].iter().enumerate() {
+                let x = 106 + j % 4 * 240;
+                let y = 585 + j / 4 * 290;
+                icon(c, app, x, y);
+                center(c, x + 74, y + 166, 32, WHITE, BG, app.name());
+            }
+        }
         Search => {
             for (i, &key) in LETTERS.iter().enumerate() {
                 let x = 40 + i % 10 * 100;
@@ -804,7 +831,7 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                 "Qualcomm   /   SM6225",
                 "Adreno 610   /   A2D",
                 "1080 x 2400",
-                "Session RAM   /   V44",
+                "Session RAM   /   V45",
                 if d.direct {
                     "Rendu direct"
                 } else {
@@ -868,15 +895,52 @@ fn layout(c: &mut impl Canvas, d: &Desk) {
                         t,
                     );
                 }
-                center(
+            }
+            c.tile(60, 1890, 960, 360, CARD);
+            center(
+                c,
+                540,
+                1920,
+                38,
+                MUTE,
+                CARD,
+                "Sortie haut-parleur indisponible",
+            );
+            if let Some((ram, pas, desc)) = d.audio {
+                label!(
                     c,
-                    540,
-                    2010,
-                    38,
-                    MUTE,
-                    BG,
-                    "Apercu   /   sortie audio indisponible",
+                    100,
+                    2020,
+                    34,
+                    WHITE,
+                    CARD,
+                    "ADSP   RAM {}   PAS 1 {}",
+                    if ram { "OK" } else { "?" },
+                    match pas {
+                        Some(true) => "OK",
+                        Some(false) => "NON",
+                        None => "?",
+                    }
                 );
+                if let Some([a, b, c0, e]) = desc {
+                    label!(
+                        c,
+                        100,
+                        2120,
+                        32,
+                        MINT,
+                        CARD,
+                        "TX {} / {}     RX {} / {}",
+                        a,
+                        b,
+                        c0,
+                        e
+                    );
+                } else {
+                    center(c, 540, 2120, 32, MUTE, CARD, "GLINK indisponible");
+                }
+            } else {
+                center(c, 540, 2070, 42, MINT, CARD, "Diagnostic audio   >");
             }
         }
         Radio => {
@@ -1573,8 +1637,18 @@ fn session_view(c: &mut impl Canvas, d: &Desk) {
                 c.tile(60, y, 960, 230, CARD);
                 c.text(120, y + 75, 46, WHITE, CARD, t.as_bytes());
             }
-            c.text(72, 1950, 36, MUTE, BG, b"Code de session uniquement");
-            c.text(72, 2020, 36, MUTE, BG, b"Efface au redemarrage");
+            c.tile(60, 1890, 960, 200, CARD);
+            c.text(120, 1960, 40, WHITE, CARD, b"Reveil par double tap");
+            c.card(794, 1940, 174, 104, if s.button_only { MUTE } else { MINT });
+            c.card(if s.button_only { 804 } else { 874 }, 1950, 84, 84, BG);
+            c.text(
+                72,
+                2160,
+                34,
+                MUTE,
+                BG,
+                b"PIN de session efface au redemarrage",
+            );
         }
         Locked if s.size == 0 => {
             c.card(410, 700, 260, 260, CARD);
@@ -1710,7 +1784,7 @@ impl Atlas {
             };
             tiles[i] = Some(Tile {
                 id: id as u8,
-                x: 60 + p.x as u32,
+                x: 60 + p.x,
                 y: p.y as u32,
             });
         }

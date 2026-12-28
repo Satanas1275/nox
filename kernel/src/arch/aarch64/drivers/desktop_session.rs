@@ -14,6 +14,7 @@ pub(super) struct Session {
     pub(super) failures: u8,
     pub delay: usize,
     pub blank: bool,
+    pub button_only: bool,
     pub sleep: bool,
     pub volume: u8,
     pub playing: bool,
@@ -116,8 +117,14 @@ impl Desk {
                 .copied(),
             Home | Second => self.ui.icons[self.cell(x, y)?],
             Library => {
-                let i = grid(x, y, 60, 430, 490, 456, 2, 2)?;
-                Some(self.group(i)[usize::from((x - 60) % 490 >= 235)])
+                let (i, j) = Self::library_hit(x, y)?;
+                let (list, n) = self.group(i);
+                (j < n && j < 3).then_some(list[j])
+            }
+            Category => {
+                let (list, n) = self.expanded();
+                let j = grid(x, y, 60, 566, 240, 290, 4, 6)?;
+                list[..n].get(j).copied()
             }
             Search => {
                 let i = grid(x, y, 60, 350, 860, 152, 1, 6)? + self.scroll;
@@ -363,4 +370,86 @@ mod tests {
         i.update(&mut d, &[]);
         assert_eq!((d.page, d.ui.volume, d.step), (Quick, 16, 3));
     }
+}
+
+// A full release is mandatory after blanking and between two short taps.
+#[derive(Default)]
+pub(super) struct Wake {
+    ready: bool,
+    down: Option<(u64, u16, u16)>,
+    first: Option<(u64, u16, u16)>,
+}
+impl Wake {
+    pub fn update(&mut self, ms: u64, points: &[Contact]) -> bool {
+        match points {
+            [] => {
+                self.ready = true;
+                if let Some((start, x, y)) = self.down.take()
+                    && ms - start <= 220
+                {
+                    if let Some((at, a, b)) = self.first.take()
+                        && (30..=350).contains(&(start - at))
+                        && x.abs_diff(a) <= 150
+                        && y.abs_diff(b) <= 150
+                    {
+                        return true;
+                    }
+                    self.first = Some((ms, x, y));
+                }
+            }
+            [p] if self.ready => {
+                let (start, x, y) = *self.down.get_or_insert((ms, p.x, p.y));
+                if ms - start > 220 || x.abs_diff(p.x) > 60 || y.abs_diff(p.y) > 60 {
+                    *self = Self::default()
+                }
+            }
+            _ => *self = Self::default(),
+        }
+        false
+    }
+}
+#[test]
+fn wake_needs_two_short_taps() {
+    let mut w = Wake::default();
+    let p = Contact {
+        id: 0,
+        x: 500,
+        y: 500,
+    };
+    for (t, points) in [
+        (0, &[p][..]),
+        (40, &[]),
+        (100, &[p]),
+        (160, &[]),
+        (600, &[p]),
+        (660, &[]),
+        (770, &[p]),
+    ] {
+        assert!(!w.update(t, points))
+    }
+    assert!(w.update(830, &[]));
+    assert!(!w.update(900, &[p, p]));
+    assert!(!w.update(920, &[]));
+    assert!(!w.update(940, &[p]));
+    assert!(!w.update(1300, &[]));
+}
+#[test]
+fn category_and_wake_setting() {
+    let mut d = Desk::new();
+    d.open(Library);
+    d.tap(410, 1250);
+    assert_eq!(d.page, Category);
+    let (a, n) = d.expanded();
+    assert_eq!(&a[..n], &[Calc, Watch, Settings, Lab]);
+    d.tap(167, 600);
+    assert_eq!(d.page, Calc);
+    d.back();
+    assert_eq!(d.page, Category);
+    d.back();
+    assert_eq!(d.page, Library);
+    d.open(Security);
+    d.tap(700, 1980);
+    assert!(d.ui.button_only);
+    d.tap(700, 1980);
+    assert!(!d.ui.button_only);
 }

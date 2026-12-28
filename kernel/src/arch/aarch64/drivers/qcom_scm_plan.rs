@@ -31,6 +31,7 @@ pub enum Query {
     PasIsSupportedAvailability,
     GpuSmmuApertureAvailability,
     GpuPasSupport,
+    AdspPasSupport,
 }
 
 pub const fn service_function(service: u32, command: u32) -> u32 {
@@ -67,12 +68,8 @@ pub const fn query_call(query: Query) -> Call {
             INFO_IS_CALL_AVAIL,
             availability_argument(SVC_MP, MP_CP_SMMU_APERTURE_ID),
         ),
-        Query::GpuPasSupport => (
-            SMC64_STD_CALL,
-            SVC_PIL,
-            PIL_PAS_IS_SUPPORTED,
-            GPU_PAS_ID,
-        ),
+        Query::AdspPasSupport => (SMC64_STD_CALL, SVC_PIL, PIL_PAS_IS_SUPPORTED, 1),
+        Query::GpuPasSupport => (SMC64_STD_CALL, SVC_PIL, PIL_PAS_IS_SUPPORTED, GPU_PAS_ID),
     };
     Call {
         function_id: call_type | OWNER_SIP | service_function(service, command),
@@ -110,6 +107,7 @@ mod tests {
     #[test]
     fn gpu_pas_support_is_a_query_not_authentication() {
         let call = query_call(Query::GpuPasSupport);
+        assert_eq!(query_call(Query::AdspPasSupport).args, [1, 0, 0, 0]);
         assert_eq!(call.function_id, 0x4200_0207);
         assert_eq!(call.args, [13, 0, 0, 0]);
         assert_ne!(call.function_id & 0xffff, 0x0205);
@@ -130,6 +128,7 @@ mod tests {
             Query::PasIsSupportedAvailability,
             Query::GpuSmmuApertureAvailability,
             Query::GpuPasSupport,
+            Query::AdspPasSupport,
         ] {
             let call = query_call(query);
             assert_eq!(call.arginfo & 0xf, 1);

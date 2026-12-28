@@ -4,6 +4,9 @@ use super::adreno_zap_plan::*;
 use core::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(test))]
 static REGION: AtomicU64 = AtomicU64::new(0);
+#[cfg(all(not(test), feature = "rpm_gpu_desktop_probe"))]
+pub static AUDIO_RESERVED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 
 fn word(b: &[u8], i: usize) -> Option<usize> {
     Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?) as usize)
@@ -15,6 +18,7 @@ fn name(b: &[u8], i: usize) -> Option<&[u8]> {
 
 #[derive(Default)]
 struct Inventory {
+    audio_reserved: bool,
     cells: u8,
     gpu: &'static str,
     link: Option<usize>,
@@ -45,6 +49,8 @@ fn parse(blob: &[u8], report: &mut Inventory) -> Option<u64> {
 
     let mut found = None;
     let mut candidate = None;
+    let mut audio = false;
+    let mut audio_overlap = false;
     let (mut gpu, mut shader) = (None, None);
     let (mut handle, mut owner, mut link) = (None, None, None);
     let mut named_gpu = false;
@@ -88,6 +94,7 @@ fn parse(blob: &[u8], report: &mut Inventory) -> Option<u64> {
                     handle = None;
                     named_gpu = n.split(|&v| v == b'@').next() == Some(b"pil_gpu_mem");
                     candidate = None;
+                    audio = false;
                     no_map = false;
                     blocked = false;
                     has_reg = false;
@@ -99,6 +106,12 @@ fn parse(blob: &[u8], report: &mut Inventory) -> Option<u64> {
                 }
                 if gpu == Some(depth) {
                     gpu = None;
+                }
+                if reserved && depth == 3 && audio {
+                    if report.audio_reserved || !no_map || blocked {
+                        audio_overlap = true;
+                    }
+                    report.audio_reserved = true;
                 }
                 if reserved
                     && depth == 3
@@ -153,6 +166,12 @@ fn parse(blob: &[u8], report: &mut Inventory) -> Option<u64> {
                         for tuple in val.chunks_exact(16) {
                             let start = u64::from_be_bytes(tuple[..8].try_into().ok()?);
                             let size = u64::from_be_bytes(tuple[8..].try_into().ok()?);
+                            if start == 0x53800000 && size == 0x2300000 && len == 16 {
+                                audio = true
+                            } else if start < 0x55b00000 && start.saturating_add(size) > 0x53800000
+                            {
+                                audio_overlap = true
+                            }
                             if matches!(start, 0x55b15000 | 0x55615000)
                                 && size == ZAP_REGION_BYTES
                                 && len == 16
@@ -170,6 +189,7 @@ fn parse(blob: &[u8], report: &mut Inventory) -> Option<u64> {
             }
             4 => {}
             9 if depth == 0 && report.cells == 7 => {
+                report.audio_reserved &= !audio_overlap;
                 let (phandle, named) = owner?;
                 // Mainline links the anonymous reservation via zap-shader.
                 // Downstream trees can explicitly name the GPU PIL reservation.
@@ -221,6 +241,8 @@ pub unsafe fn inspect_boot_dtb(pa: u64) -> bool {
         fb_println!("[STOP] Expected GPU no-map 55B15000 size 2000");
         return false;
     }
+    #[cfg(feature = "rpm_gpu_desktop_probe")]
+    AUDIO_RESERVED.store(r.audio_reserved, Ordering::Release);
     REGION.store(ZAP_REGION_BASE, Ordering::Release);
     true
 }
@@ -332,6 +354,9 @@ mod tests {
             std::fs::read("../tapas-mainline-project/staging/kernel/sm6225-xiaomi-topaz.dtb")
                 .unwrap();
         assert_eq!(region(&dtb), Some(ZAP_REGION_BASE));
+        let mut inventory = Inventory::default();
+        parse(&dtb, &mut inventory);
+        assert!(inventory.audio_reserved);
         assert_eq!(region(&dtb[..word(&dtb, 4).unwrap() - 1]), None);
         let shader = dtb.windows(11).position(|w| w == b"zap-shader\0").unwrap();
         dtb[shader] = b'x';

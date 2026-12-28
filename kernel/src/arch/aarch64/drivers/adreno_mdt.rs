@@ -1,4 +1,4 @@
-//! Bounded Qualcomm ELF32/MDT inspection for the signed Adreno zap image.
+//! Bounded Qualcomm ELF32/MDT inspection for signed Adreno ZAP and ADSP images.
 //!
 //! This describes metadata, external segments and destination ranges only. It
 //! neither copies firmware nor performs the required TrustZone/PAS calls.
@@ -63,7 +63,12 @@ pub struct LoadPlan {
 }
 
 impl LoadPlan {
-    pub fn destination(&self, image: &Image<'_>, index: usize, region_base: u64) -> Option<u64> {
+    pub fn destination<const N: usize>(
+        &self,
+        image: &BoundedImage<'_, N>,
+        index: usize,
+        region_base: u64,
+    ) -> Option<u64> {
         let header = *image.headers.get(index)?;
         if !header.is_loadable() {
             return None;
@@ -78,9 +83,10 @@ impl LoadPlan {
     }
 }
 
-pub struct Image<'a> {
+pub type Image<'a> = BoundedImage<'a, MAX_PROGRAM_HEADERS>;
+pub struct BoundedImage<'a, const N: usize> {
     bytes: &'a [u8],
-    headers: [ProgramHeader; MAX_PROGRAM_HEADERS],
+    headers: [ProgramHeader; N],
     count: usize,
     entry: u32,
 }
@@ -97,7 +103,7 @@ fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
     ))
 }
 
-impl<'a> Image<'a> {
+impl<'a, const N: usize> BoundedImage<'a, N> {
     pub fn parse(bytes: &'a [u8]) -> Result<Self, MdtError> {
         if bytes.len() < ELF32_HEADER_BYTES {
             return Err(MdtError::Truncated);
@@ -113,7 +119,7 @@ impl<'a> Image<'a> {
         if count == 0 {
             return Err(MdtError::NoLoadSegment);
         }
-        if count > MAX_PROGRAM_HEADERS {
+        if count > N {
             return Err(MdtError::TooManySegments);
         }
         let table_bytes = count
@@ -140,7 +146,7 @@ impl<'a> Image<'a> {
             }
         }
 
-        let mut headers = [ProgramHeader::default(); MAX_PROGRAM_HEADERS];
+        let mut headers = [ProgramHeader::default(); N];
         for (index, header) in headers.iter_mut().take(count).enumerate() {
             let offset = phoff + index * ELF32_PHDR_BYTES;
             *header = ProgramHeader {

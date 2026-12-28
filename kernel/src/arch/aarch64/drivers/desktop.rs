@@ -35,6 +35,7 @@ enum Page {
     Alerts,
     Quick,
     Library,
+    Category,
     Search,
     Focus,
     Radio,
@@ -45,11 +46,11 @@ use Page::*;
 const APPS: [Page; 6] = [Calc, Notes, Watch, Settings, Lab, Music];
 const DOCK: [Page; 4] = [Notes, Calc, Watch, Settings];
 const DETAILS: [Page; 4] = [Radio, Power, Focus, About];
-const GROUPS: [[Page; 2]; 4] = [
-    [Watch, Notes],
-    [Settings, Lab],
-    [Calc, Music],
-    [Watch, Notes],
+const CATEGORIES: [&str; 4] = [
+    "Suggestions",
+    "Ajouts recents",
+    "Utilitaires",
+    "Organisation",
 ];
 const MODES: [&str; 4] = ["Normal", "Travail", "Repos", "Ne pas deranger"];
 impl Page {
@@ -70,6 +71,7 @@ impl Page {
             Alerts => "Notifications",
             Quick => "Commandes",
             Library => "Bibliotheque",
+            Category => "Categorie",
             Search => "Recherche",
             Focus => "Concentration",
             Radio => "Reseaux",
@@ -182,6 +184,8 @@ struct Desk {
     len: usize,
     watch: WatchState,
     music: music::Player,
+    category: usize,
+    audio: Option<(bool, Option<bool>, Option<[u32; 4]>)>,
     links: Option<[Option<[u32; 3]>; 3]>,
     gauge: Option<Gauge>,
     raw_soc: Option<u16>,
@@ -242,7 +246,7 @@ impl Desk {
         }
         if APPS.contains(&p) {
             self.origin = match self.page {
-                Quick | Search | Library | Recent => self.page,
+                Quick | Search | Library | Category | Recent => self.page,
                 _ => Home,
             };
             let index = self
@@ -270,7 +274,7 @@ impl Desk {
                 Security
             }
             Security => Settings,
-            Search => Library,
+            Search | Category => Library,
             Radio | Power | Focus | About | Countdown => self.parent,
             p if APPS.contains(&p) => self.origin,
             _ => Home,
@@ -317,15 +321,62 @@ impl Desk {
             self.alerts |= 8;
         }
     }
-    fn group(&self, i: usize) -> [Page; 2] {
-        if i != 0 {
-            return GROUPS[i];
+    fn group(&self, i: usize) -> ([Page; APPS.len()], usize) {
+        let mut list = APPS;
+        let mut n = 0;
+        let mut push = |p| {
+            if !list[..n].contains(&p) {
+                list[n] = p;
+                n += 1
+            }
+        };
+        match i {
+            0 => {
+                for &p in self.recent.iter().flatten() {
+                    push(p)
+                }
+                for p in [Watch, Notes, Music, Calc] {
+                    push(p)
+                }
+            }
+            1 => {
+                for p in APPS.into_iter().rev() {
+                    push(p)
+                }
+            }
+            2 => {
+                for p in [Calc, Watch, Settings, Lab] {
+                    push(p)
+                }
+            }
+            _ => {
+                for p in [Watch, Notes] {
+                    push(p)
+                }
+            }
         }
-        let first = self.recent[0].unwrap_or(Watch);
-        [
-            first,
-            self.recent[1].unwrap_or(if first == Notes { Watch } else { Notes }),
-        ]
+        (list, n)
+    }
+    fn expanded(&self) -> ([Page; APPS.len()], usize) {
+        let (mut list, n) = self.group(self.category);
+        list[..n].sort_unstable_by_key(|p| p.name());
+        (list, n)
+    }
+    fn library_hit(x: usize, y: usize) -> Option<(usize, usize)> {
+        let i = grid(x, y, 60, 430, 490, 540, 2, 2)?;
+        let col = (x - 60) % 490;
+        let row = (y - 430) % 540;
+        if col >= 470 || row >= 510 {
+            return None;
+        }
+        Some((
+            i,
+            if row >= 414 {
+                3
+            } else {
+                usize::from(row >= 210) * 2 + usize::from(col >= 235)
+            },
+        ))
     }
     fn readings(&mut self, g: Option<Gauge>, c: Option<Charge>) {
         if self.charge.is_none() && c.is_some_and(|s| s.online) {
@@ -371,6 +422,9 @@ impl Desk {
                     self.open(Code)
                 } else if (1590..1820).contains(&y) {
                     self.ui.sleep = true;
+                } else if (60..1020).contains(&x) && (1890..2090).contains(&y) {
+                    self.ui.button_only = !self.ui.button_only;
+                    self.invalidate();
                 }
             }
             Home | Second => {
@@ -410,8 +464,19 @@ impl Desk {
             Library => {
                 if y < 420 {
                     self.open(Search)
-                } else if let Some(i) = grid(x, y, 60, 430, 490, 456, 2, 2) {
-                    self.open(self.group(i)[usize::from((x - 60) % 490 >= 235)]);
+                } else if let Some(p) = self.shortcut(x, y) {
+                    self.open(p)
+                } else if let Some((i, 3)) = Self::library_hit(x, y) {
+                    self.category = i;
+                    self.invalidate();
+                    self.open(Category);
+                }
+            }
+            Category => {
+                if let Some(p) = self.shortcut(x, y) {
+                    self.open(p)
+                } else {
+                    self.back()
                 }
             }
             Search => {
@@ -487,6 +552,13 @@ impl Desk {
                         self.len = self.len.saturating_sub(1);
                     }
                 }
+            }
+            Music if (60..1020).contains(&x) && (1890..2250).contains(&y) => {
+                #[cfg(not(test))]
+                {
+                    self.audio = Some(crate::arch::aarch64::drivers::topaz::audio_probe());
+                }
+                self.invalidate();
             }
             Music => self.music_tap(x, y),
             Watch => {
@@ -598,6 +670,17 @@ impl Input {
                 }
                 return None;
             }
+            if d.page == Alerts
+                && let Some((bit, x)) = d.feed.swipe
+            {
+                if x.abs() >= 250 || (x.abs() >= 124 && d.ms.saturating_sub(self.down) < 185) {
+                    d.dismiss(Some(bit))
+                } else {
+                    d.feed.swipe = None;
+                    d.feed.rebound = Some((bit, x, d.ms));
+                }
+                return None;
+            }
             let middle = (107..2280).contains(&a.y);
             if d.page == Quick && (550..1015).contains(&a.x) && (890..1355).contains(&a.y) {
                 return None;
@@ -705,6 +788,20 @@ impl Input {
                     d.ui.volume = (((1354 - p.y.clamp(890, 1354)) * 16 + 232) / 464) as u8;
                     return None;
                 }
+                if d.page == Alerts && (66..=1014).contains(&a.x) && (480..2280).contains(&a.y) {
+                    let dx = i32::from(p.x) - i32::from(a.x);
+                    if let Some((bit, _)) = d.feed.swipe {
+                        d.feed.swipe = Some((bit, dx));
+                        return None;
+                    }
+                    if dx.abs() > 24
+                        && dx.abs() > i32::from(p.y.abs_diff(a.y)) * 2
+                        && let Some(bit) = view::notice_at(d, a.x.into(), a.y.into())
+                    {
+                        d.feed.swipe = Some((bit, dx));
+                        return None;
+                    }
+                }
                 if d.page == Alerts && d.count() > 6 && (107..2280).contains(&a.y) {
                     let dy = p.y as i32 - a.y as i32;
                     if dy.abs() > 12 && dy.abs() > i32::from(p.x.abs_diff(a.x)) {
@@ -740,6 +837,7 @@ impl Input {
                 if d.ui.drag.take().is_some() {
                     d.invalidate();
                 }
+                d.feed.swipe = None;
                 d.feed.release(d.ms);
                 d.deck.held = false;
                 self.track = None;
@@ -762,7 +860,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         fb_println,
         input::focaltech::MAX_CONTACTS,
     };
-    fb_println!("[ .. ] V44 desktop");
+    fb_println!("[ .. ] V45 desktop");
     if let Err(e) = touch::initialize() {
         fb_println!("[STOP] FT {:?}", e);
         return;
@@ -798,7 +896,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
     let mut keys = haptic::Keys::new();
     let mut buzz_due = None;
     let mut buzz_left = 0;
-    let mut wake_ready = false;
+    let mut wake = session::Wake::default();
     let mut hud_until = 0;
     let mut hud = false;
     loop {
@@ -818,6 +916,8 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
             }
             Err(_) if failures < 3 => {
                 failures += 1;
+                wake = session::Wake::default();
+                desk.feed.swipe = None;
                 desk.feed.release(ms);
                 // Require a fresh release before accepting another tap.
                 if desk.ui.drag.take().is_some() {
@@ -836,10 +936,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
         };
         let mut blank_now = false;
         if desk.ui.blank {
-            if n == 0 {
-                wake_ready = true;
-            }
-            if buttons & 1 != 0 || (wake_ready && n > 0) {
+            if buttons & 1 != 0 || (!desk.ui.button_only && wake.update(ms, &contacts[..n])) {
                 desk.ui.blank = false;
                 last_touch = ms;
                 input = Input {
@@ -873,7 +970,7 @@ pub fn run(mut render: impl FnMut(u32, DesktopFrame) -> Result<(), super::super:
             if off || desk.ui.sleep || buttons & 1 != 0 {
                 desk.lock();
                 blank_now = true;
-                wake_ready = false;
+                wake = session::Wake::default();
                 input = Input {
                     blocked: true,
                     ..Default::default()
@@ -1262,7 +1359,10 @@ mod tests {
         swipe(&mut d, (150, 900), (600, 900));
         assert_eq!(d.page, Home);
         for p in APPS {
-            assert!((0..4).any(|i| d.group(i).contains(&p)));
+            assert!((0..4).any(|i| {
+                let (list, n) = d.group(i);
+                list[..n].contains(&p)
+            }));
         }
     }
     #[test]
@@ -1546,8 +1646,8 @@ mod tests {
         d.push(b"O"[0]);
         d.push(b"X"[0]);
         for page in [
-            Home, Notes, Calc, Watch, Power, Quick, Alerts, Recent, Library, Search, Countdown,
-            About, Radio, Focus, Settings, Lab, Music, Security, Code, Locked, Second,
+            Home, Notes, Calc, Watch, Power, Quick, Alerts, Recent, Library, Category, Search,
+            Countdown, About, Radio, Focus, Settings, Lab, Music, Security, Code, Locked, Second,
         ] {
             d.open(page);
             d.ms += 600;

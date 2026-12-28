@@ -135,3 +135,31 @@ Ces deux trames sont des exemples synthétiques. Les références matérielles
 sont les fichiers locaux Linux `sm6225-xiaomi-{common,camera}.dtsi`,
 `leds-ktd2691.c`, les pilotes V4L2 des trois capteurs et
 `ath10k/qmi_wlfw_v01.c`.
+
+## V45 — diagnostic audio et test de la sortie Linux
+
+Le relevé V44 donne 32 / 16384 / 0 pour le modem et l’ADSP, 0 / 0 / 0
+pour le CDSP. Le DSP distant fournit la FIFO 480. Sans elle, aucun
+canal de retour GLINK n’est disponible pour les commandes AudioReach.
+
+Musique → Diagnostic audio lit la réservation DTB statique no-map
+0x53800000–0x55afffff, interroge PAS_IS_SUPPORTED pour le périphérique 1
+si disponible et relève les quatre indices du descripteur SMEM 478
+(TX tail/head, RX tail/head). RAM et PAS indiquent des prérequis.
+Ils ne garantissent ni le démarrage du DSP ni une route audio active.
+Un indice zéro peut aussi désigner une FIFO vide.
+
+Lancer `bash tools/test_audio.sh` dans NOX. Le test du firmware reconstruit
+les segments de l’ADSP local dans un tampon hôte de 35 Mio. Les fichiers
+sont contrôlés avant la copie. Le test ne remplace pas l’authentification
+TrustZone. Le bureau ne modifie pas la mémoire réservée de l’ADSP.
+Il reste à coordonner les votes RPM LPI_CX et LPI_MX, XO, PAS, SMP2P,
+GLINK adsp_apps et le graphe Q6APM puis SoundWire et l’ampli.
+
+Pour tester séparément la sortie sous Linux sur le Redmi, utiliser les deux
+fichiers locaux `build-output/nox-music-linux-arm64` et
+`build-output/speaker_linux.py` dans le même répertoire. Le premier
+contient le morceau privé. Sous Linux, sélectionner le profil HiFi et le
+haut-parleur, puis lancer `python3 speaker_linux.py` avec pactl et paplay
+disponibles. Le script refuse une sortie ambiguë. Le test QEMU compare
+le flux entier du binaire ARM64 au rendu hôte, sans ouvrir de sortie audio.

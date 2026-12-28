@@ -56,6 +56,7 @@ fn temperatures(read: impl Fn(u64) -> u32) -> Result<[Option<i16>; 16], Error> {
 
 #[derive(Default, Debug, PartialEq)]
 struct Link {
+    desc: Option<u64>,
     items: u32,
     bytes: [u32; 3],
 }
@@ -121,6 +122,9 @@ fn link(read: impl Fn(u64) -> u32, pid: u16) -> Result<Option<Link>, Error> {
                 return Err(Error::Duplicate);
             }
             *slot = size - tail;
+            if id >> 16 == 478 && *slot == 32 && (pos - size as u64) % 4 == 0 {
+                info.desc = Some(SMEM + base + pos - size as u64)
+            }
         }
         info.items += 1;
     }
@@ -278,6 +282,7 @@ mod tests {
             link(fixture, 1),
             Ok(Some(Link {
                 items: 1,
+                desc: Some(SMEM + 4144),
                 bytes: [32, 0, 0]
             }))
         );
@@ -355,4 +360,25 @@ pub fn glink_sizes() -> [Option<[u32; 3]>; 3] {
             .flatten()
             .map(|l| l.bytes)
     })
+}
+
+#[cfg(all(not(test), feature = "rpm_gpu_desktop_probe"))]
+pub fn audio_probe() -> (bool, Option<bool>, Option<[u32; 4]>) {
+    use super::super::registers::mmio::read32;
+    use super::{adreno_zap::AUDIO_RESERVED, qcom_scm::query, qcom_scm_plan::Query};
+    let pas = if query(Query::PasIsSupportedAvailability).boolean_result() == Some(true) {
+        query(Query::AdspPasSupport).boolean_result()
+    } else {
+        None
+    };
+    let desc = link(read32, 2)
+        .ok()
+        .flatten()
+        .and_then(|l| l.desc)
+        .map(|base| core::array::from_fn(|i| read32(base + 4 * i as u64)));
+    (
+        AUDIO_RESERVED.load(core::sync::atomic::Ordering::Acquire),
+        pas,
+        desc,
+    )
 }

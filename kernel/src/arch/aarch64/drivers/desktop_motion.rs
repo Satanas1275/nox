@@ -21,7 +21,7 @@ impl Input {
     pub(super) fn preview(&self, d: &Desk) -> Option<Drag> {
         let (a, b) = self.track?;
         let dx = b.x as i32 - a.x as i32;
-        if matches!(d.page, Locked | Code) || d.ui.drag.is_some() {
+        if matches!(d.page, Locked | Code) || d.ui.drag.is_some() || d.feed.swipe.is_some() {
             return None;
         }
         let dy = b.y as i32 - a.y as i32;

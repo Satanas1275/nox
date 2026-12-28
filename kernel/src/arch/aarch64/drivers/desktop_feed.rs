@@ -4,6 +4,8 @@ pub const ROW: i32 = 278;
 #[derive(Clone, Copy, Default)]
 pub(super) struct Feed {
     pub pos: i32,
+    pub swipe: Option<(usize, i32)>,
+    pub rebound: Option<(usize, i32, u64)>,
     start: Option<i32>,
     last: u64,
     velocity: i32,
@@ -16,12 +18,29 @@ pub(super) struct Exit {
     pub mask: u64,
     pub pos: i32,
     pub item: Option<usize>,
+    pub offset: i32,
 }
 impl Feed {
+    pub fn horizontal(&self, bit: usize, ms: u64) -> i32 {
+        if let Some((b, x)) = self.swipe
+            && b == bit
+        {
+            return x;
+        }
+        if let Some((b, x, t)) = self.rebound
+            && b == bit
+        {
+            let k = 160 - ms.saturating_sub(t).min(160) as i32;
+            return x * k * k / 25600;
+        }
+        0
+    }
     pub fn first(&self) -> usize {
         (self.pos.max(0) / ROW) as usize
     }
     pub fn begin(&mut self, ms: u64) {
+        self.swipe = None;
+        self.rebound = None;
         self.start = Some(self.pos);
         self.velocity = 0;
         self.last = ms;
@@ -85,7 +104,9 @@ impl Desk {
         if mask == 0 {
             return;
         }
+        let offset = self.feed.swipe.take().map_or(0, |(_, x)| x);
         self.feed.exit = Some(Exit {
+            offset,
             at: self.ms,
             mask,
             pos: self.feed.pos,
@@ -117,5 +138,34 @@ pub fn spring(ms: u64) -> i32 {
         (200 - t).pow(3) / 40000 - 9
     } else {
         -9 * (320 - t).pow(2) / 14400
+    }
+}
+#[test]
+fn swipe_both_ways_and_cancel() {
+    for dx in [-430, 430, 90] {
+        let mut d = Desk::new();
+        d.simulate(1);
+        d.open(Alerts);
+        d.tick(800);
+        let count = d.count();
+        let mut input = Input::default();
+        for x in [540, 540 + dx] {
+            input.update(
+                &mut d,
+                &[Contact {
+                    id: 1,
+                    x: x as u16,
+                    y: 580,
+                }],
+            );
+        }
+        assert_eq!(d.feed.swipe, Some((53, dx)));
+        input.update(&mut d, &[]);
+        assert_eq!(d.count(), count - usize::from(dx.abs() > 100));
+        if dx == 90 {
+            assert_eq!(d.feed.horizontal(53, 1100), 0)
+        } else {
+            assert_eq!(d.feed.exit.unwrap().offset, dx)
+        }
     }
 }

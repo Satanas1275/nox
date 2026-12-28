@@ -1144,7 +1144,7 @@ The default build creates a Topaz Android v4 header directly. Its only
 payload is the compressed NOX ARM64 kernel. Neither the build nor the
 temporary boot requires U-Boot. The installed boot chain stays intact.
 
-#### V44 desktop
+#### V45 desktop
 
 Build from this directory. The desktop and its host tests use Python Pillow
 with Inter SemiBold and Font Awesome 4 by Dave Gandy (OFL 1.1).
@@ -1154,7 +1154,7 @@ The atlas stores glyph bounds and rasterized control symbols. No font files are 
 
 ```bash
 ./tools/build_submit.sh desktop
-fastboot boot build-output/nox-boot-rpm-adreno-desktop-v44.img
+fastboot boot build-output/nox-boot-rpm-adreno-desktop-v45.img
 ```
 
 The optional local fixture `../TakeOnMe.mp3` is decoded by FFmpeg at build
@@ -1172,7 +1172,7 @@ NOX_DESKTOP_PCM="$PWD/build-output/desktop.pcm" rustc --edition=2024 -O tools/mu
 build-output/music-preview | aplay -t raw -f S16_LE -c 2 -r 48000
 ```
 
-The V44 desktop continues from the V31 scanout. A 32 MiB pinned allocation
+The V45 desktop continues from the V31 scanout. A 32 MiB pinned allocation
 holds three 1088 × 2400 RGBA layers in aligned 10 MiB slots. The desktop
 maps the slots into CB0 at 0x42000000. Adreno fills static tiles and
 composes cached pages into the existing 1080 × 2400 scanout in two fields.
@@ -1196,7 +1196,10 @@ launcher pages and disappear when entering the library.
 - Settings → Ecran et code offers 10, 20, 30, 60, 90 (default) or 180 s.
   Dimming starts at 80% of the timeout. The lock view replaces the app
   before DCS brightness is set to zero. The CPU keeps polling at 30 Hz.
-  Power toggles blanking. Touch also wakes and consumes that contact.
+  Power toggles blanking. A double tap wakes by default and both contacts are consumed.
+  Disable it under Ecran et code for power-button-only wake. The two
+  taps must each last at most 220 ms and be within 150 px on each axis,
+  separated by 30–350 ms. Waking leaves the lock screen in place.
 - The optional 4–12 digit PIN requires confirmation and is only a UI
   lock. Use a disposable test code. It lives in ordinary RAM and does
   not protect storage or survive reboot. Five errors cause a 30 s pause.
@@ -1206,7 +1209,8 @@ launcher pages and disappear when entering the library.
 - Tests in the library can queue one or 50 local notifications, simulate
   media playback, test haptics, show notifications or clear demo state.
   Notifications cascade into place. Drag the list to unfold older
-  cards, tap a card to dismiss it or use Effacer to clear all in sequence. Playback only changes UI state. There is no audio output.
+  cards. Swipe a card left or right to dismiss it. A short drag springs
+  back. Tap dismissal and Effacer are also available. Playback only changes UI state. There is no audio output.
 - Settings → Vibrations controls the PM6125 GPIO8 motor. Only the v5 SPMI
   arbiter and EE0-owned SID0 peripheral 0xc7 are supported. The GPIO
   subtype selects legacy or LV/MV output encoding. Pulses are synchronous
@@ -1238,7 +1242,9 @@ launcher pages and disappear when entering the library.
   launcher. Drag onto the grid or dock, or to the right edge for a second
   launcher page. Drag a grid shortcut above the widgets to remove it.
   The library retains every app. Swipe left past the last launcher page
-  for the library. Tap search or pull down inside the library for the
+  for the library. In each category the first three icons open directly.
+  Tap the miniature group or the category label to see the expanded
+  four-column grid in alphabetical order. Tap search or pull down inside the library for the
   AZERTY keyboard, alphabet index and filtered list. Cancel returns to
   the library. Network entries report unavailable drivers.
 - Integer calculator operations execute left to right. The stopwatch

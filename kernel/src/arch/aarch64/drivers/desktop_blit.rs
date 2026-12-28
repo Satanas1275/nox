@@ -421,7 +421,7 @@ pub fn tile_pa(i: usize) -> u64 {
 #[derive(Clone, Copy, Default)]
 pub struct Tile {
     pub id: u8,
-    pub x: u32,
+    pub x: i32,
     pub y: u32,
 }
 #[derive(Clone, Copy)]
@@ -430,7 +430,12 @@ impl Notices {
     pub(super) fn encode(self, buf: &mut [u32], seq: u32) -> Result<(), EncodeError> {
         if self.0 >= 3
             || self.1.iter().flatten().any(|t| {
-                t.id >= 20 || t.y & 1 != 0 || t.y <= 282 || t.y >= 2280 || t.x < 60 || t.x >= 1080
+                t.id >= 20
+                    || t.y & 1 != 0
+                    || t.y <= 282
+                    || t.y >= 2280
+                    || t.x <= -960
+                    || t.x >= 1080
             })
         {
             return Err(EncodeError::InvalidSize2d);
@@ -440,7 +445,7 @@ impl Notices {
         for field in 0..2 {
             let dst = VA + self.0 as u32 * SIZE + field * PITCH * 4;
             e.write_registers(0x8c17, &[0x30, dst, 0, 136])?;
-            e.write_registers(0x8405, &[60 | (240 << 16), 1079 | (1139 << 16)])?;
+            e.write_registers(0x8405, &[240 << 16, 1079 | (1139 << 16)])?;
             e.write_registers(0x8c2c, &[0x18, 0x10, 0x0b, 255])?;
             e.wait_for_idle()?;
             e.blit_scale()?;
@@ -450,15 +455,17 @@ impl Notices {
                 let id = t.id as usize;
                 let src =
                     vm::layers::card_va(id / 5) + (id % 5) as u32 * TILE_BYTES + field * 960 * 4;
-                let w = 960.min(1080 - t.x);
+                let x = t.x.max(0) as u32;
+                let sx = (-t.x).max(0) as u32;
+                let w = (960 - sx).min(1080 - x);
                 let top = t.y.max(480);
                 let bottom = (t.y + 198).min(2280);
                 e.write_registers(
                     0x8400,
                     &[
                         0xf03000,
-                        0,
-                        (w - 1) << 8,
+                        sx << 8,
+                        (sx + w - 1) << 8,
                         (top - t.y) << 7,
                         ((bottom - t.y) / 2 - 1) << 8,
                     ],
@@ -466,7 +473,7 @@ impl Notices {
                 e.write_registers(0xb4c0, &[0x500030, 960 | (99 << 15), src, 0, 120 << 9])?;
                 e.write_registers(
                     0x8405,
-                    &[t.x | (top << 15), (t.x + w - 1) | ((bottom / 2 - 1) << 16)],
+                    &[x | (top << 15), (x + w - 1) | ((bottom / 2 - 1) << 16)],
                 )?;
                 e.wait_for_idle()?;
                 e.blit_scale()?;
@@ -488,8 +495,10 @@ impl Notices {
     pub(super) fn verify(self, read: &impl Fn(u64) -> u32) -> Result<(), Error> {
         if let Some(t) = self.1.iter().flatten().next() {
             let y = (t.y.max(480) + (t.y + 198).min(2280)) / 2;
-            let x = t.x + (1080 - t.x).min(960) / 2;
-            let a = read(tile_pa(t.id as usize) + u64::from((y - t.y) * 960 + x - t.x) * 4);
+            let x = ((t.x.max(0) + (t.x + 960).min(1080)) / 2) as u32;
+            let a = read(
+                tile_pa(t.id as usize) + u64::from((y - t.y) * 960 + (x as i32 - t.x) as u32) * 4,
+            );
             let b = read(physical(self.0) + u64::from(y * PITCH + x) * 4);
             if a != b {
                 return Err(Error::Screen(x, y, a, b));
@@ -509,5 +518,28 @@ fn feed_capacity() {
                 .encode(&mut buf, 123)
                 .is_err()
         );
+    }
+}
+#[test]
+fn notification_clip_both_edges() {
+    for x in [-960, -959, -402, -1, 0, 60, 1010, 1079, 1080] {
+        let t = Tile { id: 19, x, y: 284 };
+        let batch = Notices(2, [Some(t); 10]);
+        let encoded = batch.encode(&mut [0; WORDS], 123);
+        if !(-959..1080).contains(&x) {
+            assert!(encoded.is_err());
+            continue;
+        }
+        encoded.unwrap();
+        let col = (x.max(0) + (x + 960).min(1080)) / 2;
+        let y = 481;
+        let a = tile_pa(19) + ((y - 284) * 960 + (col - x) as u64) * 4;
+        let b = physical(2) + (y * PITCH as u64 + col as u64) * 4;
+        batch
+            .verify(&|addr| {
+                assert!(addr == a || addr == b);
+                1
+            })
+            .unwrap();
     }
 }
